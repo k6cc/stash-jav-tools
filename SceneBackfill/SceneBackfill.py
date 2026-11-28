@@ -33,7 +33,7 @@ if hasattr(sys.stdin, "reconfigure"):
     sys.stdin.reconfigure(encoding="utf-8", errors="replace")
 
 PLUGIN_ID = "SceneBackfill"
-PLUGIN_VERSION = "1.1.0"
+PLUGIN_VERSION = "1.2.0"
 VIDEO_EXT = (".mp4", ".mkv", ".wmv", ".avi", ".ts", ".m2ts", ".mov", ".flv", ".m4v")
 # Video containers plus disc images: the format rule is release-level, so ISO
 # has to be visible to it even though it is never selected as a video file.
@@ -43,6 +43,10 @@ QB_BUSY_STATES = (
     "metaDL", "forcedMetaDL", "checkingDL", "checkingUP", "checkingResumeData",
     "allocating", "moving", "queuedDL", "queuedUP",
 )
+# Torznab 标准分类树里 6000 = XXX，Jackett 的 cat 和 Prowlarr 的 categories 都用它。
+# 不带分类时索引器会把游戏、主流电影一起返回来——它们和场景共享不了任何身份词，
+# 与其事后靠标题过滤，不如在查询这一层就挡掉。
+ADULT_CATEGORY = "6000"
 
 
 # ─── 日志与结果通道 ──────────────────────────────────────────────────────
@@ -175,7 +179,22 @@ def load_state(ctx):
         return {"version": 1, "scenes": {}}
     data.setdefault("version", 1)
     data.setdefault("scenes", {})
+    purge_stashbox_fields(data)
     return data
+
+
+def purge_stashbox_fields(st):
+    """时长当年是回 stash-box 取的；插件现在完全不碰 stash-box，缓存一起清掉。
+
+    老状态里留着 duration 与 durOff 只会让下一个读的人以为还有这条链路，
+    所以加载与写入都顺手抹掉一次，不需要单独跑迁移。
+    """
+    st.pop("durOff", None)
+    scenes = st.get("scenes")
+    if isinstance(scenes, dict):
+        for rec in scenes.values():
+            if isinstance(rec, dict):
+                rec.pop("duration", None)
 
 
 # Two processes write state.json: the page and the background worker. A tick
@@ -186,7 +205,7 @@ def load_state(ctx):
 # `search` belongs here because the query gate is only useful across process
 # runs: the page searches one scene per request, so a counter that dies with
 # the request never reaches searchPerHour.
-OWN_SCENES = ("scenes", "content", "daemon", "lastCapture", "durOff", "pipeline",
+OWN_SCENES = ("scenes", "content", "daemon", "lastCapture", "pipeline",
               "search")
 OWN_CONTROL = ("control",)
 OWN_RULES = ("rules",)
@@ -204,6 +223,7 @@ def save_state(ctx, st, own=OWN_SCENES):
             for k, v in disk.items():
                 if k not in own:
                     st[k] = v
+    purge_stashbox_fields(st)
     tmp = p + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(st, f, ensure_ascii=False, indent=1)
@@ -465,6 +485,32 @@ def do_control(ctx):
     }
 
 
+# ─── 磁力链 ──────────────────────────────────────────────────────────────
+
+def is_magnet(s):
+    return (s or "").strip().lower().startswith("magnet:")
+
+
+def magnet_hash(magnet):
+    """v1 infohash from a magnet link, or "" when it is not one.
+
+    Percent-encoded links do show up (an indexer or a proxy re-encodes the
+    whole thing), so unquote first; base32 is accepted because qB normalises
+    it to hex anyway.
+    """
+    raw = urllib.parse.unquote((magnet or "").strip())
+    m = re.search(r"btih:([0-9a-fA-F]{40}|[A-Za-z2-7]{32})", raw)
+    if not m:
+        return ""
+    h = m.group(1).lower()
+    if len(h) == 32:
+        try:
+            h = base64.b32decode(h.upper()).hex()
+        except Exception:
+            return ""
+    return h
+
+
 # ─── qBittorrent ─────────────────────────────────────────────────────────
 
 class QBError(RuntimeError):
@@ -634,17 +680,24 @@ class QB:
         endpoint = "stop" if self._new_api() else "pause"
         self.post(f"/api/v2/torrents/{endpoint}", {"hashes": self._joined(h)})
 
+    def force_start(self, h):
+        """失败的任务（磁力取元数据超时之类）只有 force start 会重新抓一次；
+        普通 start 对 error 态不生效，任务会一直停在失败上。"""
+        self.post("/api/v2/torrents/setForceStart",
+                  {"hashes": self._joined(h), "value": "true"})
+        self.start(h)
+
     def delete(self, h, delete_files=False):
         self.post("/api/v2/torrents/delete",
                   {"hashes": self._joined(h), "deleteFiles": "true" if delete_files else "false"})
 
     def add_magnet(self, magnet, savepath, tags, stopped=True):
-        m = re.search(r"btih:([0-9a-fA-F]{40}|[A-Za-z2-7]{32})", magnet)
-        if not m:
-            raise QBError("magnet has no infohash")
-        h = m.group(1).lower()
-        if len(h) == 32:
-            h = base64.b32decode(h.upper()).hex()
+        h = magnet_hash(magnet)
+        if not h:
+            # 之前这句只报「no infohash」，看不出到底是哪种串出了问题：
+            # 把原始串的开头带上，日志和 toast 才有得查
+            head = (magnet or "").strip()[:90]
+            raise QBError(f"magnet has no infohash: {head}" if head else "magnet has no infohash")
         status, text, _ = self._req("/api/v2/torrents/add", data=urllib.parse.urlencode({
             "urls": magnet, "savepath": savepath, "category": "SceneBackfill",
             "tags": tags, "stopped": "true" if stopped else "false"}).encode(),
@@ -844,6 +897,10 @@ class Aria2:
     def stop(self, h):
         for gid in self._gids(h):
             self._call("aria2.pause", [gid])
+
+    def force_start(self, h):
+        # aria2 没有「强制重试」这个概念：取消暂停就是它能做的最接近的事
+        self.start(h)
 
     def delete(self, h, delete_files=False):
         for gid in self._gids(h):
@@ -1135,6 +1192,10 @@ class MotrixWeb:
     def stop(self, h):
         for tid in self._gids(h):
             self._call("command:pauseTask", [tid])
+
+    def force_start(self, h):
+        # Motrix 只有恢复，没有独立的重试语义
+        self.start(h)
 
     def delete(self, h, delete_files=False):
         for tid in self._gids(h):
@@ -1429,6 +1490,48 @@ def local_path(p):
     return p.replace("/", os.sep) if os.sep == "\\" else p
 
 
+def stash_norm(p):
+    """A path in the one form we hand to Stash and compare with.
+
+    Stash stores one concrete string per file: Windows keeps backslashes, a
+    Linux container keeps forward ones, and a trailing slash or a doubled
+    separator is not preserved. Comparing our own spelling against what it
+    stored is how "still missing after scan" happened while the file was
+    already in the library, so every path that goes out is normalised here.
+    """
+    s = (p or "").strip().replace("\\", "/")
+    if not s:
+        return ""
+    s = posixpath.normpath(s)
+    if len(s) > 1 and not s.endswith("/"):
+        s = s.rstrip("/") or "/"
+    return s
+
+
+def _cmp_path(p):
+    """normcase 会把 Windows 的分隔符变成反斜杠，比较前统一回正斜杠，
+    否则根路径拼前缀时又踩一次分隔符。"""
+    return os.path.normcase(stash_norm(p)).replace("\\", "/")
+
+
+def same_path(a, b):
+    """True when two spellings point at the same file or folder.
+
+    normcase folds case and separators on Windows and is a no-op on Linux,
+    which is exactly the difference both hosts need.
+    """
+    na, nb = _cmp_path(a), _cmp_path(b)
+    return bool(na) and na == nb
+
+
+def under_path(child, root):
+    """True when child sits inside root (or is root), separator-agnostic."""
+    c, r = _cmp_path(child), _cmp_path(root)
+    if not c or not r:
+        return False
+    return c == r or c.startswith(r.rstrip("/") + "/")
+
+
 def rel_url(u):
     """Stash builds absolute media URLs from its own host setting, so a page
     opened from a LAN address would ask 127.0.0.1 for the cover and get
@@ -1459,14 +1562,12 @@ def in_stash_lib(ctx, path):
         stashes = ((data.get("configuration") or {}).get("general") or {}).get("stashes") or []
     except Exception:
         return None
-    # normcase: 大小写与分隔符只在 Windows 上归一，Linux 容器里的路径保持区分大小写
-    target = os.path.normcase(os.path.normpath(local_path(path or "")))
+    # same_path/under_path 已按宿主平台归一大小写与分隔符：Windows 不区分，
+    # Linux 容器保持区分大小写
     for s in stashes:
-        root = os.path.normcase(os.path.normpath(local_path(s.get("path") or "")))
-        if not root:
-            continue
-        if target == root or target.startswith(root.rstrip(os.sep) + os.sep):
-            return s.get("path")
+        root = s.get("path") or ""
+        if root and under_path(path, root):
+            return root
     return None
 
 
@@ -1536,7 +1637,8 @@ def prowlarr_search(cfg, query, timeout=60):
     key = _settings_str(cfg, "indexerApiKey")
     if not indexer_url(cfg):
         raise RuntimeError("Indexer URL is empty")
-    qs = urllib.parse.urlencode({"query": query, "type": "search", "apikey": key})
+    qs = urllib.parse.urlencode({"query": query, "type": "search",
+                                 "categories": ADULT_CATEGORY, "apikey": key})
     req = urllib.request.Request(prowlarr_api_url(cfg, "/search") + "?" + qs,
                                  headers={"User-Agent": f"{PLUGIN_ID}/{PLUGIN_VERSION}"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -1549,13 +1651,17 @@ def prowlarr_search(cfg, query, timeout=60):
         if not isinstance(it, dict):
             continue
         title = _safe_text(it.get("title") or "")
-        magnet = it.get("magnetUrl") or ""
-        infohash = ""
-        if magnet:
-            m = re.search(r"btih:([0-9a-fA-F]{40}|[A-Za-z2-7]{32})", magnet)
-            if m:
-                infohash = m.group(1).lower()
+        magnet = _safe_text(it.get("magnetUrl") or "")
         link = it.get("downloadUrl") or ""
+        # Prowlarr 3 对「只有磁力」的索引器（Knaben、TorrentDownload…）会把
+        # 自己的下载代理地址塞进 magnetUrl，同时把 downloadUrl 留空。那不是
+        # 磁力链，当磁力交给 qB 只会得到 "magnet has no infohash"。
+        if magnet and not is_magnet(magnet):
+            if magnet.lower().startswith(("http://", "https://")) and not link:
+                link = magnet
+            magnet = ""
+        # Prowlarr 3 另给了顶层 infoHash，比从链接里抠更可靠
+        infohash = (it.get("infoHash") or "").lower() or magnet_hash(magnet)
         # Prowlarr 自己生成的下载地址一般已带 apikey，没带的补一个
         if link and "apikey=" not in link.lower():
             link += ("&" if "?" in link else "?") + "apikey=" + urllib.parse.quote(key)
@@ -1626,7 +1732,8 @@ def torznab_search(cfg, query, timeout=60):
     key = _settings_str(cfg, "indexerApiKey")
     if not url:
         raise RuntimeError("Indexer URL is empty")
-    full = f"{url}?apikey={urllib.parse.quote(key)}&t=search&q={urllib.parse.quote(query)}"
+    full = (f"{url}?apikey={urllib.parse.quote(key)}&t=search"
+            f"&cat={ADULT_CATEGORY}&q={urllib.parse.quote(query)}")
     req = urllib.request.Request(full, headers={"User-Agent": f"{PLUGIN_ID}/{PLUGIN_VERSION}"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         raw = r.read()
@@ -1646,12 +1753,15 @@ def torznab_search(cfg, query, timeout=60):
             link = enc.get("url") or ""
         if not link:
             link = item.findtext("link") or ""
-        magnet = attrs.get("magneturl") or ""
-        infohash = (attrs.get("infohash") or "").lower()
-        if not infohash and magnet:
-            m = re.search(r"btih:([0-9a-fA-F]{40}|[A-Za-z2-7]{32})", magnet)
-            if m:
-                infohash = m.group(1).lower()
+        magnet = _safe_text(attrs.get("magneturl") or "")
+        # Jackett 偶尔把磁力链直接放进 <link>/<enclosure>，那不是可下载的 URL
+        if is_magnet(link):
+            if not magnet:
+                magnet = link
+            link = ""
+        if magnet and not is_magnet(magnet):
+            magnet = ""
+        infohash = (attrs.get("infohash") or "").lower() or magnet_hash(magnet)
         out.append({
             "title": _safe_text(title),
             "size": int(size or 0),
@@ -1816,12 +1926,19 @@ ALL_FIELDS = NUM_FIELDS | TEXT_FIELDS | {"freeleech"}
 
 _SIZE_UNITS = {"K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4, "P": 1024 ** 5}
 _RES_KEYS = (
-    ("2160p", ("2160p", "4k", "uhd")),
-    ("1080p", ("1080p", "fhd")),
-    ("720p", ("720p",)),
-    ("480p", ("480p",)),
+    ("4320p", (r"4320p(?![a-z])", r"8k(?![0-9])")),
+    ("2160p", (r"2160p(?![a-z])", r"4k(?![0-9])", r"uhd(?![a-z0-9])")),
+    ("1080p", (r"1080p(?![a-z])", r"fhd(?![a-z0-9])")),
+    ("720p", (r"720p(?![a-z])",)),
+    ("480p", (r"480p(?![a-z])",)),
 )
-_RES_RANK = {"2160p": 4, "1080p": 3, "720p": 2, "480p": 1, "": 0}
+_RES_RANK = {"4320p": 5, "2160p": 4, "1080p": 3, "720p": 2, "480p": 1, "": 0}
+# 种子名前缀常挂站点域名（`4k688.com@HMN-917.mp4`、`twojav.com@kavr00495_1_8k.mp4`），
+# 域名里的 4k/8k 不是分辨率，判断前先把它抠掉
+_RES_DOMAIN = re.compile(
+    r"[A-Za-z0-9._-]+\.(?:com|net|org|cc|tv|me|fun|xyz|top|club|info|biz|vip|icu|site|online)\b",
+    re.I,
+)
 
 _RULE_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(!?in|!?has|!?~|>=|<=|==|!=|>|<)\s*(.+?)\s*$")
 
@@ -1906,11 +2023,38 @@ def cand_is_magnet(cand, content=None):
 
 
 def detect_resolution(text):
-    t = (text or "").lower()
-    for name, keys in _RES_KEYS:
-        if any(k in t for k in keys):
-            return name
+    """按词边界找分辨率；先抠掉站点域名，别把 `4k688.com` 读成 2160p。
+
+    每个 key 自带尾边界：`p` 档允许跟数字（`1080p50`）、不许跟字母；`k` 档相反，
+    允许 `8KVR` 这类标签、不许跟数字（`8k688`）。
+    """
+    t = _RES_DOMAIN.sub(" ", str(text or "")).lower()
+    for name, pats in _RES_KEYS:
+        for pat in pats:
+            if re.search(r"(?<![0-9a-z])" + pat, t):
+                return name
     return ""
+
+
+def torrent_resolution(cand, names=None):
+    """候选标题 / 索引器结构化字段 / 种子文件列表，取更保守的一档。
+
+    推种时算这一次并写进 `chosen.resolution`，下载页只读，不再重判。
+    """
+    a = (cand.get("resolution") or "").strip() or detect_resolution(cand.get("title") or "")
+    b = detect_resolution(" ".join(names or [])) if names else ""
+    if a and b:
+        return a if _RES_RANK.get(a, 0) <= _RES_RANK.get(b, 0) else b
+    return a or b
+
+
+# VR 不是分辨率，是标题/文件名上的标记（`[VR]`、`VR180`、`KMPVR`、`8KVR`…）。
+# 规则里的「VR」勾选框会写成 `resolution in [vr]`，判定时算作一个并列的 token。
+_VR_RX = re.compile(r"(?<![a-z0-9])(?:8kvr|4kvr|vr180|vr360|kmpvr|sivr|vr)(?![a-z0-9])", re.I)
+
+
+def is_vr(text):
+    return bool(_VR_RX.search(str(text or "")))
 
 
 def candidate_resolution(title, paths=None):
@@ -1973,8 +2117,16 @@ def _field_value(field, cand, content):
         total = float(content.get("total") or 0)
         return (float(content.get("largest_video") or 0) / total if total else 0.0), True
     if field == "resolution":
-        v = cand.get("resolution") or ""
-        return v, bool(v)
+        # 值和 VR 标记并排成 token 串：`resolution in [1080p]` 和
+        # `resolution in [vr]` 都能命中同一部片子
+        res = cand.get("resolution") or ""
+        toks = [res] if res else []
+        vr = is_vr(cand.get("title") or "")
+        if not vr and _content_ok(content):
+            vr = any(is_vr(p) for p, _ in (content.get("files") or []))
+        if vr:
+            toks.append("vr")
+        return " ".join(toks), bool(toks)
     if field == "format":
         if _content_ok(content):
             exts = {os.path.splitext(p.lower())[1] for p, _ in (content.get("files") or [])}
@@ -2005,8 +2157,9 @@ def eval_rule(rule, cand, content):
     neg = op.startswith("!")
     base = op.lstrip("!")
     if base == "in":
-        if rule["field"] == "format":
-            # A release may carry several containers; any listed one matches.
+        if rule["field"] in ("format", "resolution"):
+            # A release may carry several containers / a VR token next to its
+            # resolution; any listed one matches.
             have = set(str(val).lower().split())
             hit = bool(have & {str(x).lower() for x in rule["value"]})
         else:
@@ -2284,12 +2437,10 @@ def do_selftest(ctx):
                 t_(ctx, "把下载目录加进库路径；库路径：" + ", ".join(roots[:4]),
                    "Add the download folder to a library path; library paths: " + ", ".join(roots[:4])))
         else:
-            # in-place scanning means qB's partial files must stay outside the
-            # library, otherwise half-written files get scanned as scenes too
-            ok, detail = _check_temp_outside_lib(ctx, cfg, roots)
-            add("libraryPath", "库路径", "Library path", ok, detail,
-                t_(ctx, "qB 的临时目录必须开启且不在库路径内",
-                   "qB temp folder must be enabled and outside the library"))
+            # 下载器可能不在本机（NAS 上的 qB），这时「映射后的目录」只能当
+            # 约定用：真失败的原因是两边不是同一份文件，不是临时目录位置。
+            ok, detail, hint = _check_library_view(ctx, cfg, roots)
+            add("libraryPath", "库路径", "Library path", ok, detail, hint)
 
     # 4. free space where the downloads land
     if dl_ok:
@@ -2491,20 +2642,102 @@ def _probe_indexer(cfg, zh=False):
     return True, f"Jackett · {n} categories"
 
 
+def _downloader_is_remote(cfg):
+    """True when the downloader URL points at another machine.
+
+    The local Stash and the downloader can live on two boxes (qB on the NAS,
+    Stash on Windows is the common one); then savePath/stashPath is only a
+    convention and the scan has to rely on the same files being mounted.
+    """
+    url = _settings_str(cfg, "downloaderUrl") or ""
+    host = (urllib.parse.urlsplit(url).hostname or "").strip("[]").lower()
+    if not host or host in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+        return False
+    locals_ = set()
+    try:
+        import socket
+        locals_.add(socket.gethostname().split(".")[0].lower())
+        locals_.add(socket.getfqdn().split(".")[0].lower())
+    except Exception:
+        pass
+    return host.split(".")[0] not in locals_
+
+
+def _qb_free_space(dlc):
+    """Bytes free on the volume qB writes to; 0 when it cannot be read."""
+    try:
+        data = json.loads(dlc.api("/api/v2/sync/maindata") or "{}")
+        return int((data.get("server_state") or {}).get("free_space_on_disk") or 0)
+    except Exception:
+        return 0
+
+
+def _check_library_view(ctx, cfg, roots):
+    """Check that the folder Stash will scan really holds the downloads.
+
+    Returns (ok, detail, hint). Order matters: the first thing worth saying is
+    the one that actually breaks the import, not a downstream symptom.
+    """
+    dl = _settings_str(cfg, "stashPath")
+    dl_local = local_path(dl)
+
+    # 1. the Stash-side folder itself has to be readable by Stash
+    if not os.path.isdir(dl_local):
+        return (False,
+                t_(ctx, "Stash 读取路径不存在：" + dl, "read path not found: " + dl),
+                t_(ctx, "确认下载器写入的目录已经挂到 Stash 能读到的位置",
+                   "Make sure the downloader's write folder is mounted where Stash can read it"))
+
+    # 2. remote downloader: compare the free space both sides see. Same folder
+    #    seen through a mount reports the same volume; a host-local folder does
+    #    not, and that is the difference that makes every import fail.
+    if downloader_kind(cfg) != "motrix" and _downloader_is_remote(cfg):
+        try:
+            du = shutil.disk_usage(dl_local)
+            here = int(du.free)
+        except Exception:
+            here = 0
+        seen = 0
+        try:
+            dlc = make_downloader(cfg)
+            dlc.login()
+            seen = _qb_free_space(dlc)
+        except Exception:
+            seen = 0
+        if seen and here and abs(seen - here) > max(2 * 1024 ** 3, here * 0.08):
+            return (False,
+                    t_(ctx,
+                       "下载器写入路径 与 Stash 读取路径 不是同一份文件（剩 "
+                       + human_size(seen) + " vs " + human_size(here) + "）",
+                       "Write path (downloader) and read path (Stash) are not the same "
+                       "files (" + human_size(seen) + " vs " + human_size(here) + ")"),
+                    t_(ctx, "把下载目录挂到 Stash 读取路径（SMB / NFS）",
+                       "Mount the download folder at the Stash read path (SMB / NFS)"))
+
+    # 3. in-place scanning means qB's partial files must stay outside the
+    #    library, otherwise half-written files get scanned as scenes too
+    return _check_temp_outside_lib(ctx, cfg, roots)
+
+
 def _check_temp_outside_lib(ctx, cfg, roots):
+    """qB temp folder must be enabled and outside the library."""
     try:
         dlc = make_downloader(cfg)
         dlc.login()
         prefs = dlc.prefs()
     except Exception as e:
-        return False, str(e)[:120]
+        return False, str(e)[:120], t_(ctx, "检查下载器地址与凭据",
+                                       "Check the downloader URL and credentials")
     if downloader_kind(cfg) == "motrix":
         # Motrix 没有独立临时目录，半成品和成品同一个 dir，这条检查不适用
         return True, t_(ctx, "Motrix 无独立临时目录，半成品会写在下载目录",
-                        "Motrix has no separate temp dir; partial files land in the download folder")
+                        "Motrix has no separate temp dir; partial files land in the download folder"), ""
     if not prefs.get("temp_path_enabled"):
-        return False, t_(ctx, "qB 未开启临时目录，半成品会直写下载目录",
-                         "temp_path is off; partial files land in the download folder")
+        return (False,
+                t_(ctx, "qB 未开启临时目录，半成品会直写下载目录",
+                   "temp_path is off; partial files land in the download folder"),
+                t_(ctx, "在 qB 里开启「使用临时目录」并指到库外",
+                   "Enable \"Use temp folder\" in qB and point it outside the library"))
     temp = prefs.get("temp_path") or ""
     dl = _settings_str(cfg, "stashPath")
     mapped = map_path(temp, _settings_str(cfg, "savePath"), dl)
@@ -2512,9 +2745,13 @@ def _check_temp_outside_lib(ctx, cfg, roots):
     for root in roots:
         r = os.path.normcase(os.path.normpath(local_path(root)))
         if cand == r or cand.startswith(r.rstrip(os.sep) + os.sep):
-            return False, t_(ctx, "qB 临时目录在库路径内，半成品会被扫进库",
-                             "temp_path sits inside the library; partial files get scanned")
-    return True, f"temp={temp}"
+            return (False,
+                    t_(ctx, "qB 临时目录 " + temp + " 在库路径内，半成品会被扫进库",
+                       "temp_path " + temp + " sits inside the library; partial files get scanned"),
+                    t_(ctx, "把 qB 的临时目录挪到库外（当前库路径 " + ", ".join(roots[:2]) + "）",
+                       "Move qB's temp folder outside the library (library: "
+                       + ", ".join(roots[:2]) + ")"))
+    return True, f"temp={temp}", ""
 
 
 # ─── 捕获 ────────────────────────────────────────────────────────────────
@@ -2536,10 +2773,8 @@ query($n: Int) {
 }
 """
 
-# Stash 只在文件上带时长（Scene 已没有 duration 字段），补档场景恰好没有文件。
-# stash-box 那条记录仍有时长，所以按 stash_id 回原站点取一次，取到就写进状态。
-DURATION_PER_PASS = 40
-DURATION_BATCH = 20
+# Stash 把时长挂在文件上，补档场景恰好没有文件 —— 拿不到就不显示，插件不去
+# stash-box 问：索引器搜索与按需取 .torrent 是插件唯一的两条对外访问。
 
 # Statuses that still belong to a task the plugin is driving. A library scan
 # that links the file first must not erase their record halfway through.
@@ -2558,103 +2793,11 @@ query($ids: [ID!]!) {
 """
 
 
-def _stash_boxes(ctx):
-    """endpoint -> apikey, from Stash's own config (the plugin has no such setting)."""
-    cfg_dir = ctx.config_dir()
-    if not cfg_dir:
-        return {}
-    txt = ""
-    for name in ("config.yml", "config.yaml"):
-        p = os.path.join(cfg_dir, name)
-        if os.path.isfile(p):
-            try:
-                with open(p, "r", encoding="utf-8", errors="replace") as f:
-                    txt = f.read()
-            except OSError:
-                txt = ""
-            break
-    if not txt:
-        return {}
-    m = re.search(r"(?m)^stash_boxes:[ \t]*\n((?:[ \t]+.*\n?)+)", txt)
-    if not m:
-        return {}
-    boxes, cur = {}, {}
-    for line in m.group(1).splitlines():
-        s = line.strip()
-        if not s or s.startswith("#"):
-            continue
-        if s.startswith("- "):
-            if cur.get("endpoint") and cur.get("apikey"):
-                boxes[cur["endpoint"]] = cur["apikey"]
-            cur = {}
-            s = s[2:].strip()
-        k, sep, v = s.partition(":")
-        if sep:
-            cur[k.strip()] = v.strip().strip("'\"")
-    if cur.get("endpoint") and cur.get("apikey"):
-        boxes[cur["endpoint"]] = cur["apikey"]
-    return boxes
-
-
-def fetch_durations(ctx, want, st, budget=DURATION_PER_PASS):
-    """want: [(scene_id, endpoint, stash_id)] -> {scene_id: seconds}.
-
-    One request carries several aliases, so twenty scenes cost one round trip.
-    A missing duration only costs a badge, so a failure stays silent -- and
-    turns the lookup off for half an hour, otherwise every capture would wait
-    on a site that is not answering.
-    """
-    if not want:
-        return {}
-    off = st.get("durOff") if isinstance(st.get("durOff"), dict) else {}
-    boxes = _stash_boxes(ctx)
-    if not boxes:
-        return {}
-    by_ep = {}
-    for sid, ep, xid in want[:budget]:
-        if ep in boxes and time.time() - int(off.get(ep) or 0) > 1800:
-            by_ep.setdefault(ep, []).append((sid, xid))
-    out = {}
-    for ep, items in by_ep.items():
-        for i in range(0, len(items), DURATION_BATCH):
-            chunk = items[i:i + DURATION_BATCH]
-            parts, variables = [], {}
-            for j, (_sid, xid) in enumerate(chunk):
-                variables["i%d" % j] = xid
-                parts.append("a%d: findScene(id: $i%d) { duration }" % (j, j))
-            head = "query(" + ", ".join("$i%d: ID!" % j for j in range(len(chunk))) + ")"
-            try:
-                data = _post_json(ep, {"query": head + " { " + " ".join(parts) + " }",
-                                       "variables": variables},
-                                  {"Content-Type": "application/json", "ApiKey": boxes[ep]},
-                                  timeout=6)
-            except Exception as e:
-                log_warn(f"duration lookup failed on {ep}: {_safe_text(str(e))[:120]}")
-                off[ep] = int(time.time())
-                st["durOff"] = off
-                return out
-            for j, (sid, _xid) in enumerate(chunk):
-                sec = ((data or {}).get("data") or {}).get("a%d" % j) or {}
-                sec = sec.get("duration")
-                if sec:
-                    out[sid] = int(round(float(sec)))
-    return out
-
-
-def _post_json(url, payload, headers, timeout=10):
-    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
-                                 headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8", "replace"))
-
-
 def do_capture(ctx):
     st = load_state(ctx)
     sync_pipeline(ctx, st)
     limit = int(ctx.arg("limit", 300) or 300)
-    # One round trip only: the page is waiting on this call, so the rest of the
-    # durations fill in on later passes.
-    total, scenes = capture_scenes(ctx, st, limit, dur_budget=DURATION_BATCH)
+    total, scenes = capture_scenes(ctx, st, limit)
     save_state(ctx, st)
     counts = {}
     for s in scenes:
@@ -2675,7 +2818,7 @@ def _scene_exists(ctx, sid):
     return bool(data.get("findScene"))
 
 
-def capture_scenes(ctx, st, limit=300, dur_budget=DURATION_PER_PASS):
+def capture_scenes(ctx, st, limit=300):
     """Refresh the empty-scene list and fold it into state. Returns (total, rows)."""
     data = ctx.gql(CAPTURE_QUERY, {"n": limit})
     node = data.get("findScenes") or {}
@@ -2718,19 +2861,6 @@ def capture_scenes(ctx, st, limit=300, dur_budget=DURATION_PER_PASS):
             screen_scene(st, sid)
             status = rec.get("status") or status
         keep.append((sid, s, rec, status))
-
-    want = []
-    for sid, s, rec, _status in keep:
-        if rec.get("duration"):
-            continue
-        for x in (s.get("stash_ids") or []):
-            ep = (x.get("endpoint") or "").strip()
-            xid = (x.get("stash_id") or "").strip()
-            if ep and xid:
-                want.append((sid, ep, xid))
-                break
-    for sid, sec in fetch_durations(ctx, want, st, dur_budget).items():
-        st["scenes"][sid]["duration"] = sec
 
     # Housekeeping: a record is dead once the scene has a file (filled by the
     # plugin, another plugin or a manual scan) or the scene is gone from Stash.
@@ -2783,7 +2913,6 @@ def capture_scenes(ctx, st, limit=300, dur_budget=DURATION_PER_PASS):
             "queryKind": rec.get("queryKind") or "",
             "title": rec.get("title") or "",
             "date": rec.get("date") or "",
-            "duration": int(rec.get("duration") or 0),
             "details": rec.get("details") or "",
             "rating": int(rec.get("rating") or 0),
             "organized": bool(rec.get("organized")),
@@ -3111,6 +3240,8 @@ def search_scene(ctx, st, sid, paced=False):
     # A stranger is worse than nothing: the rules judge size, seeders and file
     # counts, none of which can tell one scene from another, so a release that
     # shares no identity token with what was searched for is dropped here.
+    # 这里只做「优先命中」，不做淘汰：欧美场景的 release 名常常不含片名，
+    # 一条都不命中时仍保留原列表。垃圾挡在查询那一层（cat=6000）。
     results = [r for r in results
                if title_score(code, r["title"], date, query) > 0] or results
     # dedupe by infohash, keep the healthiest. Magnet-only indexers report no
@@ -3380,11 +3511,26 @@ def push_scene(ctx, st, sid, idx, file_index=""):
     qb = make_downloader(cfg)
     qb.login()
 
+    # 候选可能三样都有：可下载的 link、真磁力 magnet、还有一种历史上被写成
+    # magnet 的 http 代理地址（Prowlarr 3 对纯磁力索引器就是这样）。按
+    # 种子 → 链接 → 磁力的顺序试，任何一步拿到结果就停。
     torrent_bytes, magnet = None, None
-    if cand.get("link"):
-        torrent_bytes, magnet = fetch_torrent(cand["link"])
+    fallback_magnet = cand.get("magnet") or ""
+    if fallback_magnet and not magnet_hash(fallback_magnet):
+        fallback_magnet = ""          # 拿不到 hash 的「磁力」qB 也加不进去
+    pending = [u for u in (cand.get("link") or "", cand.get("magnet") or "")
+               if u and not is_magnet(u)]
+    for url in pending:
+        try:
+            torrent_bytes, magnet = fetch_torrent(url)
+        except RuntimeError:
+            if fallback_magnet:
+                break                 # 有真磁力兜底，别为了一个 500 直接失败
+            raise
+        if torrent_bytes or magnet:
+            break
     if not torrent_bytes and not magnet:
-        magnet = cand.get("magnet") or ""
+        magnet = fallback_magnet
     if not torrent_bytes and not magnet:
         raise RuntimeError(t_(ctx, "该候选没有可用的种子或磁力链接", "No torrent or magnet for this candidate"))
 
@@ -3394,6 +3540,7 @@ def push_scene(ctx, st, sid, idx, file_index=""):
     # already groups these tasks.
     tags = ""
     rules = get_rules(st)
+    kept = []
     if torrent_bytes:
         # The .torrent carries its own file list, so the pick is decided before
         # the task exists and handed to the downloader in one go.
@@ -3426,8 +3573,9 @@ def push_scene(ctx, st, sid, idx, file_index=""):
         "title": cand["title"],
         "indexer": cand.get("indexer") or "",
         "size": picked_size or cand.get("size") or 0,
-        # 已完成页要显示分辨率徽章，推种时就把候选的分辨率记下来
-        "resolution": cand.get("resolution") or "",
+        # 已完成页要显示分辨率徽章：推种时算一次（标题 + 索引器字段 + 种子文件
+        # 列表，取更保守的一档）并记进 chosen，下载页直接沿用，不再重判
+        "resolution": torrent_resolution(cand, [n for n, _ in kept] or None),
         "magnet": bool(magnet and not torrent_bytes),
         "picked": picked,
         "pickedNote": note,
@@ -3512,6 +3660,52 @@ def _inflight_rows(st):
     return [r for r in _pushed_rows(st) if r[2].get("status") != "imported"]
 
 
+def _fail_fields(rec):
+    """Why an import has not happened yet, carried on the progress row.
+
+    The downloader card used to know only "ready"; the reason lived in
+    state.json and in the bulk job, so a failed import looked exactly like one
+    waiting for its turn. Both pipelines expose the same three fields.
+    """
+    return {
+        "error": str(rec.get("importError") or ""),
+        "importFails": int(rec.get("importFails") or 0),
+        "nextAt": int(rec.get("nextImportAt") or 0),
+    }
+
+
+def _mark_import_error(ctx, rec, msg):
+    """Record an import failure on the record itself.
+
+    `error` is the generic last-error slot (push/search share it too), so the
+    card reads a dedicated `importError`: a lingering push error must not make
+    a healthy ready row look like a failed import.
+    """
+    msg = str(msg or "")
+    rec["error"] = msg
+    rec["importError"] = msg
+    return msg
+
+
+def _row_resolution(chosen, torrent, st, h):
+    """下载页行用的分辨率。
+
+    推种时由 `torrent_resolution()` 算好并写进 `chosen.resolution`（标题 / 索引器
+    字段 / 种子文件列表，取更保守的一档），这里直接沿用；只有 v1.2.0 之前推的老
+    记录那个字段是空串，才退到种子名和已抓文件名里补一刀。
+    """
+    res = (chosen.get("resolution") or "").strip()
+    if res:
+        return res
+    files = (((st or {}).get("content") or {}).get(h) or {}).get("files") or []
+    names = []
+    for f in files:
+        if isinstance(f, (list, tuple)) and f:
+            names.append(str(f[0]))
+    title = (chosen.get("title") or "") or ((torrent or {}).get("name") or "")
+    return candidate_resolution(title, names)
+
+
 def collect_progress(ctx, st):
     """Read qB once and advance `pushed -> downloaded`.
 
@@ -3555,8 +3749,10 @@ def collect_progress(ctx, st):
                 "sceneId": sid, "code": rec.get("code") or "", "hash": h,
                 "name": chosen.get("title") or "", "state": "missing",
                 "progress": 0, "size": chosen.get("size") or 0,
+                "resolution": _row_resolution(chosen, None, st, h),
                 "downloaded": 0, "dlspeed": 0, "eta": 0, "seeders": 0,
                 "ready": False, "status": status,
+                **_fail_fields(rec),
             })
             continue
         progress = float(t.get("progress") or 0)
@@ -3565,6 +3761,8 @@ def collect_progress(ctx, st):
         # `moving` is busy: the file is still being relocated by qB itself.
         if ready and status == "pushed":
             rec["status"] = "downloaded"
+            # 进入「待入库」的时间：只记第一次检测到完成的那一刻，之后不再改
+            rec["readyAt"] = int(time.time())
             rec.pop("importFails", None)
             rec.pop("nextImportAt", None)
             changed += 1
@@ -3576,19 +3774,32 @@ def collect_progress(ctx, st):
             "state": state,
             "progress": round(progress, 4),
             "size": t.get("size") or 0,
+            "resolution": _row_resolution(chosen, t, st, h),
             "downloaded": t.get("downloaded") or 0,
             "dlspeed": t.get("dlspeed") or 0,
             "eta": t.get("eta") or 0,
             "seeders": t.get("num_complete") or 0,
             "ready": ready,
             "status": rec.get("status"),
+            # 失败标记也要带上：种子还在下载器里就是一个活的 ready 行，缺了这三个
+            # 字段前端只能把它当「待入库」，「入库失败」整组和「移除入库失败」永远
+            # 点不亮（Whisparr 那条分支一直带着，qB 这条漏了）
+            **_fail_fields(rec),
         })
     if changed:
         save_state(ctx, st)
     # The card shows the same cover it showed on the other tabs; an imported
     # scene has dropped out of the capture list, so the row carries it here.
     for r in rows:
-        r["shot"] = rel_url((st["scenes"].get(r["sceneId"]) or {}).get("shot") or "")
+        rec = st["scenes"].get(r["sceneId"]) or {}
+        r["shot"] = rel_url(rec.get("shot") or "")
+        # 下载页那枚「日期」＝进入下载中的时间。pushedAt 只在推送（含搁置后恢复）
+        # 那一刻写一次，暂停 / 失败 / 强制启动都不碰它，所以停在哪天都还是同一天。
+        r["pushedAt"] = int(rec.get("pushedAt") or 0)
+        # 待入库那枚「日期」＝第一次检测到下载完成；已关联用 at（importedAt）
+        r["readyAt"] = int(rec.get("readyAt") or 0)
+        # 索引器发布的那条标题：下载弹窗里单独一行，和下载器里的种子名不是一回事
+        r["release"] = (rec.get("chosen") or {}).get("title") or ""
     return rows, err, ver
 
 
@@ -3615,6 +3826,9 @@ def do_torrent(ctx):
         qb.stop(h)
     elif action == "resume":
         qb.start(h)
+    elif action == "retry":
+        # 失败（常见是磁力取元数据超时）的任务重新抓一次
+        qb.force_start(h)
     elif action == "remove":
         # Keep the torrent's own data: this only drops it from qB's list so the
         # slot is free for another candidate. The scene goes to 搁置 instead of
@@ -3724,9 +3938,39 @@ def _run_locked(ctx, fn, wait=5.0):
 
 def do_import(ctx):
     ids = _id_list(ctx.arg("ids"))
+    if str(ctx.arg("action", "") or "").strip().lower() == "clearfail":
+        return _clear_import_fails(ctx, ids)
     if ids:
         return _run_locked(ctx, lambda: _import_bulk(ctx, ids))
     return _run_locked(ctx, lambda: _import_one(ctx))
+
+
+def _clear_import_fails(ctx, ids=None):
+    """Forget the failure marks so the rows go back to 待入库.
+
+    Records and torrents are left alone on purpose: dropping the record would
+    leave a download the plugin no longer knows about (the same orphan a
+    "clear ready" action would create). Only the error, the attempt count and
+    the backoff go away.
+    """
+    st = load_state(ctx)
+    ids = [str(x) for x in (ids or [])]
+    if not ids:
+        ids = [sid for sid, r in st["scenes"].items()
+               if r.get("importError") and r.get("status") != "ignored"]
+    n = 0
+    for sid in ids:
+        rec = st["scenes"].get(sid)
+        if not rec or not rec.get("importError"):
+            continue
+        rec.pop("importError", None)
+        rec.pop("error", None)
+        rec.pop("importFails", None)
+        rec.pop("nextImportAt", None)
+        n += 1
+    if n:
+        save_state(ctx, st)
+    return {"ok": True, "cleared": n}
 
 
 def _import_one(ctx):
@@ -3736,7 +3980,19 @@ def _import_one(ctx):
     if rec:
         # a manual click always tries now, whatever the backoff says
         rec.pop("nextImportAt", None)
-    out = import_scene(ctx, st, sid)
+    try:
+        out = import_scene(ctx, st, sid)
+    except Exception as e:
+        # 手动点一次失败了也要留痕：否则卡片回到「待入库」，原因只在 toast 里一闪
+        if rec is not None:
+            _mark_import_error(ctx, rec, t_(ctx, "入库失败：", "import failed: ") +
+                               _safe_text(str(e))[:180])
+            mark_import_fail(rec)
+            save_state(ctx, st)
+        raise
+    if rec is not None and not out.get("ok"):
+        # import_scene 自己写了 importError，这里补计数与退避
+        mark_import_fail(rec)
     save_state(ctx, st)
     return out
 
@@ -3764,18 +4020,26 @@ def _import_sources(ctx, s, st, qb, sid, info):
     savepath = props.get("save_path") or chosen.get("savePath") or s["savePath"]
     sources = []
     for f in picked:
-        qb_path = posixpath.join(savepath.replace("\\", "/"), f["name"])
-        cand = map_path(qb_path, s["savePath"], s["stashPath"])
-        if not os.path.isfile(local_path(cand)):
+        qb_path = stash_norm(posixpath.join(savepath.replace("\\", "/"), f["name"]))
+        # 映射可能是错的（两个容器把同一个目录挂在不同前缀下），而下载器给
+        # 的原始路径反而是对的 —— 两种写法都试，谁在磁盘上就用谁。
+        tries = [stash_norm(map_path(qb_path, s["savePath"], s["stashPath"]))]
+        if not same_path(tries[0], qb_path):
+            tries.append(qb_path)
+        cand = next((p for p in tries if os.path.isfile(local_path(p))), "")
+        if not cand:
             raise RuntimeError(t_(
-                ctx, f"下载目录里找不到 {f['name']}，检查路径映射",
-                f"{f['name']} not found; check the path mapping"))
+                ctx, f"下载目录里找不到 {f['name']}（试过 {' / '.join(tries)}）",
+                f"{f['name']} not found; tried {' / '.join(tries)}"))
         sources.append(cand)
 
-    if [p for p in sources if not in_stash_lib(ctx, p)]:
+    outside = [p for p in sources if not in_stash_lib(ctx, p)]
+    if outside:
+        roots = "、".join(stash_roots(ctx)[:3]) if ctx.zh else ", ".join(stash_roots(ctx)[:3])
         raise RuntimeError(t_(
-            ctx, "下载目录不在 Stash 库路径内，扫描不到这些文件；把它加进库路径",
-            "The download folder is outside a Stash library; add it to a library path"))
+            ctx, f"下载目录不在 Stash 库路径内（库：{roots or '未设置'}），扫描不到 {outside[0]}；把它加进库路径",
+            f"The download folder is outside a Stash library (libraries: {roots or 'none'}); "
+            f"add it to a library path. Missing: {outside[0]}"))
     return sources
 
 
@@ -3826,7 +4090,13 @@ def _import_bulk(ctx, ids):
                 plans.append((sid, sources))
                 targets.extend(sources)
             except Exception as e:
-                job["failed"].append({"sceneId": sid, "error": _safe_text(str(e))[:180]})
+                err = _safe_text(str(e))[:180]
+                job["failed"].append({"sceneId": sid, "error": err})
+                # 批量入库的失败过去只活在 job 里，页面刷新就看不见了
+                brec = st["scenes"].get(sid)
+                if brec is not None:
+                    _mark_import_error(ctx, brec, t_(ctx, "入库失败：", "import failed: ") + err)
+                    mark_import_fail(brec)
                 job["done"] += 1
         _job_write(ctx, job)
 
@@ -3845,7 +4115,11 @@ def _import_bulk(ctx, ids):
                     ok += 1
                     _drop_tag(qb, sid)
                 else:
-                    job["failed"].append({"sceneId": sid, "error": out.get("error") or "import failed"})
+                    job["failed"].append({"sceneId": sid,
+                                          "error": out.get("error") or "import failed"})
+                    lrec = st["scenes"].get(sid)
+                    if lrec is not None:
+                        mark_import_fail(lrec)
             except Exception as e:
                 job["failed"].append({"sceneId": sid, "error": _safe_text(str(e))[:180]})
             job["done"] += 1
@@ -3882,39 +4156,164 @@ def import_scene(ctx, st, sid):
     return out
 
 
+def stash_files_named(ctx, name):
+    """File records whose path contains `name`.
+
+    The filter value must not contain a separator: Stash matches it literally,
+    and it stores backslashes on Windows and slashes in a container, so a path
+    filter only ever hits on one of the two platforms. A bare file name is the
+    one thing both spellings contain; the exact comparison happens afterwards
+    in Python, where the separators can be normalised.
+    """
+    if not name:
+        return []
+    d = ctx.gql("""
+    query($p: String!) {
+      findFiles(file_filter: {path: {value: $p, modifier: INCLUDES}}) {
+        files { id path }
+      }
+    }""", {"p": name})
+    return ((d.get("findFiles") or {}).get("files") or [])
+
+
+def _pick_by_name(target, files):
+    """The record for `target` among `files`, judged by file name (and folder
+    when the same name exists twice). Nothing here compares whole path strings:
+    Stash stores one spelling per platform, we may hold another."""
+    want = stash_norm(target)
+    name = posixpath.basename(want)
+    folder = posixpath.dirname(want)
+
+    def names(f):
+        return posixpath.basename(stash_norm(f.get("path")))
+
+    # 先认大小写完全一致的；没有再用不区分大小写的（Linux 上两者可能都存在）
+    pool = [f for f in files if names(f) == name]
+    if not pool:
+        low = name.casefold()
+        pool = [f for f in files if names(f).casefold() == low]
+    if not pool:
+        return ""
+    if len(pool) > 1:
+        same_folder = [f for f in pool
+                       if same_path(posixpath.dirname(stash_norm(f.get("path"))), folder)]
+        if same_folder:
+            pool = same_folder
+    return str(pool[0].get("id") or "")
+
+
+SCAN_MUTATION = """
+mutation($p: [String!]!) {
+  metadataScan(input: {paths: $p, scanGenerateCovers: false,
+    scanGeneratePreviews: false, scanGenerateSprites: false,
+    scanGeneratePhashes: false, scanGenerateThumbnails: false,
+    scanGenerateImagePreviews: false, scanGenerateClipPreviews: false})
+}"""
+
+
+def _scan(ctx, paths):
+    if not paths:
+        return
+    try:
+        ctx.gql(SCAN_MUTATION, {"p": list(paths)})
+    except Exception as e:
+        log_warn(f"scan rejected for {len(paths)} path(s): {e}")
+
+
+def _equals_hit(ctx, path):
+    """file id when Stash already has a record at exactly this spelling."""
+    try:
+        d = ctx.gql("""
+        query($p: String!) {
+          findFiles(file_filter: {path: {value: $p, modifier: EQUALS}}) {
+            files { id }
+          }
+        }""", {"p": path})
+        got = ((d.get("findFiles") or {}).get("files") or [])
+        return str(got[0]["id"]) if got else ""
+    except Exception:
+        return ""
+
+
 def scan_and_find_many(ctx, paths, timeout=90):
-    """One scan for all paths, then poll until every path has a file record."""
+    """One scan for all paths, then poll until every path has a file record.
+
+    Recognition never relies on one spelling of a path: an EQUALS hit is only
+    the fast path, the answer comes from looking the file name up and matching
+    name + folder with normalised separators. A third of the way in the folders
+    themselves are scanned too, which is the only request every version we
+    support is guaranteed to honour.
+    """
     if not paths:
         return {}
-    ctx.gql("""
-    mutation($p: [String!]!) {
-      metadataScan(input: {paths: $p, scanGenerateCovers: false,
-        scanGeneratePreviews: false, scanGenerateSprites: false,
-        scanGeneratePhashes: false, scanGenerateThumbnails: false,
-        scanGenerateImagePreviews: false, scanGenerateClipPreviews: false})
-    }""", {"p": list(paths)})
+    wanted = []
+    for p in paths:
+        n = stash_norm(p)
+        if n and n not in wanted:
+            wanted.append(n)
+
+    _scan(ctx, [local_path(p) for p in wanted])
     found = {}
-    deadline = time.time() + timeout
+    start = time.time()
+    deadline = start + timeout
+    folder_scanned = False
     while time.time() < deadline:
         time.sleep(2)
-        for p in paths:
+        # 1) 逐字相等：用宿主自己的分隔符拼（Stash 存的就是这个形态）
+        for p in wanted:
+            if p in found:
+                continue
+            fid = _equals_hit(ctx, local_path(p))
+            if fid:
+                found[p] = fid
+        if len(found) == len(wanted):
+            break
+        # 2) 按文件名找、再用归一化后的目录比对：跨平台、跨版本都成立
+        for p in wanted:
             if p in found:
                 continue
             try:
-                d = ctx.gql("""
-                query($p: String!) {
-                  findFiles(file_filter: {path: {value: $p, modifier: EQUALS}}) {
-                    files { id }
-                  }
-                }""", {"p": p})
-                got = ((d.get("findFiles") or {}).get("files") or [])
-                if got:
-                    found[p] = str(got[0]["id"])
+                files = stash_files_named(ctx, posixpath.basename(p))
             except Exception:
-                pass
-        if len(found) == len(paths):
+                continue
+            fid = _pick_by_name(p, files)
+            if fid:
+                found[p] = fid
+        if len(found) == len(wanted):
             break
+        # 3) 三分之一还没齐：把目录本身交给扫描（单文件路径不是每个版本都认）
+        if not folder_scanned and time.time() - start > timeout / 3:
+            folder_scanned = True
+            dirs = sorted({local_path(posixpath.dirname(p)) for p in wanted if p not in found})
+            _scan(ctx, dirs)
     return found
+
+
+def missing_report(ctx, missing):
+    """Why a file was not seen, in a form the user can act on: the path we
+    scanned plus what Stash actually has in that folder."""
+    if not missing:
+        return ""
+    first = missing[0]
+    folder = posixpath.dirname(first)
+    try:
+        names = [posixpath.basename(stash_norm(f.get("path")))
+                 for f in stash_files_named(ctx, posixpath.basename(first))
+                 if same_path(posixpath.dirname(stash_norm(f.get("path"))), folder)]
+    except Exception:
+        names = []
+    head = t_(ctx, f"扫描后仍缺 {len(missing)} 个文件", f"{len(missing)} file(s) still missing after scan")
+    detail = t_(ctx, f"：{first}", f": {first}")
+    if names:
+        shown = ("、" if ctx.zh else ", ").join(names[:3])
+        more = f" (+{len(names) - 3})" if len(names) > 3 else ""
+        detail += t_(ctx, f"（该目录里 Stash 只看到 {shown}{more}）",
+                     f" (Stash sees {shown}{more} in that folder)")
+    else:
+        detail += t_(ctx, "（该目录里 Stash 一个文件都没有：先确认库路径包含它、且 Stash 能读到）",
+                     " (Stash sees no file in that folder: check the library path and permissions)")
+    return (head + detail)[:220]
+
 
 
 # ─── 时钟 ────────────────────────────────────────────────────────────────
@@ -4017,6 +4416,7 @@ def run_tick(ctx, st, ctrl, src):
                 if mark_import_fail(rec):
                     _clear_merge_mark(ctx, rec)
                 rec["error"] = t_(ctx, "入库失败：", "import failed: ") + _safe_text(str(e))[:180]
+                rec["importError"] = rec["error"]
                 actions.append("import!:" + sid)
             save_state(ctx, st)
 
@@ -4411,8 +4811,10 @@ def collect_progress_whisparr(ctx, st):
                 "sceneId": sid, "code": rec.get("code") or "", "hash": h,
                 "name": chosen.get("title") or "", "state": "missing",
                 "progress": 0, "size": chosen.get("size") or 0,
+                "resolution": _row_resolution(chosen, None, st, h),
                 "downloaded": 0, "dlspeed": 0, "eta": 0, "seeders": 0,
                 "ready": False, "status": status,
+                **_fail_fields(rec),
             })
             continue
         progress = float(t.get("progress") or 0)
@@ -4420,6 +4822,8 @@ def collect_progress_whisparr(ctx, st):
         ready = progress >= 0.999 and state not in QB_BUSY_STATES
         if ready and status == "pushed":
             rec["status"] = "downloaded"
+            # 进入「待入库」的时间：只记第一次检测到完成的那一刻，之后不再改
+            rec["readyAt"] = int(time.time())
             rec.pop("importFails", None)
             rec.pop("nextImportAt", None)
             changed += 1
@@ -4427,15 +4831,26 @@ def collect_progress_whisparr(ctx, st):
             "sceneId": sid, "code": rec.get("code") or "", "hash": h,
             "name": t.get("name") or chosen.get("title") or "",
             "state": state, "progress": round(progress, 4),
-            "size": t.get("size") or 0, "downloaded": t.get("downloaded") or 0,
+            "size": t.get("size") or 0,
+            "resolution": _row_resolution(chosen, t, st, h),
+            "downloaded": t.get("downloaded") or 0,
             "dlspeed": t.get("dlspeed") or 0, "eta": t.get("eta") or 0,
             "seeders": t.get("num_complete") or 0,
             "ready": ready, "status": rec.get("status"),
+            **_fail_fields(rec),
         })
     if changed:
         save_state(ctx, st)
     for r in rows:
-        r["shot"] = rel_url((st["scenes"].get(r["sceneId"]) or {}).get("shot") or "")
+        rec = st["scenes"].get(r["sceneId"]) or {}
+        r["shot"] = rel_url(rec.get("shot") or "")
+        # 下载页那枚「日期」＝进入下载中的时间。pushedAt 只在推送（含搁置后恢复）
+        # 那一刻写一次，暂停 / 失败 / 强制启动都不碰它，所以停在哪天都还是同一天。
+        r["pushedAt"] = int(rec.get("pushedAt") or 0)
+        # 待入库那枚「日期」＝第一次检测到下载完成；已关联用 at（importedAt）
+        r["readyAt"] = int(rec.get("readyAt") or 0)
+        # 索引器发布的那条标题：下载弹窗里单独一行，和下载器里的种子名不是一回事
+        r["release"] = (rec.get("chosen") or {}).get("title") or ""
     return rows, err, ver
 
 
@@ -4510,11 +4925,15 @@ def _link_scanned_files(ctx, st, sid, targets, found=None):
     rec = st["scenes"].get(sid) or {}
     if found is None:
         found = scan_and_find_many(ctx, targets)
-    sub = {p: found[p] for p in targets if p in found}
+    # 两边都按 stash_norm 归一：调用方传进来的拼法可能和扫描时不同
+    norm = {stash_norm(p): p for p in targets}
+    found_by_target = {}
+    for k, v in (found or {}).items():
+        found_by_target[norm.get(stash_norm(k), k)] = v
+    sub = {p: found_by_target[p] for p in targets if p in found_by_target}
     missing = [p for p in targets if p not in sub]
     if missing:
-        rec["error"] = t_(ctx, f"扫描后仍缺 {len(missing)} 个文件",
-                          f"{len(missing)} file(s) still missing after scan")
+        _mark_import_error(ctx, rec, missing_report(ctx, missing))
         save_state(ctx, st)
         if not sub:
             return {"ok": False, "error": rec["error"]}
@@ -4570,10 +4989,12 @@ def _link_scanned_files(ctx, st, sid, targets, found=None):
     rec["link"] = link
     if files_now:
         rec.pop("error", None)
+        rec.pop("importError", None)
         rec.pop("importFails", None)
         rec.pop("nextImportAt", None)
     else:
-        rec["error"] = t_(ctx, "合并后原场景仍无文件", "Original scene still has no file")
+        _mark_import_error(ctx, rec, t_(ctx, "合并后原场景仍无文件",
+                                        "Original scene still has no file"))
     return {"ok": bool(files_now), "status": rec["status"], "files": len(files_now),
             "merged": merged, "link": link, "error": rec.get("error") or ""}
 
@@ -4621,6 +5042,7 @@ def run_tick_whisparr(ctx, st, ctrl, src):
                 if mark_import_fail(rec):
                     _clear_merge_mark(ctx, rec)
                 rec["error"] = t_(ctx, "入库失败：", "import failed: ") + _safe_text(str(e))[:180]
+                rec["importError"] = rec["error"]
                 actions.append("import!:" + sid)
             save_state(ctx, st)
 

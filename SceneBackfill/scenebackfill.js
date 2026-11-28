@@ -16,7 +16,7 @@
   window.__sbLoaded = true;
 
   var PLUGIN_ID = "SceneBackfill";
-  var PLUGIN_VERSION = "1.1.0";
+  var PLUGIN_VERSION = "1.2.0";
   var Api = window.PluginApi;
 
   // The nav entry and the page logo are the same magnet. Resolved lazily so a
@@ -156,6 +156,7 @@
     if (typeof c === "number") c = { found: c };
     NAV.c = {
       found: Math.max(0, Number(c && c.found) || 0),
+      ready: Math.max(0, Number(c && c.ready) || 0),
       active: Math.max(0, Number(c && c.active) || 0),
       done: Math.max(0, Number(c && c.done) || 0),
       pending: Math.max(0, Number(c && c.pending) || 0),
@@ -232,6 +233,8 @@
   function pickBadge(c) {
     if (!c) return null;
     if (c.found > 0) return { n: c.found, tone: "gr" };
+    // 下完待入库的排在还在下的前面：卡在那里的才是要人动手的
+    if (c.ready > 0) return { n: c.ready, tone: "bl" };
     if (c.active > 0) return { n: c.active, tone: "cy" };
     var inc = doneInc(c.done || 0);
     if (inc > 0) return { n: inc, tone: "bl", plus: true };
@@ -298,14 +301,6 @@
     return (i === 0 ? Math.round(v) : v.toFixed(1)) + u[i];
   }
   function pct(v) { return Math.round((Number(v) || 0) * 100); }
-  // 2h28m / 47m —— 场景时长，Stash 的卡片也是这个读法
-  function fmtDur(sec) {
-    var v = Math.round(Number(sec) || 0);
-    if (v < 60) return "";
-    var h = Math.floor(v / 3600), m = Math.round((v % 3600) / 60);
-    if (m === 60) { h++; m = 0; }
-    return (h ? h + "h" : "") + (m ? m + "m" : "");
-  }
   function etaText(s) {
     var v = Number(s) || 0;
     if (!v || v >= 8640000) return "—";
@@ -339,6 +334,10 @@
     pause: '<path d="M5.8 3.6v8.8M10.2 3.6v8.8"/>',
     play: '<path d="M5.4 3.4 12.4 8l-7 4.6z"/>',
     trash: '<path d="M3.2 4.6h9.6M6.3 4.6V3.1h3.4v1.5M4.8 4.6l.6 8.4h5.2l.6-8.4"/>',
+    // 扫帚：插件层面的「删掉这条记录」（场景文件已经存在，插件不再管它）。
+    // 自绘实心图，16 网格：短柄 + 宽扁刷头，刷头用 evenodd 开了三道缝当刷毛，
+    // 这样 14px 下不会看成一枝笔
+    broom: { vb: "0 0 16 16", d: "M7.0 1.2H9.0V6.9H7.0Z M4.5 6.9H11.5V8.3H4.5Z M4.2 8.3H11.8L12.9 14.2H3.1Z M5.8 8.9H6.8L6.7 13.3H5.9Z M9.2 8.9H10.2L10.1 13.3H9.3Z" },
     refresh: '<path d="M13.2 8a5.2 5.2 0 1 1-1.7-3.9M13.4 2.6v3h-3"/>',
     // 历史记录：一圈回拨 + 表针，用在「这条搁置是删掉哪个种子来的」
     history: '<path d="M3.2 8a4.9 4.9 0 1 0 1.5-3.5"/><path d="M3.4 2.6v2.4h2.4"/><path d="M8 5.6V8l2 1.3"/>',
@@ -351,18 +350,37 @@
     folder: '<path d="M2.6 4.2h4l1.2 1.6h5.6v6.4H2.6z"/>',
     magnet: '<path d="M4.2 3v4.4a3.8 3.8 0 0 0 7.6 0V3"/><path d="M4.2 6.6h2.6M9.2 6.6h2.6"/>',
     seed: '<circle cx="8" cy="8" r="5.4"/><path d="M8 11.2V5.4M5.5 7.9 8 5.4l2.5 2.5"/>',
+    // 下载页专用两枚：剩余时间（沙漏）、日期（日历）。速度用现成的 download 箭头——
+    // 自绘的表盘在 11px 下会被看成一个小拱形，不如箭头一眼就懂
+    hourglass: '<path d="M4.3 2.6h7.4M4.3 13.4h7.4M5 2.6c0 3 3 3.5 3 5.4s-3 2.4-3 5.4M11 2.6c0 3-3 3.5-3 5.4s3 2.4 3 5.4"/>',
+    calendar: '<rect x="2.7" y="3.7" width="10.6" height="9.6" rx="1.6"/><path d="M2.7 6.9h10.6M5.6 2.4v2.3M10.4 2.4v2.3"/>',
+    // 心跳：一平一峰一平。11px 下比乌龟 / 插头都少好几笔，剪影才认得出来，
+    // 语义是「这个任务没动静了」（无进度）
+    heartbeat: '<path d="M1.6 8.4h3l2-5.2 3.1 10.4 2-5.2h2.7"/>',
     plus: '<path d="M8 4v8M4 8h8"/>',
     info: '<circle cx="8" cy="8" r="5.4"/><path d="M8 7.4v3.4M8 5.2v.1"/>',
     // 框里一支笔（stashDiscover 同款）：进多选，不是「已全选」
     edit: '<path d="M8.3 2H3.7a1.3 1.3 0 0 0-1.3 1.3v9.4a1.3 1.3 0 0 0 1.3 1.3h8.6a1.3 1.3 0 0 0 1.3-1.3V8.3"/><path d="M11.7 2.4l1.9 1.9-5.9 5.9-2.5.6.6-2.5z"/>',
+    // 多选条上的「全选 / 取消全选」：空盒 ↔ 盒里打勾（stashDiscover 同语言）
+    box: '<rect x="2.6" y="2.6" width="10.8" height="10.8" rx="2"/>',
+    boxcheck: '<rect x="2.6" y="2.6" width="10.8" height="10.8" rx="2"/><path d="M5.2 8.2l1.9 1.9 3.7-3.9"/>',
+    // 设置：文字按钮的替代，窄屏省一行宽度（外圈 + 芯 + 八枚齿，13px 下才像齿轮）
+    gear: '<circle cx="8" cy="8" r="4.9"/><circle cx="8" cy="8" r="1.9"/><path d="M8 1.4v1.7M8 12.9v1.7M1.4 8h1.7M12.9 8h1.7M3.3 3.3l1.2 1.2M11.5 11.5l1.2 1.2M12.7 3.3l-1.2 1.2M4.5 11.5l-1.2 1.2"/>',
   };
   function ico(name, cls) {
+    // 大部分是 16×16 的描边图；个别是外来的实心图形（自带 viewBox），
+    // 声明成 { vb, d } 即可，描边属性只加在描边图上
+    var def = ICONS[name];
+    var wide = def && typeof def === "object";
     return Api.React.createElement("svg", {
-      className: "sb-ico" + (cls ? " " + cls : ""),
-      viewBox: "0 0 16 16", fill: "none", stroke: "currentColor",
-      strokeWidth: 1.6, strokeLinecap: "round", strokeLinejoin: "round",
+      className: "sb-ico" + (wide ? " sb-ico--solid" : "") + (cls ? " " + cls : ""),
+      viewBox: wide ? def.vb : "0 0 16 16", fill: wide ? "currentColor" : "none",
+      stroke: wide ? "none" : "currentColor",
+      strokeWidth: wide ? 0 : 1.6, strokeLinecap: "round", strokeLinejoin: "round",
       "aria-hidden": "true",
-      dangerouslySetInnerHTML: { __html: ICONS[name] || "" },
+      dangerouslySetInnerHTML: {
+        __html: wide ? '<path fill-rule="evenodd" d="' + def.d + '"/>' : (def || ""),
+      },
     });
   }
 
@@ -415,6 +433,39 @@
       ico(m.icon), statusLabel(st));
   }
 
+  // 下载器自己的细分状态。这些**不开新分组**：它们都会自己往下走，多一个分组
+  // 只会多一次「我的东西去哪了」的寻找；但它们是「为什么 0 B/s」的唯一线索，
+  // 所以必须在卡片上说出来。分组仍然是 下载中 / 暂停 / 任务丢失。
+  var DL_STATE = {
+    queuedDL: ["cy", "clock", "排队中", "Queued"],
+    forcedMetaDL: ["cy", "magnet", "取元数据", "Metadata"],
+    metaDL: ["cy", "magnet", "取元数据", "Metadata"],
+    checkingDL: ["tx2", "refresh", "校验中", "Checking"],
+    checkingResumeData: ["tx2", "refresh", "校验中", "Checking"],
+    allocating: ["tx2", "refresh", "准备中", "Allocating"],
+    moving: ["tx2", "refresh", "移动中", "Moving"],
+    stalledDL: ["or", "heartbeat", "无进度", "No progress"],
+    error: ["re", "alert", "失败", "Failed"],
+    missingFiles: ["re", "folder", "文件缺失", "Files missing"],
+  };
+  // 只有「失败」能一键重试：元数据超时靠 force start 重新抓，
+  // 文件缺失重试没有意义（得重新下载）。
+  function dlRetryable(p) { return p && p.state === "error"; }
+  function pausedPill() {
+    return Api.React.createElement("span", { className: "sb-pill is-h-ye" },
+      ico("pause"), tc("已暂停", "Paused"));
+  }
+  // 下完但入库没成：这不是「下载」的问题，必须在卡片上说得比「已下载」更响
+  function failPill() {
+    return Api.React.createElement("span", { className: "sb-pill is-h-re" },
+      ico("alert"), tc("入库失败", "Import failed"));
+  }
+  function dlStatePill(p) {
+    var m = DL_STATE[(p || {}).state];
+    return m ? Api.React.createElement("span", { className: "sb-pill is-h-" + m[0] },
+      ico(m[1]), tc(m[2], m[3])) : null;
+  }
+
   var UNKNOWN_POLICY = {
     ask: function () { return tc("需人工确认", "Ask me"); },
     allow: function () { return tc("放行", "Allow"); },
@@ -429,16 +480,29 @@
     useLocale();
 
     var tabState = useState(function () {
-      try { return window.localStorage.getItem("sb.tab") || "pending"; }
-      catch (e) { return "pending"; }
+      try {
+        var t = window.localStorage.getItem("sb.tab") || "pending";
+        // 「有结果」并进「待处理」之后，老浏览器里还存着 results
+        return t === "results" ? "pending" : t;
+      } catch (e) { return "pending"; }
     });
     var tab = tabState[0];
+    // 入库页有三个视图：三组全显示 / 待入库+失败 / 只已关联。统计卡被关掉时
+    // 没有切换入口，一律按「三组全显示」渲染，保证 tab 自己能承担全部操作。
+    var dvState = useState("ready");
+    var doneViewRaw = dvState[0], setDoneView = dvState[1];
+    function doneView() { return showStatsOn() ? doneViewRaw : "ready"; }
+    function switchDoneView(v) {
+      if (tab !== "done") { switchTab("done"); setDoneView(v); }
+      else { setDoneView(v); selOnState[1](false); selState[1]({}); }
+      // 换视图等于换了一屏内容：窄屏「更多」面板跟着收起，不留上一屏的展开态
+      toolsOpenState[1](false);
+    }
     function switchTab(id) {
       // 进「搁置」就把增量基线推平：+N 在点开的这一下消失，不用等下一次重画
       if (id === "ignored" && ignored) markParkSeen(ignored.length);
       tabState[1](id);
-      // 「待入库」只是下载页里的一个筛选，换 tab 就该失效
-      filterState[1]("");
+      dvState[1]("ready");
       selOnState[1](false);
       selState[1]({});
       idxState[1]("");
@@ -498,9 +562,6 @@
     }
     var qState = useState("");
     var q = qState[0], setQ = qState[1];
-    // 统计卡点一下就只留这一组；再点一次回到全部
-    var filterState = useState("");
-    var filter = filterState[0], setFilter = filterState[1];
     // 索引器 / 分辨率只作用于「有结果」：一张卡片就是一个场景，它值不值得留
     // 取决于它挑中的那条（最佳）资源，所以按最佳候选的物理属性筛。
     var idxState = useState("");
@@ -516,6 +577,10 @@
     var toolsOpen = toolsOpenState[0], setToolsOpen = toolsOpenState[1];
     // 当前这一屏能被选中的 id，由正文渲染时填入；全选只认它
     var VIS = [];
+    // 全选的目标：**第一个未折叠、有卡片**的组。跨组全选会把「动作按钮」打成
+    // 混选（混选时按设计一个按钮都不给），等于全选完什么也做不了，所以退一步
+    // 只选一组：选完就能直接推送 / 入库 / 恢复。
+    var SEL_ALL = [];
 
     function toggleSel(sid) {
       var k = String(sid);
@@ -559,6 +624,11 @@
     var evalBusy = evalBusyState[0], setEvalBusy = evalBusyState[1];
     var evalPickState = useState("");
     var evalPick = evalPickState[0], setEvalPick = evalPickState[1];
+
+    // 补清单的实时进度：{ sid, done, total }。规则要判大小/文件数，必须先有
+    // .torrent 清单，而搜索那一步只拿候选，所以要在这块空着的时候把话说清楚。
+    var pfState = useState(null);
+    var pf = pfState[0], setPf = pfState[1];
 
     var ctrlState = useState(CACHE.ctrl);
     var ctrl = ctrlState[0], setCtrl = ctrlState[1];
@@ -672,18 +742,19 @@
       return function () { stop = true; window.clearInterval(t); };
     }, [busy]);
 
-    // Esc closes the popup; the backdrop click does too. In multi-select Esc
-    // means "leave selection", which is the only way out on a phone.
+    // Esc 由内到外退一层：弹窗 → 「更多」面板 → 多选。多选里 Esc 是手机上
+    // 唯一的出口，所以放在最后一层。
     useEffect(function () {
-      if (!detailId && !dlId && !selOn) return undefined;
+      if (!detailId && !dlId && !selOn && !toolsOpen) return undefined;
       function onKey(e) {
         if (e.key !== "Escape") return;
         if (detailId || dlId) { setDetailId(""); setDlId(""); return; }
+        if (toolsOpen) { setToolsOpen(false); return; }
         setSelOn(false); setSel({});
       }
       window.addEventListener("keydown", onKey);
       return function () { window.removeEventListener("keydown", onKey); };
-    }, [detailId, dlId, selOn]);
+    }, [detailId, dlId, selOn, toolsOpen]);
 
     useEffect(function () {
       var t = window.setInterval(loadProgress, 8000);
@@ -712,9 +783,9 @@
       return function () { window.clearInterval(t); };
     }, []);
 
-    // 从 self 切到 whisparr 后，记住的「有结果」tab 已不存在，把它送到 Whisparr 页
+    // 「有结果」已经不是单独的 tab，老状态里的 results 一律落到「待处理」
     useEffect(function () {
-      if (isWsp() && tab === "results") switchTab("downloading");
+      if (tab === "results") switchTab("pending");
     }, [tab, self]);
 
     function act(args, doneMsg) {
@@ -729,9 +800,32 @@
 
     // A scene the rules could not judge is usually just missing file lists.
     // Fetch them in the background and re-screen, without blocking the page.
-    function screenInBackground(sid) {
-      op({ mode: "prefetch", sceneId: sid, force: true })
-        .then(loadCapture).catch(function () { /* next tick retries */ });
+    // 一轮请求有 10 秒预算，取不完就接着下一轮：这样候选顶上能显示「2/5」，
+    // 而不是让人对着满屏「强推」猜是不是坏了。
+    function screenInBackground(sid, total) {
+      var want = Math.max(1, Number(total) || 1);
+      var key = String(sid);
+      setPf({ sid: key, done: 0, total: want });
+      var round = 0;
+      function step() {
+        round++;
+        return op({ mode: "prefetch", sceneId: sid, budget: 10,
+          force: round === 1 ? "true" : "" })
+          .then(function (r) {
+            var pend = Number((r && r.pending) || 0);
+            var got = Math.max(0, want - pend);
+            setPf(function (p) {
+              return p && p.sid === key
+                ? { sid: key, done: Math.min(got, want), total: want } : p;
+            });
+            if (pend > 0 && Number((r && r.fetched) || 0) > 0) return step();
+            return null;
+          });
+      }
+      step().then(function () {
+        setPf(null);
+        return loadCapture();
+      }).catch(function () { setPf(null); });
     }
 
     function doSearch(sid) {
@@ -741,11 +835,11 @@
         if (r && r.status === "matched") {
           toast(tc("通过筛选 " + scr.pass + " 个，淘汰 " + scr.fail,
             scr.pass + " passed, " + scr.fail + " rejected"));
-          switchTab("results");
+          switchTab("pending");
         } else if (r && r.status === "low_confidence") {
           toast(tc(scr.unknown + " 个候选缺清单，正在补",
             scr.unknown + " need a file list, fetching"));
-          screenInBackground(sid);
+          screenInBackground(sid, scr.unknown);
         } else {
           toast(tc(r && r.candidates && r.candidates.length
             ? "规则淘汰了全部 " + r.candidates.length + " 个"
@@ -786,7 +880,7 @@
     // qB reports the new state a beat after the call returns, so the button
     // label is repainted from the action itself and the refresh confirms it.
     function paintState(sid, action) {
-      if (action !== "pause" && action !== "resume") return;
+      if (action !== "pause" && action !== "resume" && action !== "retry") return;
       var paused = action === "pause";
       PENDING[sid] = { paused: paused, until: Date.now() + 12000 };
       setProg(function (rows) {
@@ -821,7 +915,8 @@
       op({ mode: "torrent", sceneId: p.sceneId, action: action }).then(function () {
         toast(action === "pause" ? tc("已暂停", "Paused")
           : action === "resume" ? tc("已继续", "Resumed")
-            : tc("已移除任务", "Torrent removed"));
+            : action === "retry" ? tc("已重试", "Retried")
+              : tc("已移除任务", "Torrent removed"));
         // Only a removal changes the scene record; pause/resume just needs the
         // progress read, and the capture pass is the slowest call here.
         return action === "remove"
@@ -856,6 +951,19 @@
               : tc("已入库 " + n + " 个", n + " imported"), bad.length > 0);
             return Promise.all([loadCapture(), loadProgress()]);
           }).catch(function (e) { toast(String(e.message || e), true); })
+          .then(function () { setBusy(""); });
+        return;
+      }
+      if (action === "clearfail") {
+        if (!window.confirm(tc(
+          "移除此批失败标记？记录和下载器里的种子都不动，卡回到待入库。",
+          "Remove these failure marks? Records and torrents stay; rows go back to Ready."))) return;
+        setBusy("bulk:clearfail");
+        op({ mode: "import", action: "clearfail" }).then(function (r) {
+          toast(tc("已移除 " + ((r && r.cleared) || 0) + " 条失败标记",
+            ((r && r.cleared) || 0) + " failure marks removed"));
+          return Promise.all([loadProgress(), loadCapture()]);
+        }).catch(function (e) { toast(String(e.message || e), true); })
           .then(function () { setBusy(""); });
         return;
       }
@@ -905,12 +1013,12 @@
     }
 
     function clearDone() {
-      if (!window.confirm(tc("清空已完成记录？场景本身已经入库，不会受影响。",
-        "Clear the done list? The scenes themselves are already imported."))) return;
+      if (!window.confirm(tc("删除全部已关联记录？场景本身已经入库，不会受影响。",
+        "Delete all linked records? The scenes themselves are already imported."))) return;
       setBusy("done:clear");
       op({ mode: "done", action: "clear" }).then(function (r) {
         var n = (r && r.count) || 0;
-        toast(tc("已清空 " + n + " 条", n + " cleared"));
+        toast(tc("已删除 " + n + " 条", n + " deleted"));
         return Promise.all([loadProgress(), loadCapture()]);
       }).catch(function (e) { toast(String(e.message || e), true); })
         .then(function () { setBusy(""); });
@@ -939,8 +1047,8 @@
         : tc("从 " + dlName() + " 移除这 " + n0 + " 个任务？已下载的文件会保留。",
              "Remove these " + n0 + " torrents? Downloaded files stay on disk."))) return;
       if (kind === "forget" && !window.confirm(tc(
-        "从已完成里移除这 " + n0 + " 条记录？场景本身已经入库，不受影响。",
-        "Forget these " + n0 + " done records? The scenes stay imported."))) return;
+        "删除这 " + n0 + " 条已关联记录？场景本身已经入库，不受影响。",
+        "Delete these " + n0 + " linked records? The scenes stay imported."))) return;
       if (kind === "ignore" && !window.confirm(tc(
         "搁置这 " + n0 + " 个场景？它们不会被自动推送。",
         "Park these " + n0 + " scenes? They will not be auto-pushed."))) return;
@@ -951,6 +1059,8 @@
         job = op({ mode: "ignore", ids: ids, restore: kind === "restore" ? "true" : "" });
       } else if (kind === "forget") {
         job = op({ mode: "done", action: "clear", ids: ids });
+      } else if (kind === "clearfail") {
+        job = op({ mode: "import", action: "clearfail", ids: ids });
       } else if (kind === "pause" || kind === "resume" || kind === "remove") {
         if (kind !== "remove") {
           ids.forEach(function (sid) { paintState(sid, kind); });
@@ -959,9 +1069,11 @@
       } else if (kind === "search") {
         job = eachSel(ids, function (sid) { return op({ mode: "search", sceneId: sid }); });
       } else if (kind === "import") {
-        // 只有下载完成的行能入库；隐藏的其它组即便还留在 sel 里也跳过
+        // 只有下载完成、且没有失败标记的行能入库；隐藏的其它组即便还留在 sel 里也跳过
         var readySet = {};
-        (prog || []).forEach(function (p) { if (p.ready) readySet[String(p.sceneId)] = true; });
+        (prog || []).forEach(function (p) {
+          if (p.ready && !p.error) readySet[String(p.sceneId)] = true;
+        });
         ids = ids.filter(function (sid) { return readySet[String(sid)]; });
         if (!ids.length) { setBusy(""); return; }
         // 与「全部入库」同一个长请求：借同一个进度轮询显示 i/N
@@ -989,9 +1101,10 @@
         } else {
           msg = kind === "search" ? tc("已搜索 " + n + " 个", n + " searched")
             : kind === "push" ? tc("已推送 " + n + " 个", n + " pushed")
-              : kind === "ignore" ? tc("已搁置 " + n + " 个", n + " parked")
+              : kind === "clearfail" ? tc("已移除 " + n + " 条失败标记", n + " failure marks removed")
+                : kind === "ignore" ? tc("已搁置 " + n + " 个", n + " parked")
                 : kind === "restore" ? tc("已恢复 " + n + " 个", n + " restored")
-                  : kind === "forget" ? tc("已移除 " + n + " 条记录", n + " records dropped")
+                  : kind === "forget" ? tc("已删除 " + n + " 条记录", n + " records deleted")
                     : kind === "resume" ? tc("已继续 " + n + " 个", n + " resumed")
                       : kind === "pause" ? tc("已暂停 " + n + " 个", n + " paused")
                         : tc("已移除 " + n + " 个任务", n + " removed");
@@ -1092,27 +1205,87 @@
       if (kept && withCands.indexOf(kept) < 0) withCands = [kept].concat(withCands);
     }
 
+    // 下载页与入库页共用这一份拆分：一张卡只落在一组里，组与组不重叠。
+    //   busy   还在下载器里（含暂停，暂停在页面上单独成组）
+    //   lost   下载器里已经没有这个任务
+    //   wait   下载完成、等入库（「待入库」）
+    //   fail   下载完成但入库失败（带 error 原文）
     var live = (prog || []).filter(function (p) { return p.status !== "imported"; });
     var readyRows = live.filter(function (p) { return p.ready; });
+    var failRows = readyRows.filter(function (p) { return !!p.error; });
+    var waitRows = readyRows.filter(function (p) { return !p.error; });
+    var lostRows = live.filter(function (p) { return !p.ready && p.state === "missing"; });
+    var downRows = live.filter(function (p) { return !p.ready && p.state !== "missing"; });
+    var pausedRows = downRows.filter(function (p) { return isPaused(p.state); });
+    var busyRows = downRows.filter(function (p) { return !isPaused(p.state); });
+    // 下载本身的失败（下载器报 error / 文件缺失）与「无进度」：都留在「下载中」组里，
+    // 只靠统计卡角标和 tab 上的红三角说话，不另开分组
+    var dlErrRows = busyRows.filter(function (p) {
+      return p.state === "error" || p.state === "missingFiles";
+    });
+    var stalledRows = busyRows.filter(function (p) { return p.state === "stalledDL"; });
+    // 下载 tab 上的红三角：任务丢失 + 下载器报错，条数只进 tooltip
+    var dlBadCount = lostRows.length + dlErrRows.length;
 
     // 页面在场时不用再问后端：把四组数一起交给导航
     useEffect(function () {
       navCount({
         found: isWsp() ? 0 : found.length,
-        active: live.length,
+        // 「待入库」排在「下载中」前面：下完的比在下更该被处理
+        ready: waitRows.length,
+        active: downRows.length + lostRows.length,
         done: done.length,
         pending: pending.length,
       });
-    }, [found.length, live.length, done.length, pending.length, self]);
+    }, [found.length, waitRows.length, downRows.length, lostRows.length,
+      done.length, pending.length, self]);
 
-    // 停在「已完成」上时随时把基线推平：新入库的当场消化掉，不在离开页面后
+    // 停在「入库」上时随时把基线推平：新入库的当场消化掉，不在离开页面后
     // 又补出一个「+N」。「搁置」同理。
     useEffect(function () {
       if (tab === "done" && cap) markDoneSeen(done.length);
     }, [tab, done.length, cap]);
+    // 窄屏 tab 行是横向滚动的：切到第 4 个以后，数字徽章会被滚出可视区，
+    // 看起来就像「入库没有待办」。把当前 tab 连徽章一起滚进来。
+    // 首屏那次 effect 跑在布局之前（clientWidth 还是 0），所以放到下一帧量；
+    // 数据回来时徽章宽度会变，跟着 cap 再量一次。
+    useEffect(function () {
+      var raf = window.requestAnimationFrame(function () {
+        var nav = document.querySelector(".sb-page .sb-tabs");
+        var on = nav && nav.querySelector(".sb-tab.is-on");
+        if (!nav || !on || !nav.clientWidth) return;
+        // 用视口坐标算相对量。offsetLeft 是相对 offsetParent 的（这里不是
+        // 滚动容器），带上了页面/行的左边距，照它滚会把图标顶出可视区。
+        var pad = 6;
+        var nr = nav.getBoundingClientRect();
+        var or = on.getBoundingClientRect();
+        if (or.left < nr.left) {
+          nav.scrollLeft = Math.max(0, nav.scrollLeft - (nr.left - or.left) - pad);
+        } else if (or.right > nr.right) {
+          // 只能滚到「左边缘刚好贴住」为止：宁可徽章右半被裁，也不能把图标裁掉
+          var room = or.left - nr.left;
+          nav.scrollLeft = nav.scrollLeft
+            + Math.min((or.right - nr.right) + pad, Math.max(0, room));
+        }
+      });
+      return function () { window.cancelAnimationFrame(raf); };
+    }, [tab, cap]);
     useEffect(function () {
       if (tab === "ignored" && cap) markParkSeen(ignored.length);
     }, [tab, ignored.length, cap]);
+    // 窄屏「更多」展开后，在工具条以外点一下就收起来（与 stashDiscover 同一套：
+    // document 上的 pointerdown 捕获阶段）。触摸滑动之前必先 pointerdown，
+    // 所以「划动」也一并覆盖，不需要另挂 touchmove。
+    useEffect(function () {
+      if (!toolsOpen) return undefined;
+      function onDown(e) {
+        var el = e.target;
+        if (el && el.closest && el.closest(".sb-tools")) return;
+        setToolsOpen(false);
+      }
+      document.addEventListener("pointerdown", onDown, true);
+      return function () { document.removeEventListener("pointerdown", onDown, true); };
+    }, [toolsOpen]);
 
     // 设置页里的浏览器偏好改动后重画整页（版本号、统计栏都直接读 localStorage）
     var uiTick = useState(0);
@@ -1123,14 +1296,25 @@
     }, []);
 
     var tabs = [
-      { id: "pending", label: tc("待处理", "Pending"), n: pending.length, hue: "ye", icon: "clock" },
-      isWsp() ? null : { id: "results", label: tc("有结果", "Results"), n: found.length, hue: "gr", icon: "check" },
-      { id: "downloading", label: isWsp() ? tc("Whisparr", "Whisparr") : tc("下载中", "Downloading"), n: live.length, hue: "cy", icon: "download" },
-      { id: "done", label: tc("已完成", "Done"), n: done.length, hue: "bl", icon: "folder" },
+      // 「有结果」并进来了：待推送 / 待判断 / 待搜索 三组同页，数字是三者之和
+      {
+        id: "pending", label: tc("待处理", "Pending"),
+        n: pending.length + (isWsp() ? 0 : found.length), hue: "ye", icon: "clock",
+      },
+      // 「下载」= 这一页里的活动任务（下载中 + 暂停），丢失的不算在这里，
+      // 它只通过红三角说话——叫「下载中」会让下完的任务看起来放错了地方。
+      // 下完的去「入库」。
+      {
+        id: "downloading",
+        label: isWsp() ? tc("Whisparr", "Whisparr") : tc("下载", "Downloads"),
+        n: busyRows.length + pausedRows.length, hue: "cy", icon: "download",
+      },
+      // 「入库」= 下载完之后的落点：待入库 / 入库失败 / 已关联
+      { id: "done", label: tc("入库", "Import"), n: waitRows.length, hue: "bl", icon: "folder" },
       { id: "ignored", label: tc("搁置", "Parked"), n: ignored.length, hue: "tx3", icon: "ban" },
       { id: "settings", label: tc("设置", "Settings"), n: 0, hue: "tx3", icon: "info" },
     ].filter(Boolean);
-    // 「已完成」「搁置」只显示上次看过之后的增量；点开一次就清零
+    // 「入库」「搁置」只显示上次看过之后的增量；点开一次就清零
     var dinc = doneInc(done.length);
     var pinc = parkInc(ignored.length);
 
@@ -1149,11 +1333,21 @@
 
     // ─── 统计卡 / 工具条 ───────────────────────────────────────────────────
     // 这排卡同时是筛选器：点一下就只看这一组，再点回到全部。
-    function statCard(n, hue, label, on, onClick) {
+    // warn = 有失败 / 丢失（红三角）；slow = 有无进度（心跳，橙）。两枚并排，心跳在左。
+    function statCard(n, hue, label, on, onClick, warn, slow) {
       return h("button", {
         className: "sb-stat is-h-" + hue + (n ? "" : " is-zero") + (on ? " is-on" : ""),
         onClick: onClick,
       },
+        (warn || slow) ? h("span", { className: "sb-stat-warns" },
+          slow ? h("span", {
+            className: "sb-stat-warn is-slow",
+            title: tc("有任务没有进度", "Some tasks are not moving"),
+          }, ico("heartbeat")) : null,
+          warn ? h("span", {
+            className: "sb-stat-warn",
+            title: tc("有下载失败或任务丢失", "Some downloads failed or went missing"),
+          }, ico("alert")) : null) : null,
         h("span", { className: "sb-stat-n" }, n),
         h("span", { className: "sb-stat-l" }, label));
     }
@@ -1174,17 +1368,37 @@
       var free = "";
       var sp = ((self && self.checks) || []).filter(function (c) { return c.key === "space"; })[0];
       if (sp && sp.detail && sp.detail !== "-") free = sp.detail;
+      // 待处理那张卡跟着「当前最靠前的一组」改名和改数：待推送 > 待判断 > 待搜索，
+      // 与导航角标同序；三者都空才回到「待处理」
+      var pendPass = isWsp() ? 0 : found.length;
+      var pendAsk = pending.filter(function (s) { return s.status === "low_confidence"; }).length;
+      var pendSeek = pending.length - pendAsk;
+      var pendN = pendPass || pendAsk || pendSeek;
+      var pendLabel = pendPass ? tc("待推送", "To push")
+        : pendAsk ? tc("待判断", "Needs you")
+          : pendSeek ? tc("待搜索", "To search")
+            : tc("待处理", "Pending");
+      var dlBad = dlBadCount;
       return h("div", { className: "sb-stats" }, [
-        statCard(pending.length, "ye", tc("待处理", "Pending"),
+        // 待处理 = 三组之和（待推送 / 待判断 / 待搜索），名字取第一组有数字的
+        statCard(pendN, "ye", pendLabel,
           tab === "pending", function () { switchTab("pending"); }),
-        isWsp() ? null : statCard(found.length, "gr", tc("有结果", "Results"),
-          tab === "results", function () { switchTab("results"); }),
-        statCard(live.length, "cy",
+        statCard(busyRows.length, "cy",
           isWsp() ? tc("Whisparr 中", "In Whisparr") : tc("下载中", "Downloading"),
-          tab === "downloading" && !filter, function () { switchTab("downloading"); setFilter(""); exitSel(); }),
-        statCard(readyRows.length, "bl", tc("待入库", "Ready"),
-          tab === "downloading" && filter === "ready",
-          function () { switchTab("downloading"); setFilter("ready"); exitSel(); }),
+          tab === "downloading", function () { switchTab("downloading"); exitSel(); },
+          dlBad > 0, stalledRows.length > 0),
+        // 待入库落在「入库」页的第一组；失败数不单开一张卡，靠那一组的红框、
+        // 这枚角标和 tab 上的红三角说话
+        statCard(waitRows.length, "bl", tc("待入库", "Ready"),
+          tab === "done" && doneView() === "wait",
+          function () {
+            switchDoneView(doneView() === "wait" && tab === "done" ? "ready" : "wait");
+          }, failRows.length > 0),
+        statCard(done.length, "gr", tc("已关联", "Linked"),
+          tab === "done" && doneView() === "linked",
+          function () {
+            switchDoneView(doneView() === "linked" && tab === "done" ? "ready" : "linked");
+          }),
         h("button", {
           className: "sb-stat sb-stat--wide" + (over ? " is-h-re" : ""),
           onClick: function () { switchTab("settings"); },
@@ -1250,7 +1464,13 @@
         className: "sb-icb" + (selOn ? " is-acc" : ""),
         title: selOn ? tc("退出多选（Esc）", "Exit selection (Esc)") : tc("多选", "Select"),
         "aria-label": tc("多选", "Select"), "aria-pressed": selOn,
-        onClick: function () { if (selOn) exitSel(); else setSelOn(true); },
+        onClick: function () {
+          if (selOn) { exitSel(); return; }
+          setSelOn(true);
+          // 进多选把「更多」面板收起：按钮留着（它是批量动作的入口），
+          // 但面板不占地方，多选条紧贴工具条
+          setToolsOpen(false);
+        },
       }, ico(selOn ? "x" : "edit"));
     }
 
@@ -1265,7 +1485,7 @@
     // 工具条居中成一组，不铺满整行；窄屏时收进「更多」，展开后落在下面一行。
     function toolsBar() {
       if (tab === "settings") return null;
-      var candFilters = tab === "results"
+      var candFilters = tab === "pending"
         ? [
           filterSelect(idx, optionsOf(found, function (s) {
             var b = topCandidate(s); return b && b.indexer;
@@ -1305,11 +1525,27 @@
       var n = selIds().length;
       var dis = function (extra) { return n ? (extra || "") : " is-off"; };
       if (tab === "pending") {
+        // 三组混在一起选：全是有候选的给「推送」，全没候选的给「搜索」，
+        // 掺着选就只留「搁置」这一条两边都成立的动作。
+        var prow = selIds().map(function (sid) { return byId[sid]; }).filter(Boolean);
+        var allFound = prow.length > 0 && prow.every(function (s) {
+          return s.status === "matched";
+        });
+        var nonFound = prow.length > 0 && prow.every(function (s) {
+          return s.status !== "matched";
+        });
+        if (!allFound && !nonFound) {
+          return [h("button", {
+            className: "sb-btn sb-btn-sm sb-btn-ghost" + dis(),
+            onClick: function () { runSel("ignore"); },
+          }, ico("ban"), tc("搁置", "Park"))];
+        }
         return [
-          isWsp() ? h("button", {
+          allFound ? h("button", {
             className: "sb-btn sb-btn-sm" + dis(),
             onClick: function () { runSel("push"); },
-          }, ico("download"), tc("交给 Whisparr", "Send to Whisparr"))
+          }, ico("download"), isWsp() ? tc("交给 Whisparr", "Send to Whisparr")
+            : tc("推送最佳", "Push best"))
             : h("button", {
             className: "sb-btn sb-btn-sm" + dis(),
             onClick: function () { runSel("search"); },
@@ -1320,31 +1556,7 @@
           }, ico("ban"), tc("搁置", "Park")),
         ];
       }
-      if (tab === "results") {
-        return [
-          h("button", {
-            className: "sb-btn sb-btn-sm" + dis(),
-            onClick: function () { runSel("push"); },
-          }, ico("download"), tc("推送最佳", "Push best")),
-          h("button", {
-            className: "sb-btn sb-btn-sm sb-btn-ghost" + dis(),
-            onClick: function () { runSel("ignore"); },
-          }, ico("ban"), tc("搁置", "Park")),
-        ];
-      }
       if (tab === "downloading") {
-        if (filter === "ready") {
-          return [
-            h("button", {
-              className: "sb-btn sb-btn-sm" + dis(),
-              onClick: function () { runSel("import"); },
-            }, ico("download"), tc("入库", "Import")),
-            h("button", {
-              className: "sb-btn sb-btn-sm sb-btn-ghost is-danger" + dis(),
-              onClick: function () { runSel("remove"); },
-            }, ico("trash"), tc("移除", "Remove")),
-          ];
-        }
         return [
           isWsp() ? null : h("button", {
             className: "sb-btn sb-btn-sm" + dis(),
@@ -1355,16 +1567,48 @@
             onClick: function () { runSel("pause"); },
           }, ico("pause"), tc("暂停", "Pause")),
           h("button", {
-            className: "sb-btn sb-btn-sm sb-btn-ghost is-danger" + dis(),
+            // 移除 = 种子从下载器删掉、记录留在插件里（卡落到「搁置」），
+            // 跟条上那颗「移除任务丢失」同性质，所以是中性色，不是危险色
+            className: "sb-btn sb-btn-sm sb-btn-ghost" + dis(),
             onClick: function () { runSel("remove"); },
           }, ico("trash"), tc("移除", "Remove")),
         ].filter(Boolean);
       }
       if (tab === "done") {
-        return [h("button", {
-          className: "sb-btn sb-btn-sm sb-btn-ghost is-danger" + dis(),
-          onClick: function () { runSel("forget"); },
-        }, ico("trash"), tc("移除记录", "Remove"))];
+        // 一组一个动作；混选时只留清空选择，不给一个会作用错对象的按钮
+        var rows = selIds().map(function (sid) {
+          return (prog || []).filter(function (p) { return String(p.sceneId) === sid; })[0];
+        }).filter(Boolean);
+        // 刚进多选（一条没选）时按当前视图给默认动作：已关联页连着三个组
+        // 都看不到待入库，默认摆「入库」会误导，那里只有「删除记录」一件事
+        if (!rows.length) {
+          return doneView() === "linked" ? [h("button", {
+            className: "sb-btn sb-btn-sm sb-btn-ghost is-danger" + dis(),
+            onClick: function () { runSel("forget"); },
+          }, ico("broom"), tc("删除记录", "Delete"))] : [h("button", {
+            className: "sb-btn sb-btn-sm" + dis(),
+            onClick: function () { runSel("import"); },
+          }, ico("download"), tc("入库", "Import"))];
+        }
+        var allImp = rows.length && rows.every(function (p) { return p.status === "imported"; });
+        var allFail = rows.length && rows.every(function (p) { return p.ready && p.error; });
+        var allWait = rows.length && rows.every(function (p) { return p.ready && !p.error; });
+        var mixed = rows.length && !allImp && !allFail && !allWait;
+        if (mixed) return [];
+        return [
+          !allImp ? h("button", {
+            className: "sb-btn sb-btn-sm" + dis(),
+            onClick: function () { runSel("import"); },
+          }, ico("download"), tc("入库", "Import")) : null,
+          allFail ? h("button", {
+            className: "sb-btn sb-btn-sm sb-btn-ghost" + dis(),
+            onClick: function () { runSel("clearfail"); },
+          }, ico("trash"), tc("移除失败", "Remove failures")) : null,
+          allImp ? h("button", {
+            className: "sb-btn sb-btn-sm sb-btn-ghost is-danger" + dis(),
+            onClick: function () { runSel("forget"); },
+          }, ico("broom"), tc("删除记录", "Delete")) : null,
+        ].filter(Boolean);
       }
       return [h("button", {
         className: "sb-btn sb-btn-sm" + dis(),
@@ -1372,52 +1616,77 @@
       }, ico("plus"), tc("恢复", "Restore"))];
     }
 
+    // 贴顶：Stash 顶栏在桌面是 fixed 顶在屏幕上方（实测 48.75px），移动端贴
+    // 在屏幕**底部**。写死 top:0 会被它盖住，写死 48.75 又会在手机上凭空空
+    // 一截，所以量一次写进变量（判据同 stashDiscover syncStickyEnv）。
+    function syncStickTop() {
+      var nav = document.querySelector("nav.top-nav");
+      if (!nav) return;
+      var r = nav.getBoundingClientRect();
+      if (!r.height) return;
+      var pinned = getComputedStyle(nav).position !== "static" && r.top <= 8;
+      document.documentElement.style.setProperty(
+        "--sb-stick-top", (pinned ? Math.round(r.height) : 0) + "px");
+    }
+    useEffect(function () {
+      syncStickTop();
+      var t1 = setTimeout(syncStickTop, 600);
+      window.addEventListener("resize", syncStickTop);
+      return function () {
+        clearTimeout(t1);
+        window.removeEventListener("resize", syncStickTop);
+      };
+    }, []);
+    // 吸顶态只用来换底色与主色边框：哨兵滚出视口顶部就是吸住了
+    useEffect(function () {
+      var bar = document.querySelector(".sb-selbar");
+      var sentinel = document.querySelector(".sb-selbar-sentinel");
+      if (!bar || !sentinel || !window.IntersectionObserver) return;
+      var top = parseFloat(getComputedStyle(document.documentElement)
+        .getPropertyValue("--sb-stick-top")) || 0;
+      var io = new IntersectionObserver(function (es) {
+        bar.classList.toggle("is-stuck", !es[0].isIntersecting);
+      }, { threshold: 0, rootMargin: "-" + Math.round(top) + "px 0px 0px 0px" });
+      io.observe(sentinel);
+      return function () { io.disconnect(); };
+    }, [selOn]);
+
     function selBar() {
       if (!selOn) return null;
       var n = selIds().length;
-      return h("div", { className: "sb-selbar" },
-        h("button", {
-          className: "sb-icb", title: tc("退出多选（Esc）", "Exit selection (Esc)"),
-          onClick: exitSel,
-        }, ico("x")),
-        h("span", { className: "sb-selbar-n" }, tc("已选 " + n, n + " selected")),
-        h("button", {
-          className: "sb-btn sb-btn-sm sb-btn-ghost", disabled: !n,
-          onClick: function () { setSel({}); },
-        }, tc("清空", "Clear")),
-        h("button", {
-          className: "sb-btn sb-btn-sm sb-btn-ghost", disabled: !VIS.length,
-          onClick: function () {
-            var next = {};
-            VIS.forEach(function (id) { next[id] = true; });
-            setSel(next);
-          },
-        }, tc("全选", "Select all")),
-        h("div", { className: "sb-selbar-act" }, selActions()));
+      var allSel = !!SEL_ALL.length && SEL_ALL.every(function (id) { return !!sel[id]; });
+      return h(React.Fragment, null,
+        h("div", { className: "sb-selbar-sentinel", key: "sen" }),
+        h("div", { className: "sb-selbar", key: "bar" },
+          h("button", {
+            className: "sb-icb", title: tc("退出多选（Esc）", "Exit selection (Esc)"),
+            onClick: exitSel,
+          }, ico("x")),
+          h("span", { className: "sb-selbar-n" }, tc("已选 " + n, n + " selected")),
+          // 全选 / 取消全选合成一枚：图标自己就是状态（空盒 ↔ 勾选盒）。
+          // 只选第一个未折叠的组——跨组全选会把动作打成混选，等于选完没得做。
+          h("button", {
+            className: "sb-icb" + (allSel ? " is-acc" : ""), disabled: !SEL_ALL.length,
+            "aria-pressed": allSel,
+            title: allSel ? tc("取消全选", "Deselect all")
+              : tc("全选本组", "Select this group"),
+            "aria-label": allSel ? tc("取消全选", "Deselect all")
+              : tc("全选本组", "Select this group"),
+            onClick: function () {
+              if (!SEL_ALL.length) return;
+              if (allSel) { setSel({}); return; }
+              var next = {};
+              SEL_ALL.forEach(function (id) { next[id] = true; });
+              setSel(next);
+            },
+          }, ico(allSel ? "boxcheck" : "box")),
+          h("div", { className: "sb-selbar-act" }, selActions())));
     }
-
-    // 列表模式下按天分组：今天 / 昨天 / 最近 7 天 / 更早
-    function dayBucket(ts) {
-      var t = Number(ts) || 0;
-      if (!t) return 3;
-      var days = Math.floor((Date.now() / 1000 - t) / 86400);
-      if (days <= 0) return 0;
-      if (days === 1) return 1;
-      if (days <= 7) return 2;
-      return 3;
-    }
-    var DAY_LABEL = [
-      function () { return tc("今天", "TODAY"); },
-      function () { return tc("昨天", "YESTERDAY"); },
-      function () { return tc("最近 7 天", "LAST 7 DAYS"); },
-      function () { return tc("更早", "EARLIER"); },
-    ];
 
     function pill(hue, text, iconName) {
       return h("span", { className: "sb-pill is-h-" + hue },
         iconName ? ico(iconName) : null, text);
     }
-    function warnPill(text) { return pill("ye", text); }
 
     // verdict (pass/unknown/fail) on result cards, outcome (pass/ask/reject)
     // in the dry run -- both must render, otherwise unknowns look like passes.
@@ -1462,10 +1731,15 @@
         ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
     }
 
-    // 日期徽章：时钟 + M-D，title 里给完整时间
+    // 日期徽章：日历 + M-D，title 里给完整时间
     function timeBadge(ts, zhLabel, enLabel) {
       if (!ts) return null;
       return badgeIco("", "clock", dayText(ts), tc(zhLabel + fullTime(ts), enLabel + " " + fullTime(ts)));
+    }
+    // 同上，但用日历图标：日期与「什么时候动的手」共用一套读法，图标区分性质
+    function dateBadge(ts, zhLabel, enLabel) {
+      if (!ts) return null;
+      return badgeIco("", "calendar", dayText(ts), tc(zhLabel + fullTime(ts), enLabel + " " + fullTime(ts)));
     }
 
     // ─── 通用渲染件 ───────────────────────────────────────────────────────
@@ -1511,6 +1785,7 @@
     function pendingBadges(s) {
       var scr = s.screen || {};
       var cands = (s.candidates || []).length;
+      var autoOn = !!((ctrl && ctrl.control && ctrl.control.autoSearch));
       var out = [];
       if (cands) out.push(countBadge("", "search", cands,
         "搜到 " + cands + " 个候选", cands + " candidates"));
@@ -1521,7 +1796,6 @@
       if (scr.fail) out.push(countBadge("", "x", scr.fail,
         "规则淘汰 " + scr.fail + " 个", scr.fail + " rejected"));
       if (s.status === "captured" && !isWsp()) {
-        var autoOn = !!((ctrl && ctrl.control && ctrl.control.autoSearch));
         out.push(badgeIco("", "search",
           autoOn ? tc("待自动搜索", "Auto search") : tc("待手动搜索", "Search by hand"),
           autoOn ? tc("轮到时自动搜索", "searched when its turn comes")
@@ -1530,21 +1804,30 @@
       if (s.attempts) out.push(badgeIco("", "refresh",
         tc("第" + s.attempts + "次", "#" + s.attempts),
         tc("已试 " + s.attempts + " 次", "tried " + s.attempts + " times")));
-      if (s.nextSearchAt) out.push(badgeIco("", "clock",
-        tc("下次 " + clockText(s.nextSearchAt), "next " + clockText(s.nextSearchAt)),
-        tc("下次自动搜索时间", "next search time")));
+      // 「下次 …」是排给自动搜索的计划时间，不是历史记录。自动搜索关着时没人会
+      // 执行它，时间过了也还留在那儿——这两种情况都不显示，免得看着像待办
+      if (autoOn && s.nextSearchAt && s.nextSearchAt * 1000 > Date.now()) {
+        out.push(badgeIco("", "clock",
+          tc("下次 " + clockText(s.nextSearchAt), "next " + clockText(s.nextSearchAt)),
+          tc("下次自动搜索时间", "next search time")));
+      }
       if (isWsp() && s.status === "captured") out.push(badgeIco("", "download",
         tc("待加片", "To add"), tc("等下一次自动加片", "waits for the next auto add")));
       if (s.hold) out.push(lockMark());
       return out;
     }
 
+    // 标题里的 VR 标记：VR / VR180 / VR360 / KMPVR / SIVR 这些站内标签
+    function isVrText(t) {
+      return /(^|[^a-z0-9])(8kvr|4kvr|vr180|vr360|kmpvr|sivr|vr)([^a-z0-9]|$)/i.test(String(t || ""));
+    }
     // 分辨率是挑片的主要依据：和其他徽章同亮度、再压一档粗体；
     // 命中「设置 → 筛选规则 → 分辨率」里勾选的那几档时，翻成绿色并加一枚 √。
     // 只看规则，不看工具条那个「全部分辨率」视图筛选——否则整屏都会绿。
     function resBadge(c) {
       var picked = (ruleForm && ruleForm.res) || [];
-      var hit = !!c.resolution && picked.indexOf(c.resolution) >= 0;
+      var hit = (!!c.resolution && picked.indexOf(c.resolution) >= 0) ||
+        (picked.indexOf("vr") >= 0 && isVrText(c.title));
       return h("span", {
         className: "sb-badge sb-badge--res" + (hit ? " is-h-gr" : " is-h-tx2"),
         title: hit ? tc("命中分辨率筛选", "matches the resolution filter")
@@ -1647,12 +1930,12 @@
       return s.title ? tc("标题", "Title") : "";
     }
 
-    // 封面：左下搜索方式（没有就不占位），
-    // 右下时长（下载中是百分比，时长就退到卡片正文里）。
+    // 封面：左下搜索方式（没有就不占位），右下日期（下载中让位给百分比）。
+    // 日期是场景自己的发行日：补档场景最常问的就是「这是哪一年的片」。
     function coverOf(s, badgeNode, prog, onOpen, canPick) {
       var shot = shotOf[s.id] || s.shot || "";
       var broken = shotBroken[s.id];
-      var dur = fmtDur(s.duration);
+      var day = s.dateOnCover ? String(s.date || "") : "";
       var picking = selOn && canPick !== false;
       var picked = picking && !!sel[String(s.id)];
       var term = searchBadge(s);
@@ -1679,11 +1962,13 @@
           h("i", { style: { width: prog + "%" } })),
         prog != null
           ? h("span", { className: "sb-shot-pct" }, prog + "%")
-          : dur ? h("span", { className: "sb-shot-dur" }, dur) : null);
+          : day ? h("span", { className: "sb-shot-date sb-lib", title: tc("发行日期", "Release date") },
+            day) : null);
     }
 
-    function sceneLine(s) {
-      var bits = [(s.performers || []).join(" / "), s.date, s.studio].filter(Boolean);
+    // noDate：日期已经挪到封面右下角了，这行就不再重复一遍
+    function sceneLine(s, noDate) {
+      var bits = [(s.performers || []).join(" / "), noDate ? "" : s.date, s.studio].filter(Boolean);
       return h("div", { className: "sb-meta" + (bits.length ? " sb-lib" : "") },
         bits.join(" · ") || "—");
     }
@@ -1700,7 +1985,8 @@
 
     // 一行灰字的副标题，按顺序取第一个有的字段组合
     function sceneSub(s) {
-      return [(s.performers || []).join(" / "), s.studio, s.date].filter(Boolean).join(" · ") || "—";
+      // 顺序与详情弹窗一致：演员 · 日期 · 工作室（日期在前、工作室在后）
+      return [(s.performers || []).join(" / "), s.date, s.studio].filter(Boolean).join(" · ") || "—";
     }
 
     // Two rows at most: whatever does not fit collapses into a "+3" chip, so a
@@ -1740,10 +2026,70 @@
       return out;
     }
 
-    // 时长徽章：列表行里一枚，和分辨率/体积并排
-    function durBadge(sec) {
-      var d = fmtDur(sec);
-      return d ? badgeIco("", "clock", d, tc("时长", "Duration")) : null;
+    // 弹窗番号行：番号 ・ 日期 ・ 工作室，三段共用同一枚分隔点与同一档间距。
+    // 曾经把日期与工作室拼成一个串（内部用「 · 」），结果两处间距一宽一窄。
+    function modalIdRow(code, bits) {
+      var out = [h("span", { className: "sb-modal-code sb-lib", key: "code" }, code || "—")];
+      (bits || []).filter(Boolean).forEach(function (t, i) {
+        out.push(h("span", { className: "sb-modal-dot", key: "d" + i }, "・"));
+        out.push(h("span", { className: "sb-modal-sub sb-lib", key: "t" + i, title: t }, t));
+      });
+      return h("div", { className: "sb-modal-code-row" }, out);
+    }
+
+    // 下载页的数值拆成两块：
+    //   line —— 状态徽章右边那一行（进度、做种）
+    //   nums —— 进度条下面那一行（大小、速度、剩余、入组日期）
+    // 卡片与弹窗没有进度条，两块直接拼成一条。
+    // metOut：速度与剩余交给列表行的主徽章下面，不进徽章区。
+    function dlPieces(p, sc, opts) {
+      var o = opts || {};
+      var line = [], nums = [];
+      if (o.pct && !p.ready) {
+        line.push(badge("cy", pct(p.progress) + "%",
+          tc("已下载 " + pct(p.progress) + "%", pct(p.progress) + "% downloaded")));
+      }
+      if (p.seeders) {
+        line.push(badgeIco("", "seed", String(p.seeders),
+          tc("做种 " + p.seeders + " 个", p.seeders + " seeds")));
+      }
+      if (p.size) {
+        nums.push(badge("", o.both && !p.ready
+          ? humanSize(p.downloaded) + " / " + humanSize(p.size)
+          : humanSize(p.size),
+          o.both && !p.ready
+            ? tc("已下载 / 总大小", "Downloaded / total")
+            : tc("文件大小", "Size")));
+      }
+      if (!o.metOut) nums.push.apply(nums, metBadges(p));
+      // 日期 = 进入这个分组的时间：下载中看 pushedAt，待入库看 readyAt（老记录退回 pushedAt）
+      var at = p.ready ? Number(p.readyAt || p.pushedAt || 0) : Number(p.pushedAt || 0);
+      if (at) {
+        nums.push(dateBadge(at, p.ready ? "进入待入库：" : "进入下载：",
+          p.ready ? "Ready: " : "Added: "));
+      }
+      return { line: line.filter(Boolean), nums: nums.filter(Boolean) };
+    }
+
+    // 速度与预计剩余：都是「正在跑」的属性。列表行里速度挂在主徽章下面
+    // （≥641 时），手机上主徽章整列隐藏，速度回到徽章区跟在百分比后面；
+    // 卡片与弹窗里两项照旧排在大小之后。
+    function speedBadge(p) {
+      if (p.ready || !p.dlspeed) return null;
+      return badgeIco("", "download", humanSize(p.dlspeed) + "/s", tc("下载速度", "Speed"));
+    }
+    function etaBadge(p) {
+      if (p.ready || !p.eta || etaText(p.eta) === "—") return null;
+      return badgeIco("", "hourglass", etaText(p.eta), tc("预计剩余", "Time left"));
+    }
+    function metBadges(p) {
+      return [speedBadge(p), etaBadge(p)].filter(Boolean);
+    }
+
+    // 卡片 / 下载弹窗用：合成一条（大小在前，其余跟在后面）
+    function dlBadges(p, sc, opts) {
+      var x = dlPieces(p, sc, opts);
+      return x.nums.concat(x.line);
     }
 
     // 为什么是这条：三态理由 chip。ok=支持，no=缺失（红字），na=只是无法判断。
@@ -1826,12 +2172,16 @@
           }, pass ? tc("推送", "Push") : tc("强推", "Push anyway"))));
     }
 
-    // 列表行：96px 封面 + 标题/副标题 + 状态 + 徽章 + 图标按钮
+    // 列表行：封面+进度条 | 详情 | 主徽章（状态） | 其他徽章 | 动作按钮。
+    // 桌面五栏（状态 10%、其他徽章 25%、按钮按内容宽，其他徽章区一直铺到按钮前）；
+    // ≤759 收成两行：状态留在标题右端，其他徽章落到详情下面、不越过按钮区；
+    // ≤640 主徽章整列隐藏（状态由分组头与封面说话）
     function rowOf(o) {
       var k = String(o.key);
       var picking = selOn && o.pick !== false;
       var picked = picking && !!sel[k];
       var onHit = picking ? function () { toggleSel(k); } : o.onOpen;
+      var marks = (o.badges || []).filter(Boolean);
       return h("div", {
         className: "sb-row" + (picking ? " is-pick" : "") + (picked ? " is-sel" : ""),
         key: o.key,
@@ -1841,18 +2191,20 @@
           toggleSel(k);
         } : null,
       },
-        h("div", {
-          className: "sb-row-shot",
-          onClick: onHit,
-          title: picking ? tc("勾选", "Select") : tc("查看详情", "Open details"),
-        },
-          o.shot ? h("img", { src: o.shot, alt: "", loading: "lazy" })
-            : h("span", { className: "sb-shot-ph sb-lib" }, o.code || "—"),
-          picking
-            ? h("span", { className: "sb-shot-check" + (picked ? " is-on" : "") },
-              picked ? ico("check") : null)
-            : null,
-          o.prog == null ? null : h("div", { className: "sb-shot-prog" },
+        h("div", { className: "sb-row-shotwrap" },
+          h("div", {
+            className: "sb-row-shot",
+            onClick: onHit,
+            title: picking ? tc("勾选", "Select") : tc("查看详情", "Open details"),
+          },
+            o.shot ? h("img", { src: o.shot, alt: "", loading: "lazy" })
+              : h("span", { className: "sb-shot-ph sb-lib" }, o.code || "—"),
+            picking
+              ? h("span", { className: "sb-shot-check" + (picked ? " is-on" : "") },
+                picked ? ico("check") : null)
+              : null),
+          // 进度条搬到封面外面（封面里那条会被裁切、也和封面本身的边框打架）
+          o.prog == null ? null : h("div", { className: "sb-row-bar" },
             h("i", { style: { width: o.prog + "%" } }))),
         h("div", { className: "sb-row-main" },
           h("div", { className: "sb-row-title" + (o.lib ? " sb-lib" : ""), title: o.title, onClick: onHit },
@@ -1863,8 +2215,8 @@
             title: o.release,
           }, o.releaseIcon ? ico("history") : null,
             o.releaseIcon ? h("span", { className: "sb-row-release-t" }, o.release) : o.release) : null),
-        h("div", { className: "sb-row-state" }, o.state),
-        h("div", { className: "sb-row-badges" }, o.badges || []),
+        o.state ? h("div", { className: "sb-row-state" }, o.state) : null,
+        marks.length ? h("div", { className: "sb-row-others" }, marks) : null,
         h("div", { className: "sb-row-act" }, (o.actions || []).filter(Boolean)));
     }
 
@@ -1876,11 +2228,13 @@
           className: "sb-tile-title sb-title--btn sb-lib", title: s.title,
           onClick: openOf(s.id),
         }, s.title || tc("（无标题）", "(no title)")),
-        sceneLine(s),
+        sceneLine(s, true),
         marks.length ? h("div", { className: "sb-score" }, marks) : null,
       ];
       if (s.error) body.push(h("div", { className: "sb-meta sb-err" }, s.error));
-      return tile(s.id, coverOf(s, statusPill(s.status)),
+      // 发行日期搬到封面右下角，正文那行只留「演员 · 工作室」
+      return tile(s.id, coverOf(Object.assign({}, s, { dateOnCover: true }),
+        statusPill(s.status)),
         body,
         [
           isWsp()
@@ -1905,7 +2259,7 @@
         sub: libLine(sceneSub(s)),
         onOpen: function () { openDetail(s.id); },
         state: statusPill(s.status),
-        badges: [durBadge(s.duration)].concat(pendingBadges(s)),
+        badges: pendingBadges(s),
         actions: [
           isWsp()
             ? iconBtn("download", tc("交给 Whisparr", "Send to Whisparr"),
@@ -1930,7 +2284,7 @@
           className: "sb-tile-title sb-title--btn sb-lib", title: s.title,
           onClick: openOf(s.id),
         }, s.title || tc("（无标题）", "(no title)")),
-        sceneLine(s),
+        sceneLine(s, true),
         h("div", { className: "sb-score" }, verdictBadges(s)),
       ];
       if (best) {
@@ -1940,7 +2294,8 @@
           h("div", { className: "sb-row-badges", style: { marginTop: "4px" } },
             releaseBadges(best, true, allFree(s)))));
       }
-      return tile(s.id, coverOf(s, badgeOf(s)), body, [
+      // 同样是待处理这一屏：发行日期在封面右下角，正文只留「演员 · 工作室」
+      return tile(s.id, coverOf(Object.assign({}, s, { dateOnCover: true }), badgeOf(s)), body, [
         best ? h("button", {
           className: "sb-btn sb-btn-md", disabled: pushing,
           onClick: function () { doPush(s.id, bestIdx); },
@@ -1964,7 +2319,7 @@
         release: best ? best.title : "",
         onOpen: function () { openDetail(s.id); },
         state: h("div", { className: "sb-score sb-score--row" }, verdictBadges(s)),
-        badges: (best ? releaseBadges(best, true, allFree(s)) : []).concat([durBadge(s.duration)]),
+        badges: best ? releaseBadges(best, true, allFree(s)) : [],
         actions: [
           best ? iconBtn("download", tc("推送最佳", "Push best"),
             function () { doPush(s.id, bestIdx); }, "is-acc" + (pushing ? " is-busy" : "")) : null,
@@ -1980,10 +2335,12 @@
       return "pushed";
     }
 
-    // 多选只开放给这一屏能执行的动作：下载中页只能选正在下载的，
-    // 待入库视图只能选待入库的；丢失与其它组不出现勾选框。
+    // 多选只开放给这一屏能执行的动作：下载页只能选还在下载器里、没丢的行，
+    // 入库页三组都能选（待入库→入库 / 失败→移除失败 / 已关联→删除记录）。
     function pickableOf(p) {
-      return filter === "ready" ? !!p.ready : (!p.ready && p.state !== "missing");
+      if (p.status === "imported") return tab === "done";
+      if (p.ready) return tab === "done";
+      return tab === "downloading" && p.state !== "missing";
     }
 
     function progressCard(p) {
@@ -1992,39 +2349,44 @@
       var paused = isPaused(p.state);
       var done = pct(p.progress);
       var sc = byId[p.sceneId] || {};
-      var dur = fmtDur(sc.duration);
       var head = sc.title || p.code || p.name || "";
       var body = [
         h("div", { className: "sb-tile-title sb-lib", title: head },
           head || tc("（无标题）", "(no title)")),
         h("div", { className: "sb-meta sb-lib", title: p.name }, p.name || ""),
-        h("div", { className: "sb-meta" },
-          humanSize(p.downloaded) + " / " + humanSize(p.size) +
-          (p.ready ? "" : (p.dlspeed ? " · " + humanSize(p.dlspeed) + "/s" : "") +
-            (p.eta ? " · ETA " + etaText(p.eta) : "")) +
-          (dur ? " · " + dur : "")),
+        // 大小只报总大小（50.5MB / 13.1GB 太长，卡片上只看总大小）；
+        // 速度 / 剩余 / 做种 / 日期照旧，卡片信息区最多两行由 CSS 裁
+        h("div", { className: "sb-score" }, dlBadges(p, sc, { pct: false })),
       ];
+      if (p.error) body.push(h("div", {
+        className: "sb-fail", title: p.error,
+      }, p.error));
       var foot = [];
       if (p.ready) foot.push(h("button", {
         className: "sb-btn sb-btn-md", disabled: importing,
         onClick: function () { doImport(p.sceneId); },
-      }, ico("download"), importing ? tc("入库中…", "Importing…") : tc("入库", "Import")));
+      }, ico(p.error ? "refresh" : "download"),
+        importing ? tc("入库中…", "Importing…")
+          : p.error ? tc("重试入库", "Retry import") : tc("入库", "Import")));
       if (!isWsp() && !p.ready && p.state !== "missing") foot.push(iconBtn(
         paused ? "play" : "pause",
         paused ? tc("继续", "Resume") : tc("暂停", "Pause"),
         function () { doTorrent(p, paused ? "resume" : "pause"); },
         acting ? "is-busy" : ""));
+      if (!isWsp() && dlRetryable(p)) foot.push(iconBtn("refresh",
+        tc("重试", "Retry"), function () { doTorrent(p, "retry"); },
+        acting ? "is-busy" : ""));
       foot.push(iconBtn("trash", tc("移除", "Remove"),
         function () { doTorrent(p, "remove"); }, "is-danger"));
       return tile(p.sceneId, coverOf({
         id: p.sceneId, code: p.code || "", query: sc.query || "",
-        queryKind: sc.queryKind || "", title: sc.title || "", duration: sc.duration || 0,
+        queryKind: sc.queryKind || "", title: sc.title || "",
         date: sc.date || "", studio: sc.studio || "", performers: sc.performers || [],
         shot: p.shot || sc.shot || "",
-      }, paused
-        ? Api.React.createElement("span", { className: "sb-pill is-h-ye" },
-            ico("pause"), tc("已暂停", "Paused"))
-        : statusPill(progStateOf(p)), p.ready ? null : done,
+      }, p.error ? failPill()
+        : p.ready ? statusPill("downloaded")
+          : paused ? pausedPill()
+            : (dlStatePill(p) || statusPill(progStateOf(p))), p.ready ? null : done,
         function () { openDl(p.sceneId); }, pickableOf(p)), body, foot, pickableOf(p));
     }
 
@@ -2033,33 +2395,55 @@
       var acting = busy === "torrent:" + p.sceneId;
       var paused = isPaused(p.state);
       var done = pct(p.progress);
-      var rate = p.ready ? "" : [
-        p.dlspeed ? humanSize(p.dlspeed) + "/s" : "",
-        p.eta ? "ETA " + etaText(p.eta) : "",
-      ].filter(Boolean).join(" · ");
+      var sc = byId[p.sceneId] || {};
+      // 列表行：大小只报总大小（「已下载 / 总大小」留给弹窗）。
+      // ≥641：速度挂在「下载中」主徽章下面，徽章区是 百分比 / 剩余 / 大小 / 做种 / 日期；
+      // ≤640：主徽章整列隐藏，速度这份换到徽章区里、紧跟百分比（两份由 CSS 二选一）
+      var pc = dlPieces(p, sc, { both: false, metOut: true });
+      var spd = speedBadge(p);
+      var dres = doneRes(p, sc);
+      var marks = [(p.ready ? null : badge("cy", done + "%",
+        tc("已下载 " + done + "%", done + "% downloaded"))),
+      spd ? h("span", { className: "sb-row-met-inline", key: "spd" }, spd) : null,
+      // 分辨率：跟待处理行的位置一致，紧跟在百分比后面；已选定的种子不判命中，不上绿
+      dres ? h("span", {
+        className: "sb-badge sb-badge--res is-h-tx2", key: "res",
+        title: tc("分辨率", "Resolution"),
+      }, dres) : null,
+      etaBadge(p)].concat(pc.nums).concat(pc.line)
+        .filter(Boolean);
+      var pill = p.error ? failPill()
+        : p.ready ? statusPill("downloaded")
+          : paused ? pausedPill()
+            : (dlStatePill(p) || statusPill(progStateOf(p)));
       return rowOf({
         key: p.sceneId, code: p.code,
         pick: pickableOf(p),
-        title: (byId[p.sceneId] || {}).title || p.code || p.name, lib: true,
-        shot: p.shot || (byId[p.sceneId] || {}).shot || "",
-        sub: [humanSize(p.size), rate].filter(Boolean).join(" · "),
-        release: p.name || "",
+        title: sc.title || p.code || p.name, lib: true,
+        shot: p.shot || sc.shot || "",
+        // 进度、大小、速度都在状态列里了，副标题那行就不重复——列表行少一行才不臃肿
+        sub: "",
+        release: p.error ? p.error : (p.name || ""),
         prog: p.ready ? null : done,
         onOpen: function () { openDl(p.sceneId); },
-        state: h("div", null,
-          statusPill(progStateOf(p)),
-          p.ready ? null : h("div", { className: "sb-meta" },
-            done + "% · " + humanSize(p.downloaded))),
-        badges: [durBadge((byId[p.sceneId] || {}).duration), badge("", paused ? tc("已暂停", "paused") : tc("进行中", "active"))],
+        state: spd
+          ? h("div", { className: "sb-row-statecol" }, pill,
+            h("span", { className: "sb-row-met" }, spd))
+          : pill,
+        // 其他徽章单占一列：百分比 / 剩余 / 大小 / 做种 / 日期（手机上百分比 / 速率 / 剩余 …）
+        badges: marks,
         actions: [
-          p.ready ? iconBtn("download", tc("入库", "Import"),
+          p.ready ? iconBtn(p.error ? "refresh" : "download",
+            p.error ? tc("重试入库", "Retry import") : tc("入库", "Import"),
             function () { doImport(p.sceneId); }, "is-acc" + (importing ? " is-busy" : "")) : null,
           !isWsp() && !p.ready && p.state !== "missing" ? iconBtn(paused ? "play" : "pause",
             paused ? tc("继续", "Resume") : tc("暂停", "Pause"),
             function () { doTorrent(p, paused ? "resume" : "pause"); }, acting ? "is-busy" : "") : null,
+          !isWsp() && dlRetryable(p) ? iconBtn("refresh", tc("重试", "Retry"),
+            function () { doTorrent(p, "retry"); }, acting ? "is-busy" : "") : null,
           !p.ready ? iconBtn("trash", tc("移除", "Remove"),
             function () { doTorrent(p, "remove"); }, "is-danger") : null,
-          iconBtn("list", tc("详情", "Details"), function () { openDl(p.sceneId); }),
+          iconBtn("list", tc("详情", "Details"), function () { openDl(p.sceneId); }, "sb-act-detail"),
         ],
       });
     }
@@ -2077,7 +2461,7 @@
         h("span", { className: "sb-meta" },
           d.alive
             ? tc("守护中 · " + agoText(d.ago) + "前心跳", "worker alive · " + agoText(d.ago) + " ago")
-            : tc("页面驱动，关页即停", "page-driven, stops when closed")));
+            : tc("页面驱动，关页即停", "Page-only · stops on close")));
     }
 
     function autoFlags(c) {
@@ -2123,15 +2507,17 @@
         h("span", { className: "sb-meta" },
           on === 0 ? tc("自动化全部关闭，不会自己动", "all automation off")
             : d.alive ? tc("守护中 · " + agoText(d.ago) + "前心跳", "worker alive · " + agoText(d.ago) + " ago")
-              : tc("页面驱动，关页即停", "page-driven, stops when closed")),
+              : tc("页面驱动，关页即停", "Page-only · stops on close")),
         d.alive ? null : h("button", {
           className: "sb-btn sb-btn-sm", disabled: busy === "daemon",
           onClick: toggleDaemon,
-        }, tc("后台运行", "Run in background")),
+        }, tc("后台运行", "Keep running")),
+        // 设置改成图标按钮：英文 Settings 是这行最后一个撑宽的词，窄屏上会换行
         h("button", {
-          className: "sb-btn sb-btn-sm sb-btn-ghost",
+          className: "sb-icb", title: tc("设置", "Settings"),
+          "aria-label": tc("设置", "Settings"),
           onClick: function () { switchTab("settings"); },
-        }, tc("设置", "Settings")));
+        }, ico("gear")));
     }
 
     function doneCard(p) {
@@ -2144,7 +2530,7 @@
         title: tc("分辨率", "Resolution"),
       }, res));
       if (p.size) marks.push(badge("", humanSize(p.size), tc("文件大小", "Size")));
-      if (p.at) marks.push(timeBadge(p.at, "完成入库：", "Imported: "));
+      if (p.at) marks.push(dateBadge(p.at, "进入已关联：", "Linked: "));
       var body = [
         h("div", {
           className: "sb-tile-title sb-title--btn sb-lib", title: s.title || p.name,
@@ -2154,7 +2540,7 @@
       ];
       if (marks.length) body.push(h("div", { className: "sb-score" }, marks));
       return tile(p.sceneId, coverOf({
-        id: p.sceneId, code: p.code || s.code || "", duration: s.duration || 0,
+        id: p.sceneId, code: p.code || s.code || "",
         shot: p.shot || s.shot || "",
       }, statusPill("imported"), null, function () { openDl(p.sceneId); }), body, [
         h("a", { className: "sb-btn sb-btn-md sb-btn-link", href: appUrl("/scenes/" + p.sceneId) },
@@ -2167,12 +2553,11 @@
       return rowOf({
         key: p.sceneId, code: p.code || s.code, title: s.title || p.code || p.name, lib: true,
         shot: p.shot || s.shot || "",
-        sub: libLine(sceneSub(s), [humanSize(p.size),
-          p.at ? agoText(Math.round(Date.now() / 1000 - p.at)) + tc("前", " ago") : ""]),
+        sub: libLine(sceneSub(s), [humanSize(p.size)]),
         release: p.name || "",
         onOpen: function () { openDl(p.sceneId); },
         state: statusPill("imported"),
-        badges: [durBadge(s.duration), p.at ? timeBadge(p.at, "完成入库：", "Imported: ") : null,
+        badges: [p.at ? dateBadge(p.at, "进入已关联：", "Linked: ") : null,
           s.hold ? lockMark() : null],
         actions: [h("a", {
           className: "sb-icb", href: appUrl("/scenes/" + p.sceneId), target: "_blank",
@@ -2232,8 +2617,7 @@
         badges: [cands ? countBadge("", "search", cands,
             cands + " 个候选", cands + " candidates") : null,
           timeBadge(s.parkedAt || s.holdAt || 0, "进入搁置：", "Parked: "),
-          lockMark(),
-          durBadge(s.duration)].filter(Boolean),
+          lockMark()].filter(Boolean),
         actions: [iconBtn("plus", tc("恢复", "Restore"), function () { doIgnore(s.id, true); })],
       });
     }
@@ -2242,7 +2626,7 @@
     // The DSL stays the storage format; this form only writes the lines it
     // owns and keeps everything else verbatim, so nothing the user typed can
     // be lost by touching a dropdown.
-    var RES_CHOICES = ["2160p", "1080p", "720p"];
+    var RES_CHOICES = ["4320p", "2160p", "1080p", "720p", "vr"];
     var FORMAT_CHOICES = ["mp4", "mkv", "wmv", "avi", "ts", "m2ts", "mov", "m4v", "iso"];
     var FILE_SCOPE = [
       { id: "video", re: "\\.(mp4|mkv|wmv|ts|m2ts|avi|mov|m4v)$" },
@@ -2546,14 +2930,22 @@
             h("div", { className: "sb-field sb-field-wide" },
               h("span", { className: "sb-field-label" }, tc("分辨率", "Resolution")),
               h("div", { className: "sb-chips" },
-                RES_CHOICES.map(function (r) {
-                  var on = (f.res || []).indexOf(r) >= 0;
-                  return h("button", {
-                    key: r, type: "button",
-                    className: "sb-chip" + (on ? " is-on" : ""),
-                    onClick: function () { toggleRes(r); },
-                  }, r);
-                }),
+                (function () {
+                  // 规则里已经写了但不在预设里的档（如 480p）也画出来，否则点别的
+                  // 档位重写这一行时会被悄悄丢掉
+                  var chips = RES_CHOICES.slice();
+                  (f.res || []).forEach(function (r) {
+                    if (chips.indexOf(r) < 0) chips.push(r);
+                  });
+                  return chips.map(function (r) {
+                    var on = (f.res || []).indexOf(r) >= 0;
+                    return h("button", {
+                      key: r, type: "button",
+                      className: "sb-chip" + (on ? " is-on" : ""),
+                      onClick: function () { toggleRes(r); },
+                    }, r === "vr" ? "VR" : r);
+                  });
+                })(),
                 h("span", { className: "sb-field-hint" },
                   (f.res || []).length ? tc("只留选中的", "Only these")
                     : tc("不选 = 不限", "None selected = any"))))),
@@ -2829,6 +3221,24 @@
         }, ico("ban"), tc("搁置", "Park")),
       ];
 
+      // 补清单时这里原本是空的（没有 pass 就没有 BEST PICK），正好把进度摆上去：
+      // 下面每一条都写着「强推」，不解释一句会被当成规则坏了。
+      var pfCur = pf && pf.sid === String(s.id) ? pf : null;
+      var pfBox = pfCur ? h("div", { className: "sb-pick sb-pick--pf" },
+        h("div", { className: "sb-pick-head" },
+          h("span", { className: "sb-pick-tag" }, tc("取清单中…", "Fetching lists…")),
+          // 数字是「已取回几份清单 / 一共几份」，不是轮次；每轮结束后刷新一次
+          h("span", { className: "sb-pick-n" },
+            tc(pfCur.done + "/" + pfCur.total + " 份",
+              pfCur.done + "/" + pfCur.total + " lists"))),
+        h("div", { className: "sb-pick-note" },
+          tc("规则要判大小和文件数，得先拿到每个种子的清单。取完这里会给出最佳候选。",
+            "Size and file-count rules need each torrent's file list. The best pick lands here once they are in.")),
+        h("div", { className: "sb-pf-bar" },
+          h("i", { style: {
+            width: Math.round((pfCur.done / Math.max(1, pfCur.total)) * 100) + "%",
+          } }))) : null;
+
       // BEST PICK 条：一条最该推送的，理由写全，先给按钮再给列表
       var pick = best ? h("div", { className: "sb-pick" },
         h("div", { className: "sb-pick-head" },
@@ -2843,7 +3253,7 @@
             onClick: function () { doPush(s.id, cands.indexOf(best)); },
           }, ico("download"), pushing ? tc("推送中…", "Pushing…") : tc("推送这条", "Push this one")),
           h("span", { className: "sb-meta" },
-            tc("同组内按番号 / 日期 / 标题重合度排序", "Ranked by code, date and title overlap")))) : null;
+            tc("同组内按番号 / 日期 / 标题重合度排序", "Ranked by code, date and title overlap")))) : pfBox;
 
       // 分组头：给了 foldOpt 就是可折叠的（「已淘汰」默认收起，省得占版面）
       function group(label, hue, iconName, items, foldOpt) {
@@ -2878,11 +3288,9 @@
               shot ? h("img", { src: shot, alt: "", loading: "lazy" })
                 : h("span", { className: "sb-shot-ph sb-lib" }, s.code || "—")),
             h("div", { className: "sb-modal-info" },
-              h("div", { className: "sb-modal-code sb-lib" }, s.code || "—"),
+              modalIdRow(s.code, [s.date, s.studio]),
               h("h2", { className: "sb-modal-title sb-lib", title: s.title },
                 s.title || tc("（无标题）", "(no title)")),
-              h("div", { className: "sb-meta sb-lib" },
-                [s.date, s.studio, fmtDur(s.duration)].filter(Boolean).join(" · ") || "—"),
               chipRow(s.performers, 7, "sb-tags--perf"),
               h("div", { className: "sb-score" },
                 s.status ? statusPill(s.status) : null,
@@ -2925,17 +3333,8 @@
       var shot = p.shot || s.shot || shotOf[dlId] || "";
       var close = function () { setDlId(""); };
 
-      var nums = [
-        h("span", { key: "d" }, tc("已下载 ", "done "),
-          h("b", null, humanSize(p.downloaded)), " / " + humanSize(p.size)),
-        p.ready ? null : h("span", { key: "s" }, tc("速度 ", "rate "),
-          h("b", null, p.dlspeed ? humanSize(p.dlspeed) + "/s" : "—")),
-        p.ready ? null : h("span", { key: "e" }, "ETA ", h("b", null, etaText(p.eta))),
-        p.seeders != null ? h("span", { key: "p" }, tc("做种 ", "seeds "),
-          h("b", null, p.seeders)) : null,
-        fmtDur(s.duration) ? h("span", { key: "t" }, tc("时长 ", "length "),
-          h("b", null, fmtDur(s.duration))) : null,
-      ].filter(Boolean);
+      // 数值行和卡片、列表行同源：同一套徽章、同一个顺序；弹窗里大小给「已下载 / 总大小」
+      var nums = dlBadges(p, s, { pct: false, both: true });
 
       var actions = [];
       var live2 = p.status !== "imported";
@@ -2951,6 +3350,10 @@
         }, ico(paused ? "play" : "pause"), paused ? tc("继续", "Resume") : tc("暂停", "Pause")));
       }
       if (live2) {
+        if (dlRetryable(p)) actions.push(h("button", {
+          className: "sb-btn sb-btn-md sb-btn-ghost", disabled: acting,
+          onClick: function () { doTorrent(p, "retry"); },
+        }, ico("refresh"), tc("重试", "Retry")));
         actions.push(h("button", {
           className: "sb-btn sb-btn-md sb-btn-ghost", disabled: acting,
           onClick: function () { doTorrent(p, "remove"); },
@@ -2972,15 +3375,22 @@
               shot ? h("img", { src: shot, alt: "", loading: "lazy" })
                 : h("span", { className: "sb-shot-ph sb-lib" }, p.code || "—")),
             h("div", { className: "sb-modal-info" },
-              h("div", { className: "sb-modal-code sb-lib" }, p.code || s.code || "—"),
+              modalIdRow(p.code || s.code, [s.date, s.studio]),
               h("h2", { className: "sb-modal-title sb-lib", title: s.title || p.name },
                 s.title || p.name || tc("（无标题）", "(no title)")),
-              h("div", { className: "sb-meta sb-lib" }, sceneSub(s)),
-              h("div", { className: "sb-score" }, statusPill(progStateOf(p))))),
+              // 演员改成和详情弹窗同一套 chip；日期 + 工作室已经在番号那一行了
+              chipRow(s.performers, 7, "sb-tags--perf"),
+              // 索引器发布的那条标题（+++ [FHD] START-608 …），与正文底部的种子名不是一回事
+              p.release ? h("div", { className: "sb-release-line sb-lib", title: p.release },
+                p.release) : null,
+              h("div", { className: "sb-score" },
+                p.ready ? statusPill("downloaded")
+                  : paused ? pausedPill()
+                    : (dlStatePill(p) || statusPill(progStateOf(p)))))),
           h("div", { className: "sb-dl-body" },
             h("div", { className: "sb-dl-state" },
               h("span", { className: "sb-dl-pct" }, p.ready ? "100%" : done + "%"),
-              paused ? pill("ye", tc("已暂停", "paused")) : null,
+              paused ? null : dlStatePill(p),
               p.state === "missing" ? pill("re", isWsp()
                 ? tc("Whisparr 里没有这个场景", "not in Whisparr")
                 : tc("下载器里没有这个任务", "not in the downloader")) : null),
@@ -3087,8 +3497,11 @@
             return h("div", { className: "sb-check" + (c.ok ? " is-ok" : " is-bad"), key: c.key },
               pill(c.ok ? "gr" : "re", c.ok ? "OK" : "!"),
               h("span", { className: "sb-check-name" }, nbLabel(c.label || c.key)),
-              h("span", { className: "sb-meta" }, c.detail || ""),
-              c.hint && !c.ok ? h("span", { className: "sb-hint" }, c.hint) : null);
+              // 说明与建议拼成一段话：触边一起换行、整体从值那一列左对齐。
+              // 分成两个块时 hint 会另起一行、把 detail 挤成两行（长英文更明显）
+              h("span", { className: "sb-check-val" },
+                h("span", { className: "sb-meta" }, c.detail || ""),
+                c.hint && !c.ok ? h("span", { className: "sb-hint" }, " — " + c.hint) : null));
           })) : h("div", { className: "sb-empty" }, tc("加载中…", "Loading…"))));
     }
 
@@ -3097,6 +3510,10 @@
       if (!items.length) return null;
       var gk = tab + ":" + key;
       var folded = !!fold[gk];
+      // 渲染顺序里的第一组就是全选的目标（未折叠、有卡片）
+      if (!folded && !SEL_ALL.length) {
+        SEL_ALL = items.map(function (it) { return String(it.sceneId || it.id); });
+      }
       return h("section", { className: "sb-group", key: gk },
         groupHead(gk, hue, iconName, label, items.length, extra),
         folded ? null : (view === "grid"
@@ -3109,67 +3526,52 @@
     var body = null;
     if (tab === "pending") {
       var pend = pending.filter(hit);
-      var ask = pend.filter(function (s) { return s.status === "low_confidence"; });
-      var miss = pend.filter(function (s) { return s.status === "no_result"; });
-      var fresh = pend.filter(function (s) { return s.status === "captured"; });
-      VIS = pend.map(function (s) { return String(s.id); });
-      body = h("div", { className: "sb-stack" },
-        autoBar(),
-        q && !pend.length
-          ? emptyBox(tc("没有匹配「" + q + "」的场景", "Nothing matches \"" + q + "\""))
-          : null,
-        section("ask", "ye", "alert", tc("需确认", "Needs you"), ask, pendingCard, pendingRow),
-        section("miss", "tx3", "search", tc("没搜到", "No release"), miss, pendingCard, pendingRow),
-        section("new", "tx3", "clock",
-          isWsp() ? tc("待交给 Whisparr", "To send") : tc("待搜索", "New"),
-          fresh, pendingCard, pendingRow),
-        !pending.length ? emptyBox(isWsp()
-          ? tc("没有待处理的场景。新抓到的会自动交给 Whisparr",
-               "Nothing pending. New scenes are sent to Whisparr automatically")
-          : tc("没有待处理的场景。新抓到会自动搜，搜不到按 15 分钟 / 1 小时 / 6 小时 / 1 天退避重试",
-               "Nothing pending. New scenes are searched automatically; misses back off 15m / 1h / 6h / 1d")) : null);
-    } else if (tab === "results") {
-      var foundList = found.filter(hit).filter(function (s) {
+      // 有候选且过了规则：这一组原来叫「有结果」，现在并进待处理当第一组
+      var passL = isWsp() ? [] : found.filter(hit).filter(function (s) {
         if (!idx && !res) return true;
         var b = topCandidate(s);
         if (!b) return false;
         return (!idx || (b.indexer || "") === idx) && (!res || (b.resolution || "") === res);
       });
-      VIS = foundList.map(function (s) { return String(s.id); });
+      var ask = pend.filter(function (s) { return s.status === "low_confidence"; });
+      var miss = pend.filter(function (s) { return s.status === "no_result"; });
+      var fresh = pend.filter(function (s) { return s.status === "captured"; });
+      // 「待搜索」= 搜过没搜到 + 刚抓到还没搜；两者在卡片上靠「第 N 次 / 待自动搜索」区分
+      var seekL = miss.concat(fresh);
+      VIS = passL.concat(pend).map(function (s) { return String(s.id); });
       body = h("div", { className: "sb-stack" },
         autoBar(),
-        section("pass", "gr", "check", tc("通过筛选", "Passed"), foundList, resultCard, resultRow),
-        !found.length ? emptyBox(tc(
-          "还没有通过筛选的候选。搜到的资源先过规则，通过的才落到这里",
-          "Nothing passed the rules yet. Results land here only after they pass")) : null,
-        q && !foundList.length ? emptyBox(tc("没有匹配「" + q + "」的结果", "Nothing matches \"" + q + "\"")) : null);
+        q && !VIS.length
+          ? emptyBox(tc("没有匹配「" + q + "」的场景", "Nothing matches \"" + q + "\""))
+          : null,
+        section("pass", "gr", "check", tc("待推送", "To push"), passL, resultCard, resultRow),
+        section("ask", "ye", "alert", tc("待判断", "Needs you"), ask, pendingCard, pendingRow),
+        section("seek", "tx3", "search", tc("待搜索", "To search"), seekL,
+          pendingCard, pendingRow),
+        !VIS.length ? emptyBox(isWsp()
+          ? tc("没有待处理的场景。新抓到的会自动交给 Whisparr",
+               "Nothing pending. New scenes are sent to Whisparr automatically")
+          : tc("没有待处理的场景。新抓到会自动搜，搜不到按 15 分钟 / 1 小时 / 6 小时 / 1 天退避重试",
+               "Nothing pending. New scenes are searched automatically; misses back off 15m / 1h / 6h / 1d")) : null);
     } else if (tab === "downloading") {
-      var anyMissing = live.some(function (p) { return p.state === "missing"; });
-      var liveList = live.filter(hitProg);
-      var ready = liveList.filter(function (p) { return p.ready; });
-      var lost = liveList.filter(function (p) { return !p.ready && p.state === "missing"; });
-      var busy2 = liveList.filter(function (p) { return !p.ready && p.state !== "missing"; });
-      VIS = (filter === "ready" ? ready : busy2).map(function (p) { return String(p.sceneId); });
-      var showBusy = filter !== "ready";
-      var hasBusy = live.some(function (p) { return !p.ready && p.state !== "missing"; });
+      var anyMissing = lostRows.length > 0;
+      var downL = busyRows.filter(hitProg);
+      var pausedL = pausedRows.filter(hitProg);
+      var lostL = lostRows.filter(hitProg);
+      // 暂停的也能一起选中（继续 / 暂停 / 移除都适用）；任务丢失的只给「详情/移除」
+      VIS = downL.concat(pausedL).map(function (p) { return String(p.sceneId); });
+      var hasBusy = downRows.length > 0;
       // 没有任务时按钮照常占位（置灰），否则这行只剩连接状态，高度会比有卡片时矮一截
       var noLive = !live.length;
-      var removeMissing = h("button", {
+      var removeLost = h("button", {
         className: "sb-btn sb-btn-sm sb-btn-ghost", key: "b3",
         disabled: noLive || busy === "bulk:remove_missing" || !anyMissing,
         title: anyMissing ? "" : (isWsp()
           ? tc("Whisparr 里都还在", "Nothing is missing")
           : tc("下载器里都还在", "Nothing is missing")),
         onClick: function () { doBulk("remove_missing"); },
-      }, ico("trash"), tc("移除缺失", "Remove missing"));
-      var bulk = filter === "ready" ? [
-        h("button", {
-          className: "sb-btn sb-btn-sm", key: "b1",
-          disabled: !readyRows.length || busy === "bulk:import",
-          onClick: function () { doBulk("import"); },
-        }, ico("download"), importLabel()),
-        removeMissing,
-      ] : [
+      }, ico("trash"), tc("移除任务丢失", "Remove lost"));
+      var bulk = [
         isWsp() ? null : h("button", {
           className: "sb-btn sb-btn-sm", key: "b1",
           disabled: !hasBusy || busy === "bulk:resume",
@@ -3180,43 +3582,96 @@
           disabled: !hasBusy || busy === "bulk:pause",
           onClick: function () { doBulk("pause"); },
         }, ico("pause"), tc("全部暂停", "Pause all")),
-        removeMissing,
+        removeLost,
       ].filter(Boolean);
       // 窄屏这几个按钮跟着工具条的「更多」走
       MEXTRA.push(h("div", { className: "sb-listbar-btns", key: "bulk-mob" }, bulk));
       body = h("div", { className: "sb-stack" },
         listBar(connLine(), bulk, true),
-        showBusy ? section("busy", "cy", "download",
+        section("busy", "cy", "download",
           isWsp() ? tc("Whisparr 处理中", "In Whisparr") : tc("下载中", "Downloading"),
-          busy2, progressCard, progressRow) : null,
-        section("ready", "bl", "download", tc("待入库", "Ready"), ready, progressCard, progressRow),
-        showBusy ? section("lost", "re", "x", tc("任务丢失", "Lost"), lost, progressCard, progressRow) : null,
+          downL, progressCard, progressRow),
+        section("paused", "or", "pause", tc("暂停", "Paused"), pausedL, progressCard, progressRow),
+        section("lost", "re", "x", tc("任务丢失", "Lost"), lostL, progressCard, progressRow),
         !live.length ? emptyBox(isWsp()
           ? tc("Whisparr 里没有进行中的场景", "Nothing in Whisparr")
-          : tc("没有进行中的下载", "Nothing downloading")) : null,
-        filter === "ready" && !ready.length ? emptyBox(tc("没有待入库的任务", "Nothing ready to import")) : null);
+          : tc("没有进行中的下载", "Nothing downloading")) : null);
     } else if (tab === "done") {
+      // 三视图：ready = 三组；wait = 待入库 + 入库失败；linked = 只已关联
+      var dv = doneView();
+      var showWait = dv !== "linked";
+      var showLinked = dv !== "wait";
       var doneList = (prog || []).filter(function (p) {
         return p.status === "imported" && hitProg(p);
       });
-      VIS = doneList.map(function (p) { return String(p.sceneId); });
-      var buckets = [[], [], [], []];
-      doneList.forEach(function (p) { buckets[dayBucket(p.at)].push(p); });
+      var waitL = waitRows.filter(hitProg);
+      var failL = failRows.filter(hitProg);
+      // 全选只作用于当前视图：否则「已关联」页全选会把看不见的待入库也选上，
+      // 「删除记录」就会落到还没入库的场景上
+      VIS = (showWait ? waitL.concat(failL) : []).concat(showLinked ? doneList : [])
+        .map(function (p) { return String(p.sceneId); });
+      var autoImp = !!(ctrl && ctrl.control && ctrl.control.autoImport);
+      var importBtn = h("button", {
+        className: "sb-btn sb-btn-sm", key: "imp",
+        disabled: !waitRows.length || busy === "bulk:import",
+        onClick: function () { doBulk("import"); },
+      }, ico("download"), importLabel());
+      var clearFailBtn = h("button", {
+        className: "sb-btn sb-btn-sm sb-btn-ghost", key: "cf",
+        disabled: !failRows.length || busy === "bulk:clearfail",
+        // 「移除」= 记录留着，只是让卡离开这一屏回到待入库
+        title: tc("撤掉失败标记，记录和种子都留着，卡回到待入库",
+          "Drops the failure marks; records and torrents stay, rows go back to Ready"),
+        onClick: function () { doBulk("clearfail"); },
+      }, ico("trash"), tc("移除入库失败", "Remove failures"));
       var clearBtn = h("button", {
-        className: "sb-btn sb-btn-sm sb-btn-ghost", key: "clr", disabled: busy === "done:clear",
+        className: "sb-btn sb-btn-sm sb-btn-ghost is-danger", key: "clr",
+        // 没有已关联记录时没什么可删：置灰，别点出一句「已删 0 条」
+        disabled: !doneList.length || busy === "done:clear",
+        // 「删除」= 记录从插件里抹掉，场景文件已经在了
+        title: tc("删掉「已关联」里的记录，库里的文件与种子都不动",
+          "Deletes the linked records; files and torrents stay"),
         onClick: clearDone,
-      }, ico("trash"), tc("清空记录", "Clear list"));
-      if (done.length) MEXTRA.push(h("div", { className: "sb-listbar-btns", key: "done-mob" }, [clearBtn]));
+      }, ico("broom"), tc("删除已关联", "Delete linked"));
+      // 按钮分配：条上只留「全部入库」，另两颗在窄屏挪进「更多」；
+      // 宽屏还在条上，靠 .sb-listbar-wide 显隐。
+      // 「删除已关联」只在这一屏真能看到已关联卡时出现（ready / linked）；
+      // 待入库视图里既没有已关联卡，就不摆这颗按钮
+      var wideKids = dv === "wait" ? [clearFailBtn] : [clearFailBtn, clearBtn];
+      var barKids = dv === "linked"
+        ? [clearBtn]
+        : [importBtn, h("div", { className: "sb-listbar-wide", key: "wide" }, wideKids)];
+      if (showWait && (live.length || done.length)) {
+        // 窄屏「更多」里补上从条上挪走的那几颗。已关联视图不重复放「删除已关联」
+        MEXTRA.push(h("div", { className: "sb-listbar-btns", key: "done-mob" }, wideKids));
+      }
+      var metaText = dv === "wait"
+        ? tc(waitRows.length + " 待入库", waitRows.length + " ready")
+        : dv === "linked"
+          ? tc(done.length + " 已关联", done.length + " linked")
+          : tc(waitRows.length + " 待入库 · " + done.length + " 已关联",
+            waitRows.length + " ready · " + done.length + " linked");
       body = h("div", { className: "sb-stack" },
-        done.length ? listBar(
-          h("span", { className: "sb-meta" }, tc(done.length + " 条已入库", done.length + " imported")),
-          [clearBtn], false, "sb-listbar--keep") : null,
-        buckets.map(function (items, i) {
-          return section("day" + i, "bl", "clock", DAY_LABEL[i](), items, doneCard, doneRow);
-        }),
-        !done.length ? emptyBox(tc("还没有入库完成的场景", "Nothing imported yet")) : null,
-        done.length && !doneList.length
-          ? emptyBox(tc("没有匹配「" + q + "」的记录", "Nothing matches \"" + q + "\"")) : null);
+        (live.length || done.length) ? listBar(
+          h("span", { className: "sb-meta" }, metaText),
+          barKids, false, "sb-listbar--keep") : null,
+        // 自动入库开着时，空的「待入库」组没有意义：它下一秒就会自己消失
+        showWait && (waitL.length || !autoImp)
+          ? section("wait", "bl", "download", tc("待入库", "Ready"),
+            waitL, progressCard, progressRow) : null,
+        showWait ? section("fail", "re", "alert", tc("入库失败", "Import failed"),
+          failL, progressCard, progressRow) : null,
+        showLinked ? section("linked", "gr", "check", tc("已关联", "Linked"),
+          doneList, doneCard, doneRow) : null,
+        dv === "linked" && !doneList.length
+          ? emptyBox(tc("还没有已关联的场景", "Nothing linked yet")) : null,
+        dv !== "linked" && !live.length && !done.length
+          ? emptyBox(tc("还没有下载完成的场景", "Nothing downloaded yet")) : null,
+        dv !== "linked" && live.length && !waitL.length && !failL.length
+          ? emptyBox(tc("没有等待入库的场景，下载中的在「下载」里",
+            "Nothing waiting to import; in-flight downloads live under Downloads")) : null,
+        q && !VIS.length ? emptyBox(tc("没有匹配「" + q + "」的记录",
+          "Nothing matches \"" + q + "\"")) : null);
     } else if (tab === "ignored") {
       var ign = ignored.filter(hit);
       var removed = ign.filter(function (s) { return s.src === "removed"; });
@@ -3248,7 +3703,7 @@
     var fails = ((self && self.checks) || []).filter(function (c) { return !c.ok; });
     var daemonAlive = !!(ctrl && ctrl.daemon && ctrl.daemon.alive);
     return h("div", { className: "sb-page " + (pageIsDark() ? "is-dark" : "is-light") +
-        " sb-fx-" + coverFx() + " sb-r-" + coverRatio() },
+        " sb-fx-" + coverFx() + " sb-r-" + coverRatio() + (selOn ? " is-selecting" : "") },
       h("header", { className: "sb-head" },
         h("div", { className: "sb-brand" },
           h("span", { className: "sb-logo" }, faIcon("faMagnet", "sb-logo-ico") || "SF"),
@@ -3293,14 +3748,36 @@
             onClick: function () { switchTab(t.id); },
           }, ico(t.icon), t.label,
             t.id === "done"
-              ? (dinc > 0 ? h("span", { className: "sb-count is-new" },
-                "+" + (dinc > 99 ? "99" : dinc)) : null)
+              // 一个位置三层语义：失败（红三角，最需要人动手）> 待入库（蓝，常驻）
+              // > 已关联增量（绿 +N，点开一次就消失）。失败时数字让位给三角，
+              // 数量在「待入库」卡和 wait 视图的组头看。
+              ? (failRows.length
+                ? h("span", {
+                  className: "sb-count is-bad",
+                  title: tc(failRows.length + " 条入库失败", failRows.length + " import failed"),
+                  "aria-label": tc(failRows.length + " 条入库失败", failRows.length + " import failed"),
+                }, ico("alert"))
+                : t.n
+                  ? h("span", { className: "sb-count" }, t.n > 99 ? "99" : t.n)
+                  : dinc > 0
+                    ? h("span", { className: "sb-count is-new" },
+                      "+" + (dinc > 99 ? "99" : dinc))
+                    : null)
               : t.id === "ignored"
                 ? (pinc > 0 ? h("span", { className: "sb-count is-new is-plain" },
                   "+" + (pinc > 99 ? "99" : pinc)) : null)
-                : t.n && !t.hideCount
-                  ? h("span", { className: "sb-count" + (t.id === "pending" ? " is-hot" : "") }, t.n)
-                  : null);
+                // 下载 tab：有失败 / 丢失时数字让位给红三角，条数进 tooltip
+                : t.id === "downloading"
+                  ? (dlBadCount > 0
+                    ? h("span", {
+                      className: "sb-count is-bad",
+                      title: tc(dlBadCount + " 条下载失败或任务丢失", dlBadCount + " failed or missing"),
+                      "aria-label": tc(dlBadCount + " 条下载失败或任务丢失", dlBadCount + " failed or missing"),
+                    }, ico("alert"))
+                    : t.n ? h("span", { className: "sb-count" }, t.n > 99 ? "99" : t.n) : null)
+                  : t.n && !t.hideCount
+                    ? h("span", { className: "sb-count" + (t.id === "pending" ? " is-hot" : "") }, t.n)
+                    : null);
         }))),
 
       showStatsOn() ? statsRow() : null,

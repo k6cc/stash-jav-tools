@@ -154,6 +154,14 @@
 .sb-tab.is-on .sb-count.is-new { color: var(--sb-gr); background: rgba(0, 0, 0, .22); }
 /* 搁置的增量不抢眼：跟 tab 一样走灰 */
 .sb-count.is-plain { color: var(--sb-tx2); }
+/* 入库失败：同一个位置里最该被看见的那层，红底红字，未选中也压过灰底 */
+.sb-count.is-bad {
+  color: var(--sb-re); background: rgba(var(--sb-re-rgb), .16);
+  border-color: rgba(var(--sb-re-rgb), .38);
+}
+.sb-tab.is-on .sb-count.is-bad { color: var(--sb-re); background: rgba(var(--sb-re-rgb), .18); }
+/* 失败时徽章里装的是三角图标（数字让位），尺寸跟十号字对齐 */
+.sb-count .sb-ico { width: 11px; height: 11px; display: block; }
 
 /* ── 统计卡（同时是筛选器）─────────────────────────────── */
 .sb-stats {
@@ -168,7 +176,17 @@
   border-top-color: var(--sb-line-soft);
   text-align: left; font-family: inherit; cursor: pointer;
   color: inherit; min-width: 0;
+  position: relative;
 }
+/* 待入库卡右上角的失败角标：只有失败 > 0 才渲染，不占位、不撑高 */
+/* 统计卡右上角的角标槽：心跳（无进度）与红三角（失败/丢失）并排，图标在左 */
+.sb-stat-warns {
+  position: absolute; top: 6px; right: 7px;
+  display: inline-flex; align-items: center; gap: 4px; color: var(--sb-re);
+}
+.sb-stat-warn { display: inline-flex; color: var(--sb-re); }
+.sb-stat-warn.is-slow { color: var(--sb-or); }
+.sb-stat-warns .sb-ico { width: 13px; height: 13px; }
 .sb-stat:hover { border-color: rgba(var(--cr, 127, 127, 127), .55); }
 .sb-stat:disabled { cursor: default; opacity: .72; }
 .sb-stat-n {
@@ -265,8 +283,18 @@
   margin: -4px auto 12px; padding: 6px 10px;
   border-radius: 10px;
   border: 1px solid rgba(var(--sb-or-rgb), .45);
-  background: rgba(var(--sb-or-rgb), .1);
+  /* 贴顶后卡片会从下面滚上来，透底会把字糊掉：这里就用实底 */
+  background: var(--sb-opt-bg);
+  /* Stash 顶栏桌面 fixed 48.75px、移动端贴在屏幕底部，偏移量由 JS 量进
+     --sb-stick-top（判据同 stashDiscover）；不做全宽，形状仍是居中条 */
+  position: sticky;
+  top: var(--sb-stick-top, 0px);
+  z-index: 25;
 }
+/* 吸住了才把主色边框画实：常态不需要额外一圈 */
+.sb-selbar.is-stuck { border-color: rgba(var(--sb-or-rgb), .95); }
+/* 吸顶判定用的哨兵：1px 高，滚出视口顶部就说明条子贴住了 */
+.sb-selbar-sentinel { height: 1px; margin-bottom: -1px; }
 .sb-selbar-n {
   font-size: 12px; font-weight: 600; color: var(--sb-hi);
   font-variant-numeric: tabular-nums; white-space: nowrap;
@@ -312,6 +340,8 @@
 .sb-icb.is-acc:hover:not(:disabled) { background: var(--sb-or); filter: brightness(1.08); }
 .sb-icb.is-danger:hover:not(:disabled) { color: var(--sb-re); border-color: rgba(var(--sb-re-rgb), .5); }
 .sb-ico { width: 14px; height: 14px; flex-shrink: 0; display: inline-block; }
+/* 实心自带 viewBox 的图标（扫帚）：比描边图小一号，跟 14px 的垃圾桶摆一起不抢眼 */
+.sb-ico--solid { width: 15px; height: 15px; }
 
 /* 导航条上的角标：数字是「有结果」里的场景数，压在按钮左上角。
    导航用的是 Stash 自己的配色（拿不到 --sb-*），这里写死哑绿 + 白字，
@@ -394,10 +424,10 @@
 }
 .sb-shot-code {
   position: absolute; left: 4px; bottom: 2px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: inherit;
   font-size: 10.5px; font-weight: 600; letter-spacing: .3px;
   padding: 2px 5px; border-radius: 4px;
-  background: rgba(0, 0, 0, .62); color: #f2f0e5;
+  background: rgba(0, 0, 0, .7); color: #f2f0e5;
   max-width: calc(100% - 8px);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
@@ -405,7 +435,7 @@
 .sb-shot .sb-pill {
   position: absolute; left: 4px; top: 4px;
   padding: 3px 7px; font-size: 10.5px; font-weight: 600;
-  background: rgba(0, 0, 0, .5);
+  background: rgba(0, 0, 0, .7);
   border-color: rgba(255, 255, 255, .22);
   text-shadow: 0 1px 2px rgba(0, 0, 0, .8);
 }
@@ -419,24 +449,31 @@
 .sb-shot-prog i { display: block; height: 100%; background: var(--sb-cy); }
 .sb-shot-pct {
   position: absolute; right: 4px; bottom: 4px;
-  font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums;
-  color: #f2f0e5; text-shadow: 0 1px 2px rgba(0, 0, 0, .8);
+  font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums;
+  color: #f7f5ea;
+  /* 极细描边压住封面亮部，再叠一层加深的渐变阴影把字从画面里托起来 */
+  -webkit-text-stroke: .4px rgba(0, 0, 0, .55);
+  paint-order: stroke fill;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .8), 0 0 7px rgba(0, 0, 0, .6),
+    0 3px 12px rgba(0, 0, 0, .45);
 }
 /* 有进度条时角标要抬起来，不然被那条压在下面；百分比在右下，搜索方式得让开 */
 .sb-shot.has-prog .sb-shot-code { bottom: 7px; max-width: calc(100% - 46px); }
-.sb-shot.has-prog .sb-shot-dur { bottom: 7px; }
+.sb-shot.has-prog .sb-shot-date { bottom: 7px; }
 
 /* ── 封面比例（设置里的三档）：卡片、列表行、详情封面共用 ─────────
-   列表行是固定宽度 + 百分比 padding 撑高，所以每种比例要单独给像素值 */
-.sb-r-16x9 { --sb-shot-pad: 56.25%; --sb-row-shot: 54px; --sb-cover-ar: 16 / 9; }
-.sb-r-3x2 { --sb-shot-pad: 66.667%; --sb-row-shot: 64px; --sb-cover-ar: 3 / 2; }
-.sb-r-4x3 { --sb-shot-pad: 75%; --sb-row-shot: 72px; --sb-cover-ar: 4 / 3; }
-/* 封面右下角的时长：和左下角的番号对称 */
-.sb-shot-dur {
+   卡片与小封面都靠 aspect-ratio / 百分比 padding 算高，不再写死像素，
+   任何列宽下比例都不会跑偏 */
+.sb-r-16x9 { --sb-shot-pad: 56.25%; --sb-cover-ar: 16 / 9; }
+.sb-r-3x2 { --sb-shot-pad: 66.667%; --sb-cover-ar: 3 / 2; }
+.sb-r-4x3 { --sb-shot-pad: 75%; --sb-cover-ar: 4 / 3; }
+/* 封面右下角的日期：和左下角的番号对称，纯文字块，不画三角（三角是「播放」的读法） */
+.sb-shot-date {
   position: absolute; right: 4px; bottom: 2px;
+  display: inline-flex; align-items: center;
   font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums;
   padding: 2px 5px; border-radius: 4px;
-  background: rgba(0, 0, 0, .62); color: #f2f0e5;
+  background: rgba(0, 0, 0, .7); color: #f2f0e5;
 }
 /* 多选时的勾选点：右上角，默认是个圈，选上才实心 */
 .sb-shot-check {
@@ -468,11 +505,17 @@
   overflow: hidden;
 }
 .sb-tile-body .sb-meta { margin-top: 1px; }
+/* 入库失败的原因：两行封顶，剩下的交给 title 悬浮显示，不把卡片撑歪 */
+.sb-fail {
+  margin-top: 4px; font-size: 11px; line-height: 1.4;
+  color: var(--sb-re);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .sb-tile-foot {
   display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap;
   padding: 8px 11px 10px;
 }
-.sb-screen-line { white-space: normal; line-height: 1.5; }
 .sb-score {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
   margin-top: 5px;
@@ -480,7 +523,7 @@
 .sb-score .sb-pill { font-size: 10.5px; padding: 3px 7px; }
 /* 判定计数：四枚同排，字号与内边距各压一档，390 宽也放得下 */
 .sb-score .sb-badge { font-size: 10.5px; padding: 0 6px; }
-.sb-score--row { margin-top: 0; }
+.sb-score--row { margin-top: 0; justify-content: flex-start; }
 .sb-score .sb-meta { margin-top: 0; }
 /* 最佳候选：一块带左竖条的浅底。不再挂「最佳」字样——绿块本身就是标记，
    窄屏的标题本来就只有一行可读，不能被标签挤掉。 */
@@ -511,25 +554,41 @@
 
 /* ── 列表行 ───────────────────────────────────────────── */
 .sb-rows { display: flex; flex-direction: column; gap: 6px; }
+/* 五段：封面（含进度条）| 详情 | 主徽章 | 其他徽章 | 按钮
+   >1100 比例：主徽章 10%、其他徽章 25%、按钮按内容宽（max-content）；
+   其他徽章那一列要吃掉按钮左右的空带，宽度给足、内容贴左，不许改 auto。
+   ≤759 收成两行（主徽章留在标题右端、其他徽章落到详情下面且不越过按钮区），
+   ≤640 主徽章整列隐藏 */
 .sb-row {
-  display: grid; align-items: center; gap: 10px;
-  grid-template-columns: 96px minmax(0, 1fr) 124px minmax(0, 300px) auto;
+  display: grid; align-items: center; gap: 4px 12px;
+  grid-template-columns: 96px minmax(0, 1fr) 10% 25% max-content;
+  grid-template-areas: "shot main state others acts";
   padding: 6px 10px 6px 6px; border-radius: 10px;
+  /* 一行卡片的高度上限 = 四行文字（标题 / 副标题 / 徽章两行）：再多就裁，
+     行高不会因为徽章变多而无限涨 */
+  max-height: calc(4 * 19px + 16px); overflow: hidden;
   background: var(--sb-raise);
   border: 1px solid var(--sb-line);
   border-top-color: var(--sb-line-soft);
 }
 .sb-row:hover { border-color: rgba(var(--sb-or-rgb), .4); }
+/* 小封面 + 它下面那条进度：高度由比例算，不再写死像素 */
+.sb-row-shotwrap {
+  grid-area: shot; width: 96px; min-width: 0;
+  display: flex; flex-direction: column; gap: 3px;
+  align-self: center;
+}
 .sb-row-shot {
-  position: relative; width: 96px; padding-top: var(--sb-row-shot, 54px);
+  position: relative; width: 100%;
+  aspect-ratio: var(--sb-cover-ar, 16 / 9);
   border-radius: 6px; overflow: hidden; background: var(--sb-sink); cursor: pointer;
 }
 .sb-row-shot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .sb-row-shot .sb-shot-ph { font-size: 12px; }
-.sb-row-shot .sb-shot-prog { height: 3px; }
-.sb-row-main { min-width: 0; }
+.sb-row-main { grid-area: main; min-width: 0; }
+/* 列表行标题/副标题与卡片模式同一套字体：13px/1.35 常规字重、11.5px 次级色 */
 .sb-row-title {
-  font-size: 13px; font-weight: 600; color: var(--sb-tx); cursor: pointer;
+  font-size: 13px; font-weight: 400; line-height: 1.35; color: var(--sb-tx); cursor: pointer;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .sb-row-title:hover { color: var(--sb-or); }
@@ -548,10 +607,39 @@
 .sb-row-release--ico .sb-row-release-t {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.sb-row-state { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.sb-row-state .sb-meta { margin: 0; }
-.sb-row-badges { display: flex; align-items: center; gap: 5px; overflow: hidden; min-width: 0; }
-.sb-row-act { display: flex; align-items: center; gap: 5px; justify-content: flex-end; }
+/* 主徽章（状态）：一列，放不下就换行；width 由 10% 栅格管。
+   整列靠左，和列表里其他主标签同一左缘（折行的第二行也贴左） */
+.sb-row-state {
+  grid-area: state; min-width: 0;
+  display: flex; align-items: center; justify-content: flex-start;
+  flex-wrap: wrap; gap: 4px;
+}
+/* 下载行：状态胶囊在上，下载速度挂在它下面，自成一小列，左缘对齐 */
+.sb-row-statecol {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+  min-width: 0;
+}
+.sb-row-met { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+.sb-row-met .sb-badge { flex-shrink: 0; }
+/* 手机上主徽章整列隐藏，速度这份改在徽章区里露出（桌面这份不显示） */
+.sb-row-met-inline { display: none; }
+/* 其他徽章：百分比 / 下载速率 / 预计剩余 / 大小 / 做种 / 日期。
+   列宽必须定值（每行栅格独立，auto 会逐行不同 → 徽章列错位），内容贴左对齐 */
+.sb-row-others {
+  grid-area: others; min-width: 0;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px; row-gap: 4px;
+}
+/* 封面下方那条进度条 */
+.sb-row-bar {
+  height: 3px; border-radius: 2px; overflow: hidden;
+  background: rgba(127, 127, 127, .22);
+}
+.sb-row-bar i { display: block; height: 100%; background: var(--sb-cy); }
+/* 卡片里单独一条徽章带（不是列表行的徽章列） */
+.sb-row-badges {
+  display: flex; align-items: center; gap: 5px; flex-wrap: wrap; row-gap: 4px; min-width: 0;
+}
+.sb-row-act { grid-area: acts; display: flex; align-items: center; gap: 5px; justify-content: flex-end; }
 
 /* ── 徽章 / pill ─────────────────────────────────────── */
 .sb-pill {
@@ -581,8 +669,10 @@
 }
 .sb-badge.is-mute { border-color: var(--sb-line); background: var(--sb-sink); color: var(--sb-tx2); }
 .sb-badge .sb-ico { width: 11px; height: 11px; }
-/* 数字/文字压在徽章里时,字体自身的墨迹中心比行盒低约半个像素：上移一点才和图标齐 */
-.sb-badge .sb-badge-t { display: inline-block; line-height: 1; transform: translateY(-.5px); }
+/* 数字/文字在徽章里的垂直位置：行盒撑满内高（19 − 上下各 1px 边框 = 17），
+   由字体自己的半行距居中。以前用 translateY(-.5px) 微调，100% 缩放下这个半像素
+   会被取整成 1px，文字反而明显偏上（实测上 3 下 5，居中应是上 4 下 4） */
+.sb-badge .sb-badge-t { display: inline-block; line-height: 17px; }
 /* 分辨率是挑片的主要依据：比其他徽章再重一档，不做成最暗的那枚 */
 .sb-badge--res { font-weight: 600; }
 /* 搁置卡：删掉的是哪个种子 —— 历史图标 + 完整标题，最多两行后省略 */
@@ -643,6 +733,11 @@
   border-color: var(--sb-line); font-weight: 500;
 }
 .sb-btn-ghost:hover:not(:disabled) { background: var(--sb-hover); color: var(--sb-hi); filter: none; }
+/* 「删除」类：真删记录（场景文件本身还在），红字红边提示不可逆 */
+.sb-btn.is-danger { color: var(--sb-re); border-color: rgba(var(--sb-re-rgb), .45); }
+.sb-btn.is-danger:hover:not(:disabled) {
+  background: rgba(var(--sb-re-rgb), .14); color: var(--sb-re); filter: none;
+}
 .sb-btn-link {
   background: transparent; color: var(--sb-or);
   border-color: var(--sb-line); font-weight: 500; text-decoration: none;
@@ -886,31 +981,39 @@ select.sb-input option {
    约 193px，留一点余量后各行的值正好从同一条竖线开始 */
 @media (min-width: 641px) {
   .sb-check-name { flex: 0 0 196px; }
+  /* 「OK」比「!」宽，不定宽的话失败行的值会比别的行左移 12px */
+  .sb-check > .sb-pill { min-width: 42px; justify-content: center; box-sizing: border-box; }
 }
 /* 手机：值挪到名称下方（与名称只隔 2px，不撑高）；
    标签里括号外的部分和括号各占一行，括号整体不拆 */
 @media (max-width: 640px) {
   .sb-check {
     display: grid; align-items: center;
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-areas: "pill name" ". value" ". hint";
+    grid-template-columns: 36px minmax(0, 1fr);
+    grid-template-areas: "pill name" ". value";
     column-gap: 10px; row-gap: 2px;
   }
-  .sb-check > .sb-pill { grid-area: pill; align-self: start; }
+  /* 列宽钉死：OK 比 ! 宽，auto 会让每行的值各起一个左边（差 11px） */
+  .sb-check > .sb-pill { grid-area: pill; align-self: start; width: 100%; box-sizing: border-box; justify-content: center; }
   .sb-check-name { grid-area: name; flex: none; min-width: 0; line-height: 1.35; }
-  .sb-check .sb-meta { grid-area: value; margin-top: 0; }
-  .sb-check .sb-hint { grid-area: hint; }
+  .sb-check-val { grid-area: value; }
 }
 /* 括号说明整体不拆行，避免「(Stash / side)」跨两行 */
 .sb-nb { white-space: nowrap; }
 .sb-check-name > span { white-space: nowrap; }
-/* 值占剩下的宽度：先允许折成两行，两行还放不下才省略 */
-.sb-check .sb-meta {
+/* 值那一列：说明 + 建议是一段连续文本，宽度不够就整体换行（不再各占一行） */
+.sb-check-val {
   flex: 1 1 0; min-width: 0;
-  white-space: normal; overflow: hidden;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  font-size: 11.5px; line-height: 1.55; color: var(--sb-tx2);
   overflow-wrap: anywhere;
 }
+.sb-check-val > .sb-meta,
+.sb-check-val > .sb-hint {
+  display: inline; margin: 0; overflow: visible;
+  white-space: normal; text-overflow: clip;
+  -webkit-line-clamp: unset;
+}
+.sb-check-val > .sb-hint { font-size: inherit; }
 
 /* 列表工具条（下载中 / 已完成 / 已忽略）：一条窄底框，左边一句话，右边批量动作 */
 .sb-listbar {
@@ -925,6 +1028,8 @@ select.sb-input option {
 .sb-listbar-meta { display: flex; align-items: center; min-width: 0; }
 .sb-listbar .sb-meta { margin: 0; }
 .sb-listbar-btns { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+/* 宽屏留在条上、窄屏收进「更多」的那几颗（入库页的备用清理按钮） */
+.sb-listbar-wide { display: flex; gap: 6px; }
 .sb-actions {
   display: flex; align-items: center; justify-content: flex-end;
   gap: 8px; flex-wrap: wrap;
@@ -1082,9 +1187,26 @@ select.sb-input option {
   display: flex; flex-direction: column; gap: 2px;
   padding-right: 20px;
 }
+/* 番号：和正文、封面上的番号同一个无衬线字体（别用等宽，字重也别抢眼） */
 .sb-modal-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px; letter-spacing: .3px; color: var(--sb-tx3);
+  font-family: inherit;
+  font-size: 11px; font-weight: 400; letter-spacing: .3px; color: var(--sb-tx3);
+}
+/* 番号 + 「日期 · 工作室」同一行：这一行原来只是一枚番号，省下的整行留给进度与数值 */
+.sb-modal-code-row {
+  display: flex; align-items: baseline; gap: 4px; min-width: 0;
+}
+.sb-modal-code-row .sb-modal-code { flex: 0 0 auto; }
+/* 「・」本身带全角字身，两侧不再另加缝，否则番号与日期之间会豁开一块 */
+.sb-modal-dot { flex: 0 0 auto; font-size: 9px; color: var(--sb-tx3); }
+.sb-modal-sub {
+  font-size: 11px; color: var(--sb-tx3);
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 下载弹窗里索引器发布的原始标题：单行小字，不跟正文章子名抢位置 */
+.sb-release-line {
+  font-size: 11px; color: var(--sb-tx3); margin-top: 2px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .sb-modal-title {
   margin: 0; font-size: 15px; line-height: 1.35; font-weight: 600; color: var(--sb-hi);
@@ -1140,17 +1262,38 @@ select.sb-input option {
 .sb-pick-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .sb-pick-foot .sb-meta { margin: 0; }
 
+/* 补清单时的占位条：用同一个壳，换成「还要等一下」的语气色 */
+.sb-pick--pf {
+  border-color: rgba(var(--sb-cy-rgb), .42);
+  background: rgba(var(--sb-cy-rgb), .08);
+}
+.sb-pick--pf .sb-pick-tag { color: var(--sb-cy); }
+.sb-pick-n {
+  font-size: 12px; font-weight: 700; color: var(--sb-cy);
+  font-variant-numeric: tabular-nums; margin-left: auto;
+}
+.sb-pick-note { font-size: 11.5px; line-height: 1.45; color: var(--sb-tx2); }
+.sb-pf-bar {
+  height: 3px; margin-top: 8px; border-radius: 2px; overflow: hidden;
+  background: rgba(var(--sb-cy-rgb), .16);
+}
+.sb-pf-bar i {
+  display: block; height: 100%; background: var(--sb-cy);
+  transition: width .25s ease;
+}
+@media (prefers-reduced-motion: reduce) { .sb-pf-bar i { transition: none; } }
+
 /* 下载弹窗：大进度块 */
 .sb-dl-state { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .sb-dl-pct {
   font-size: 26px; font-weight: 700; line-height: 1;
   color: var(--sb-hi); font-variant-numeric: tabular-nums;
 }
+/* 下载弹窗的数值行：和卡片、列表行同一套徽章（进度 / 大小 / 速度 / ETA /
+   做种 / 时长 / 日期），只换容器 */
 .sb-dl-nums {
-  display: flex; gap: 14px; flex-wrap: wrap;
-  font-size: 11.5px; color: var(--sb-tx2); margin-top: 6px;
+  display: flex; gap: 6px; row-gap: 6px; flex-wrap: wrap; margin-top: 8px;
 }
-.sb-dl-nums b { color: var(--sb-tx); font-weight: 600; font-variant-numeric: tabular-nums; }
 .sb-dl-name {
   margin: 10px 0 0; padding: 8px 10px;
   border: 1px solid var(--sb-line); border-radius: 8px;
@@ -1245,9 +1388,34 @@ select.sb-input option {
 
 /* ── 窄屏 ─────────────────────────────────────────────── */
 @media (max-width: 1100px) {
-  /* 中等宽度先砍徽章列，标题与状态留住（只砍列表行那一列，卡片里的徽章留着） */
-  .sb-row { grid-template-columns: 96px minmax(0, 1fr) 132px auto; }
-  .sb-row > .sb-row-badges { display: none; }
+  /* 平板：仍是五段，但比例列改为固定宽——按百分比在 1000 以下会把徽章挤成一条竖线 */
+  .sb-row { grid-template-columns: 84px minmax(0, 1fr) 92px 190px 104px; }
+  .sb-row-shotwrap { width: 84px; }
+  /* 主标签（通过筛选 / 待确认 / 规则淘汰）这一档最多两枚一行：
+     列宽给到「两枚两位数」的宽度就封顶（38+6+38≈82，留到 88 不误折），
+     第三枚自动换到第二行，不再一条挤出去压住别的列 */
+  .sb-row-state { max-width: 88px; }
+}
+/* iPad mini 及更窄：两行式——主徽章留在标题右端，其他徽章落到详情下面，
+   并止步于按钮列之前（不能压到按钮区）。
+   封面跨两行、按钮也跨两行各自垂直居中：封面若只占第一行，它会按自己的高度
+   把第一行撑高，徽章就被顶到卡片最底部，看起来像贴在边框上 */
+@media (min-width: 641px) and (max-width: 759px) {
+  .sb-row {
+    grid-template-columns: 84px minmax(0, 1fr) auto auto;
+    /* 状态列也跨两行：它只有一枚胶囊（+速度）高，只占第一行就会贴顶、
+       底下空出一大块；其他徽章退回主列宽度，把第三列的整高让给状态列 */
+    grid-template-areas: "shot main state acts" ". others state acts";
+    gap: 4px 10px;
+  }
+  .sb-row-shotwrap { width: 84px; grid-area: 1 / 1 / 3 / 2; align-self: center; }
+  .sb-row-act { grid-area: 1 / 4 / 3 / 5; align-self: center; }
+  /* 这一档其他徽章在第二行整条带子上，从标题左边起排，不靠右 */
+  .sb-row-others { justify-content: flex-start; }
+  .sb-row-state, .sb-row-statecol { grid-area: 1 / 3 / 3 / 4; align-self: center; }
+  /* 这一档标题会折成两行，三行正文（标题 2 + 副标题 1）+ 一行徽章 = 93px，
+     4 行封顶（92px）差 1px 就裁；放宽到 5 行，和 ≤640 对齐 */
+  .sb-row { max-height: calc(5 * 19px + 16px); }
 }
 /* 统计卡最多两行：4 张 + 宽卡，宽卡跨两格正好补齐第二行 */
 @media (max-width: 900px) {
@@ -1267,7 +1435,11 @@ select.sb-input option {
     padding-top: 8px; margin-top: 2px;
     border-top: 1px solid var(--sb-line);
   }
-  /* 本 tab 的批量动作和自动开关都搬到工具条的「更多」里，正文里那份藏起来 */
+  /* 本 tab 的批量动作和自动开关都搬到工具条的「更多」里，正文里那份藏起来。
+     面板顺序：筛选 → 「多选 / 视图 / 刷新」图标 → 批量动作按钮 */
+  .sb-tools-extra > * { order: 0; }
+  .sb-tools-icons { order: 1; }
+  .sb-tools-mob { order: 2; }
   .sb-tools-mob { display: flex; flex: 1 1 100%; flex-wrap: wrap; justify-content: center; gap: 8px; }
   .sb-tools-icons { display: flex; flex: 1 1 100%; align-items: center; justify-content: center; gap: 8px; }
   .sb-tools-mob .sb-listbar-btns { margin: 0; justify-content: center; }
@@ -1275,6 +1447,9 @@ select.sb-input option {
   .sb-listbar .sb-listbar-btns { display: none; }
   /* 搁置页破例：唯一的主操作留在列表条右侧，不塞进「更多」 */
   .sb-listbar--keep .sb-listbar-btns { display: flex; }
+  /* 入库页条上只留「全部入库」：另两颗（移除入库失败 / 删除已关联）
+     在宽屏还排在条上，窄屏收进「更多」，避免条上与「更多」里各三颗重样 */
+  .sb-listbar-wide { display: none; }
   /* 状态那句占满剩余宽度，按钮靠右 */
   .sb-autobar .sb-meta { margin-left: 0; margin-right: auto; }
   /* 下载中的状态条与自动化条统一高度 */
@@ -1284,6 +1459,18 @@ select.sb-input option {
   /* 自检 pill 收成 26px 方块，只留一枚 √ */
   .sb-pill--mini.is-icon-only { width: 26px; padding: 0; gap: 0; }
   .sb-pill--mini.is-icon-only .sb-pill-txt { display: none; }
+  /* 多选态：动作按钮跟在「已选 N」后面，一行放得下就一行，放不下自己换行；
+     搜索框留着，允许先搜再选。「更多」照常可用（批量动作在里面） */
+  .sb-selbar { row-gap: 6px; }
+  .sb-selbar-act { flex: 0 1 auto; justify-content: center; }
+  .sb-page.is-selecting .sb-tools { margin-bottom: 8px; }
+  /* 「更多」展开时搜索行下面有一条分隔线（下 10px），多选条也是第二行，
+     同一条线也给它。用 border 而不是背景色：同一条 1px 边框在缩放下的
+     亚像素渲染跟面板那条完全一致（背景块会显得更实、更深） */
+  .sb-page.is-selecting .sb-selbar-sentinel {
+    height: 0; margin: 10px 0 12px;
+    border-top: 1px solid var(--sb-line);
+  }
 }
 @media (max-width: 640px) {
   .sb-page { padding: 12px 10px 40px; }
@@ -1292,12 +1479,44 @@ select.sb-input option {
   .sb-stat-n { font-size: 17px; }
   .sb-stat-l { font-size: 10.5px; gap: 4px; }
   .sb-stat--wide .sb-stat-n { font-size: 15px; }
-  .sb-row { grid-template-columns: 74px minmax(0, 1fr) auto; }
-  .sb-row-shot { width: 74px; }
-  .sb-r-16x9 { --sb-row-shot: 42px; }
-  .sb-r-3x2 { --sb-row-shot: 49px; }
-  .sb-r-4x3 { --sb-row-shot: 56px; }
+  /* 窄屏卡片信息区左右各收 4px：每行能多挤一两个字 */
+  .sb-tile-body { padding: 8px 7px 4px; }
+  .sb-row {
+    /* 按钮列宽跟着按钮数走（1 列 27 / 2 列 59），不再固定 59 ——
+       两枚按钮的行右边会白出 32px，白白少显示一截信息 */
+    grid-template-columns: 74px minmax(0, 1fr) auto;
+    grid-template-areas: "shot main acts" ". others .";
+    gap: 4px 10px;
+    padding-top: 4px; padding-bottom: 4px;
+    /* 手机：标题 / 副标题 / 索引器原始标题 / 徽章一行 = 四行刚好用满；
+       徽章换到第二行时再多给一行，不裁内容 */
+    max-height: calc(5 * 19px + 16px);
+  }
+  /* 手机：封面与按钮跨两行、各自垂直居中；其他徽章只占详情那一列，不压按钮区 */
+  .sb-row-shotwrap { grid-area: 1 / 1 / 3 / 2; align-self: center; width: 74px; }
+  .sb-row-act { grid-area: 1 / 3 / 3 / 4; align-self: center; }
+  /* 窄屏移动端：主徽章整列隐藏（状态由分组头、封面与统计卡说话） */
   .sb-row-state { display: none; }
+  .sb-row-met-inline { display: inline-flex; }
+  .sb-row-act { align-items: center; }
+  /* 手机上行高最紧：其他徽章最多两行，百分比 / 大小 / 速度排在最前，
+     放不下的（做种 / 时长 / 日期）不撑高行。只限列表行，候选卡照旧全显示 */
+  .sb-row-others { max-height: 40px; overflow: hidden; }
+  /* 列表模式动作按钮：默认单列（上下两枚左对齐成一竖），
+     3 枚＝第一枚占满第一行 + 下面两枚，4 枚＝2×2 田字。网格卡片按钮不动。
+     行里的「详情」在手机上被藏掉了，所以按「DOM 子元素数 = 可见数 + 1」判断：
+     ≥4 个子元素才走两列，否则两枚按钮会一右一左地错开 */
+  .sb-row-act {
+    display: grid; grid-template-columns: 27px;
+    justify-content: end; justify-items: center; align-content: center;
+    align-items: center; gap: 5px;
+  }
+  .sb-row-act:has(> :nth-child(4)) {
+    grid-template-columns: repeat(2, 27px); justify-items: end;
+  }
+  .sb-row-act:has(> :nth-child(4)) > :first-child { grid-column: 1 / -1; justify-self: center; }
+  .sb-row-act:has(> :nth-child(5)) > :first-child { grid-column: auto; justify-self: end; }
+  .sb-row .sb-act-detail { display: none; }
   .sb-cand { flex-wrap: wrap; }
   .sb-tile-foot { gap: 6px; }
   .sb-grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1327,3 +1546,35 @@ select.sb-input option {
   .sb-score .sb-badge { font-size: 10.5px; padding: 0 4px; }
   .sb-score .sb-badge .sb-ico { width: 10px; height: 10px; }
 }
+
+/* ── 卡片信息区的徽章最多两行 ─────────────────────────────
+   多出来的直接裁掉，不做「+N」：这两行只留给「状态 + 关键数值」，
+   下载中的卡片全量徽章在详情弹窗里看 */
+.sb-tile .sb-score { max-height: 44px; overflow: hidden; }
+
+/* ── 徽章三档：桌面全尺寸 / 平板中号 / 移动端小号 ─────────
+   徽章高度跟着行盒走（19 / 18 / 17），文字行高 = 高度 − 上下各 1px 边框，
+   保证 150% 缩放下依然居中（I1 的结论） */
+@media (max-width: 1100px) {
+  .sb-badge { font-size: 10px; padding: 0 6px; min-height: 18px; }
+  .sb-badge .sb-badge-t { line-height: 16px; }
+  .sb-badge .sb-ico { width: 10px; height: 10px; }
+  .sb-pill { font-size: 10.5px; padding: 3px 7px; }
+  .sb-pill .sb-ico { width: 10px; height: 10px; }
+  .sb-score .sb-badge, .sb-score .sb-pill { font-size: 10px; }
+  .sb-shot .sb-pill { font-size: 10px; padding: 3px 6px; }
+  .sb-shot .sb-pill .sb-ico { width: 10px; height: 10px; }
+  .sb-shot-code, .sb-shot-date { font-size: 10px; }
+}
+@media (max-width: 640px) {
+  .sb-badge { font-size: 9.5px; padding: 0 5px; min-height: 17px; gap: 3px; }
+  .sb-badge .sb-badge-t { line-height: 15px; }
+  .sb-badge .sb-ico { width: 9px; height: 9px; }
+  .sb-pill { font-size: 10px; padding: 3px 6px; gap: 3px; }
+  .sb-pill .sb-ico { width: 9px; height: 9px; }
+  .sb-score .sb-badge, .sb-score .sb-pill { font-size: 9.5px; }
+  .sb-shot .sb-pill { font-size: 9.5px; padding: 2px 5px; }
+  .sb-shot-code, .sb-shot-date { font-size: 9.5px; }
+  .sb-tile .sb-score { max-height: 40px; }
+}
+

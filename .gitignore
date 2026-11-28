@@ -39,6 +39,9 @@ docs/archive/
 # 测试工具本地配置（含 API key，不提交）
 stash-testkit/config.json
 
+# 回归脚本的截图输出（每次跑 sf_fake_ui.py 都会重拍，生成物不提交）
+stash-testkit/shots/
+
 # ImageMetaSync 验证脚本的基线快照（生成物，不提交）
 stash-testkit/tests/ImageMetaSync/**/image_state.json
 

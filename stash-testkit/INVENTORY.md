@@ -30,6 +30,7 @@
 | 改插件状态做 UI 验证前存/还原 | `state_snapshot.py` | `snap` → 测 → `restore`（先停守护，否则 90 s 内被整份覆盖） |
 | 多视口 UI 回归（对齐/列数/换行/横向溢出） | `ui_probe.py` | `python ui_probe.py --path /plugins/SceneBackfill --selector ".sb-check-name" --sizes 345,390,768,860,1024` |
 | SceneBackfill 发版前一键验收（只读） | `tests/SceneBackfill/scripts/sf_verify.py` | `python sf_verify.py`（selftest + 规则回读 + 下载器连接 + 守护心跳 + state 巡检；`--with-worker-start` 可拉起守护） |
+| 量列表行/徽章盒模型（只读，不截图） | `tests/SceneBackfill/scripts/sf_probe.py` | `python sf_probe.py rows --tab 下载 --sizes 1575,1000,760`（每行徽章文本 + 五栏左右缘 + 行高 + clip）；`chips` 看设置页选中态、`pending` 看待处理/入库行、`title-compare` 比列表与卡片字体、`appurl` 验反代子路径（只要 node） |
 | tagMerge 映射维护/校验 | `tests/tagMerge/scripts/` | `tagmap_norm.py` / `tagmap_verify.py` / `tagmap_scrape_defs.py`（用法见 `tests/tagMerge/SCRIPTS.md`） |
 | 探 javstash 某番号/演员 | `tests/javstashAutofill/scripts/probe_javstash.py` | `python probe_javstash.py --code T38-072` / `--performer 三上悠亜` / `--fetch <uuid>` |
 | 诊断某番号为何没进 binge 首页热门 | `tests/binge/scripts/probe_trending_filter.py` | `python probe_trending_filter.py [番号] [lookback天数]`（模拟前端过滤链，逐条打印 SKIP 原因） |

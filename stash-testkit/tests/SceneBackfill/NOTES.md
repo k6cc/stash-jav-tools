@@ -9,6 +9,7 @@
 |---|---|
 | [SEMANTICS.md](SEMANTICS.md) | 入库路径语义：谁负责合并、手工扫描/搬文件的后果、临时场景上各插件的反应、`sb_merge_to` 标记 |
 | `scripts/sf_verify.py` | 一键验收：selftest + 规则回读 + 下载器连接 + 守护心跳 + state 状态机巡检（只读） |
+| `scripts/sf_probe.py` | 页面 DOM 只读取证：`rows`（每行徽章 / 五栏盒 / 行高 / clip，可多宽度）/ `chips`（设置页分辨率与格式选中态）/ `pending`（待处理、入库行）/ `title-compare`（列表 vs 卡片字体）/ `appurl`（反代子路径用例，只要 node） |
 | `../../plugin_op.py` | 任意插件跑 `runPluginOperation`，参数走 JSON（多行规则/正则在 shell 里必被吃引号） |
 | `../../state_snapshot.py` | `plugin-data/<id>/state.json` 快照/还原；改状态做 UI 验证前先 snap |
 
@@ -18,6 +19,8 @@ python stash-testkit/plugin_op.py SceneBackfill --file args.json      # 参数�
 python stash-testkit/state_snapshot.py snap SceneBackfill
 python stash-testkit/state_snapshot.py restore SceneBackfill
 python stash-testkit/deploy_plugin.py E:/Temp/stash-jav-tools/SceneBackfill --in-place
+python tests/SceneBackfill/scripts/sf_probe.py rows --tab 下载 --sizes 1575,1000,760
+python tests/SceneBackfill/scripts/sf_probe.py chips
 python stash-testkit/ui_probe.py --path /plugins/SceneBackfill \
   --selector ".sb-check-name" --sizes 345,390,768,860,1024
 ```
@@ -49,6 +52,8 @@ python stash-testkit/ui_probe.py --path /plugins/SceneBackfill \
 - **停守护之后再快照**：`stop` 会往 `state.json` 写 `daemon.stopping = true`，这时 snap 出来的快照带着这个标记；还原后点「启动」新 worker 第一轮读到 `stopping` 且 pid 指向自己，会立刻写 `stop requested` 退出（日志里两次 `started` 紧跟 `stop requested`）。修法是先把 `daemon` 整块重置成 `{pid:0,lastTick:0}` 再启动，或等 5 分钟让心跳过期后重新走 stop→start。
 - **图标别用 FontAwesome 类名**：这套构建里 `libraries.FontAwesomeSolid` 不保证有某个图标，缺一个就是一块空白；页面内联 SVG（`viewBox 0 0 16 16`、`stroke:currentColor`、`stroke-width:1.6`）才稳定对齐。
 - **React 子节点不能字符串拼**：`ico("seed") + " " + n` 会渲染成 `[object Object]`，图标与文字必须作为两个子节点传。
+- **在飞的 `capture` 会整份盖掉 `scenes`**（2026-11-28 实测踩爆）：页面每次刷新都发 `capture`，它拿的是调用开始时的快照，结束时 `save_state` 把整份 `scenes` 写回。假数据测试里「还原 state.json → 页面重载 → 在飞的 capture 落地」这三步撞在一起，就能把真记录冲成一行不剩的 `captured`（搜索历史、`chosen`、`content` 41 条全丢）。规矩：动 `state.json` 前先把页面停到 `about:blank` 等 2–3 秒；还完必须逐字节比对，别 copy 完就删备份。`sf_fake_ui.py` 的 `Driver.park()` 就是干这个的。同一个竞态在页面上也成立：一次刷新没落地就点「删除已关联」，旧快照可能把刚删的记录写回来（`save_state` 对 `scenes` 是整份覆盖，不是按键合并）。
+- **「入库失败」行以前在 qB 模式下永远不出现**：`collect_progress` 的「活种子」分支漏了 `**_fail_fields(rec)`，`ready=true` 的行没有 `error`，前端 `failRows` 只认 `p.ready && p.error` → 整组和「移除入库失败」点不亮（Whisparr 分支一直带着）。用假数据 `collect_progress` 才照出来，已修。
 
 ## 界面令牌（v0.2 起）
 

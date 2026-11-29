@@ -9474,28 +9474,29 @@
 
   function handleSaveScene(item, btn) {
     var sc = item.scene;
-    // 只记住文案层，图标留着（按钮已换成 ssd-dp-btn：图标 + 文案两层）
-    var lbl = btn.querySelector("[data-ssd-lbl]");
-    var label = lbl ? lbl.textContent : btn.textContent;
-    btn.disabled = true;
-    setActLabel(btn, tc("准备中…", "Preparing…"));
-    function restore() { if (btn.isConnected) { btn.disabled = false; setActLabel(btn, label); } }
+    // 点下去不改文案、不改 disabled：判重 + 组预览通常只有几十毫秒，
+    // 换「准备中…」会把按钮撑宽再缩回，看着像闪一下（用户 2026-11-30）。
+    // 双击仍要挡，所以用一个看不出来的在途标记。
+    if (btn.dataset.ssdBusy === "1") return;
+    btn.dataset.ssdBusy = "1";
+    function clearBusy() { delete btn.dataset.ssdBusy; }
     // 点「加入库」先判一次重（用户 2026-11-06）：已在库就整段预览都不必开，
     // 直接把按钮定成「已在库」并把卡片摘掉。提交侧的判重仍然保留 —— 那是兜底。
     findExistingSceneId(item.endpoint, sc).then(function (existingId) {
       if (existingId) {
+        clearBusy();
         markActOwned(btn);
         SSD.toast(tc("该场景已在库中，未重复创建", "Already in library — nothing created"));
         dropSceneFromLists(item);
         return;
       }
       return planSceneImport(item, sc).then(function (draft) {
-        restore();
+        clearBusy();
         openSceneImportDialog(draft, btn);
       });
     }).catch(function (e) {
       console.error("[SSD] import plan failed:", e);
-      restore();
+      clearBusy();
       // 同「找资源」：这一幕还没渲染结果区，提示条落进去看不见 → 走 toast
       var msg = tc("读取本地库失败：", "Could not read the library: ") +
         (e && e.message ? e.message : String(e));

@@ -46,13 +46,11 @@
 }
 
 /* Result count — sits between the filter toolbar and the card grid.
-   Matches native .paginationIndex: 14px / 21px (body font), 400, centered,
-   10px below. Color comes from the native .text-muted class (theme-aware). */
+   Uses the native class set (filter-container / paginationIndex / center-text /
+   text-muted) so font, spacing, centering and color all come from Stash and
+   follow whatever theme is installed. Only the small wrapper is ours. */
 .ssd-count-line {
   margin: 0 4px 10px;
-  text-align: center;
-  font-size: 14px;
-  line-height: 21px;
 }
 
 /* Per-page selector: keep the native width, never squeezed by the toolbar */
@@ -397,27 +395,11 @@
   height: 33px;
   padding: 0;
   line-height: 1;
-  /* 两个按钮都走「正常按钮」的填充色（跟旁边的 Date/每页数量下拉一致） */
-  background: #394b59;
-  border: 1px solid #394b59;
+  /* 底色/边框/文字一律交给原生的 .btn btn-secondary（含 :hover、.active），
+     这里不再写死颜色 —— 换主题时才跟得上（2026-11-30） */
 }
-/* 悬停变深一档（原生 .btn-secondary:hover 的 rgb(42,55,66) / 边 rgb(37,49,58)）。
-   上面那条把 background 写死了，原生 :hover 同特异性但更早，等于被压掉，只能自己补 */
-.ssd-range .ssd-range-open:hover,
-.ssd-range .ssd-range-cal:hover {
-  background: #2a3742;
-  border-color: #25313a;
-  color: #fff;
-}
-/* 日历卡 / 换范围菜单展开期间按钮保持按下态的深色（原生 .btn-secondary:hover 实测 rgb(42,55,66)） */
-.ssd-range .ssd-range-cal.on,
-.ssd-range .ssd-range-open.on {
-  background: #2a3742;
-  border-color: #25313a;
-  color: #fff;
-}
-/* 日期那一格：用「日历按钮按下态」那档深色（原生 .btn-secondary:hover 实测 rgb(42,55,66)），
-   比工具栏按钮 #394b59 暗一档、又比页面底色 #202b33 亮一档，才看得出是一个输入框 */
+/* 日期那一格：按钮类 + 表单类都由原生给（.btn-secondary.form-control），
+   底色/边框/文字不再写死 */
 .ssd-range .ssd-range-date {
   /* 94px 是「按 4px 内边距算」的老值：主题给工具栏 .form-control 换上
      0.75rem 的左右内边距（!important），左右一吃就剩 73px，十位日期要
@@ -431,9 +413,6 @@
   text-align: center;
   font-variant-numeric: tabular-nums;
   max-width: 160px;
-  background: #2a3742;
-  border-color: #25313a;
-  color: #f5f8fa;
 }
 /* ▾ 图标尺寸对齐非 since 状态下原生 select 的背景箭头：实测原生双三角可见范围 7×12 */
 .ssd-range .ssd-range-open svg { width: 7.5px; height: 12px; }
@@ -5325,7 +5304,6 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 }
 .ssd-tabsel .btn svg { width: 15px; height: 15px; }
 /* active 也只换底色深浅，边框/文字色跟着原生 btn 走，不另造配色 */
-.ssd-tabsel-btn.active { filter: brightness(1.18); }
 
 /* 排序下拉的窄屏避让：BS4 的 .dropdown-menu 恒按 left:0 展开，按钮靠右缘时
    菜单会拱出视口。JS 打开后量一次，越界就加 .ssd-pop-end 翻成右对齐（左缘
@@ -5511,15 +5489,6 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   justify-content: center;
 }
 .ssd-tab-pane .btn.ssd-tab-refresh > svg { width: 15px; height: 15px; }
-/* 激活态同多选入口：只把底色提亮一档，边框/文字跟原生走 */
-.btn.ssd-tagf-btn.active { filter: brightness(1.18); }
-/* 面板展开期间按钮保持按下态的深色（与日历卡/换范围菜单同一档：原生 .btn-secondary:hover） */
-.ssd-tagf.is-open:not(.ssd-tagf-dp) .ssd-tagf-btn {
-  background: #2a3742;
-  border-color: #25313a;
-  color: #fff;
-  filter: none;   /* 有规则时 .active 的 brightness 会把按下态又提亮回去 */
-}
 /* 规则条数：状态徽章，不可点 */
 .ssd-tagf-n {
   display: inline-flex;
@@ -5740,7 +5709,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   border-color: var(--sx-acc);
 }
 .ssd-dp-tagbtn.on .ssd-tagf-n { background: rgba(0, 0, 0, 0.18); }
-/* 面板展开时压出「按下去」（dp 不写死原生色，同 .ssd-range-open.on 的做法） */
+/* 面板展开时压出「按下去」（dp 用自有 --sx-* 体系，不走原生按钮色） */
 .ssd-tagf-dp.is-open .ssd-tagf-btn {
   border-color: var(--sx-edge);
   box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.45);

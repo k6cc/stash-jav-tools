@@ -1267,7 +1267,7 @@
       if (menu) { menu.remove(); menu = null; }
       if (docOff) { document.removeEventListener("pointerdown", docOff, true); docOff = null; }
       if (keyOff) { document.removeEventListener("keydown", keyOff, true); keyOff = null; }
-      if (menuBtn) { menuBtn.setAttribute("aria-expanded", "false"); menuBtn.classList.remove("on"); }
+      if (menuBtn) { menuBtn.setAttribute("aria-expanded", "false"); menuBtn.classList.remove("active"); }
       if (refocus && menuBtn) menuBtn.focus();
     }
     function placeMenu() {
@@ -1322,7 +1322,7 @@
         menu.appendChild(item);
       });
       wrap.appendChild(menu);
-      if (menuBtn) { menuBtn.setAttribute("aria-expanded", "true"); menuBtn.classList.add("on"); }
+      if (menuBtn) { menuBtn.setAttribute("aria-expanded", "true"); menuBtn.classList.add("active"); }
       placeMenu();
       // 点面板外 / Esc 收回（同其它下拉）
       docOff = function (e) {
@@ -1352,7 +1352,7 @@
       if (calKeyOff) { document.removeEventListener("keydown", calKeyOff, true); calKeyOff = null; }
       if (calBtn) {
         calBtn.setAttribute("aria-expanded", "false");
-        calBtn.classList.remove("on");
+        calBtn.classList.remove("active");
       }
       if (refocus && calBtn) calBtn.focus();
     }
@@ -1623,7 +1623,7 @@
       wrap.appendChild(cal);
       if (calBtn) {
         calBtn.setAttribute("aria-expanded", "true");
-        calBtn.classList.add("on");
+        calBtn.classList.add("active");
       }
       placeCal();
       calDocOff = function (e) {
@@ -5823,7 +5823,7 @@
 
     // ── Result count — between the filter toolbar and the cards ──
     var countInfo = document.createElement("div");
-    countInfo.className = "ssd-count-info ssd-count-line text-muted";
+    countInfo.className = "ssd-count-info ssd-count-line filter-container paginationIndex center-text text-muted";
     if (_state.allLoaded || isSearching) {
       if (isSearching) {
         // Search filters the already-discovered cache — show matched vs discovered
@@ -5849,7 +5849,7 @@
     var truncatedBox = _state.queryBoxes.filter(function (b) { return _state.boxTruncated[b.endpoint]; })[0];
     if (truncatedBox) {
       var capInfo = document.createElement("div");
-      capInfo.className = "ssd-count-info ssd-count-line text-muted";
+      capInfo.className = "ssd-count-info ssd-count-line filter-container paginationIndex center-text text-muted";
       var capCount = TPDB_MAX_PAGES_BATCH * 100;
       capInfo.textContent = tc("当前源最多回溯 " + capCount + " 部，已达上限。",
         "This source is limited to " + capCount + " scenes; this list reached that limit.");
@@ -5860,7 +5860,7 @@
     var skippedBox = _state.queryBoxes.filter(function (b) { return _state.boxSkipped[b.endpoint]; })[0];
     if (skippedBox) {
       var skipInfo = document.createElement("div");
-      skipInfo.className = "ssd-count-info ssd-count-line text-muted";
+      skipInfo.className = "ssd-count-info ssd-count-line filter-container paginationIndex center-text text-muted";
       var skipCount = (_state.boxSkipped[skippedBox.endpoint] || []).length;
       skipInfo.textContent = tc("已跳过 " + skipCount + " 项：当前源查不到对应记录。",
         skipCount + " skipped: this source has no matching record.");
@@ -5871,7 +5871,7 @@
     var nameBox = _state.queryBoxes.filter(function (b) { return _state.boxByName[b.endpoint]; })[0];
     if (nameBox) {
       var nameInfo = document.createElement("div");
-      nameInfo.className = "ssd-count-info ssd-count-line text-muted";
+      nameInfo.className = "ssd-count-info ssd-count-line filter-container paginationIndex center-text text-muted";
       nameInfo.textContent = tc("编号在源上查不到，已按名字匹配同名演员的记录。",
         "ID not found on this source; matched a same-name performer instead.");
       pane.appendChild(nameInfo);
@@ -6246,7 +6246,7 @@
     function paintBtn() {
       var n = tfCount(rules);
       btn.className = (dp ? "ssd-dp-tagbtn" : "btn btn-secondary") + " ssd-tagf-btn" +
-        (n ? (dp ? " on" : " active") : "");
+        (n || (!dp && ui.open) ? (dp ? " on" : " active") : "");
       // 两处都只留图标（用户 2026-11-26）：与演员详情「短片」tab 的「标签工具」
       // 同一枚双层价签图标，文字进 title / aria
       btn.innerHTML = SSD_ICON_TAGS;
@@ -6706,6 +6706,7 @@
       paintList(false);
       wrap.classList.add("is-open");
       btn.setAttribute("aria-expanded", "true");
+      paintBtn();
       _tfOpen = { wrap: wrap, close: close, place: place };
       var settle = function () {
         if (!wrap.isConnected || !panel) return;
@@ -6736,6 +6737,7 @@
       }
       wrap.classList.remove("is-open");
       btn.setAttribute("aria-expanded", "false");
+      paintBtn();
       if (_tfOpen && _tfOpen.wrap === wrap) _tfOpen = null;
       if (refocus) tfFocus(btn);
     }

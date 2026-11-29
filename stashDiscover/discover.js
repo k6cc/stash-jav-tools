@@ -197,12 +197,17 @@
       const box = document.createElement("div");
       box.setAttribute("aria-hidden", "true");
       box.style.cssText = "position:absolute;left:-9999px;top:0;width:10px;height:10px;visibility:hidden;pointer-events:none";
-      box.innerHTML = '<div class="card"><span class="text-muted">x</span><button type="button" class="btn btn-primary">x</button></div>';
+      box.innerHTML = '<div class="scene-card card"><div class="card"><span class="text-muted">x</span><button type="button" class="btn btn-primary">x</button></div></div>';
       b.appendChild(box);
       try {
-        const card = box.firstChild, c = cs(card);
-        out.surface = c.backgroundColor;
+        const shell = box.firstChild, card = shell.firstChild, c = cs(card), sh = cs(shell);
+        // 表面色优先取 .scene-card.card：主题常把卡片改成「半透明白铺在页面上」，
+        // 而裸 .card 还是 Stash 的实色 #30404D。取错会让派生的 ui/bg2 比页面实际
+        // 亮两三档（sticky 2026-11-30）。没有主题时 .scene-card 透明，退回 .card。
+        const shBg = parse(sh.backgroundColor);
+        out.surface = shBg && shBg[3] > 0 ? sh.backgroundColor : c.backgroundColor;
         if (parseFloat(c.borderTopWidth) > 0) out.border = c.borderTopColor;
+        else if (parseFloat(sh.borderTopWidth) > 0) out.border = sh.borderTopColor;
         out.muted = cs(card.firstChild).color;
         out.primary = cs(card.lastChild).backgroundColor;
         if (c.color) out.text = c.color;
@@ -220,8 +225,11 @@
         const accentRgb = (cs(b).getPropertyValue("--accent-rgb") || cs(h).getPropertyValue("--accent-rgb") || "").trim();
         const accentC = parse(accent) ? accent
           : /^\d{1,3}[\s,]+\d{1,3}[\s,]+\d{1,3}$/.test(accentRgb) ? "rgb(" + accentRgb + ")" : null;
-        const bgRef = out.surface || out.bg || STASH.bg;
-        const btnC = out.primary ? hex(over(out.primary, bgRef)) : null;
+        // surface 可能是半透明的（sticky 的卡片是 rgba(255,255,255,.04)），
+        // 直接拿来算亮度会得到 1.0，反相按钮判定就失效了。有效表面要 over 到页面底上。
+        const bgRef = out.bg || STASH.bg;
+        const shellBg = out.surface ? hex(over(out.surface, bgRef)) : bgRef;
+        const btnC = out.primary ? hex(over(out.primary, shellBg)) : null;
         const satOf = (v) => { const c = parse(v); if (!c) return 0; const mx = Math.max(c[0], c[1], c[2]), mn = Math.min(c[0], c[1], c[2]); return mx ? (mx - mn) / mx : 0; };
         // 反相按钮只出现在暗色页面上（白纸片 + 镂空字）；浅色页面上的亮按钮不适用
         const reverse = !!(btnC && lum(bgRef) < 0.4 && lum(btnC) >= 0.62 && satOf(btnC) < 0.3);

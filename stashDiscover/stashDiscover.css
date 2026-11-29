@@ -2458,6 +2458,18 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   box-shadow: 0 0 5px rgba(0, 0, 0, calc(0.5 * var(--sx-k)));
 }
 
+/* 数字走 ::after + attr()：元素本身没有文字，主题算导航页名时不会把 "5" 混进去 */
+.ssd-nav-item .ssd-navdot::after { content: attr(data-n); }
+
+/* 导航项被主题接管（sticky 的 .sticky-tab 底栏 / .sticky-more 面板）时，
+   位置、字号、transform 全交给主题，我们只保留尺寸下限。
+   三个方向都必须放行 —— 只放 left 不够，width:max-content 会把主题的 right 压掉。 */
+.ssd-nav-item .ssd-navdot[data-nav] {
+  left: auto;
+  right: auto;
+  width: auto;
+}
+
 /* ─── P4 视图实现（设计 §3/§7/§8；设计原型移植 + 扩展）── */
 
 /* 工具栏（§3.1.3 贯穿所有视图；搜索框限宽 — 用户 2026-10-23 确认）
@@ -4310,7 +4322,9 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 }
 .ssd-dp-switch input:checked + .ssd-dp-switch-track::after {
   transform: translateX(18px);
-  background: var(--sx-paper);
+  /* 用强调色上的字色，而不是纸白：主题把强调色定成白（sticky 的白底深字）时，
+     纸白滑块会和白色轨道重合，开关整个糊掉（用户 2026-11-30） */
+  background: var(--sx-acc-tx);
 }
 .ssd-dp-switch input:focus-visible + .ssd-dp-switch-track {
   outline: 2px solid var(--sx-bl);

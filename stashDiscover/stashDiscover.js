@@ -12404,10 +12404,33 @@
       if (unread < 0) return null; // disabled mid-session
       var muted = notifyMuted();
       var showBadge = unread > 0 && !muted;
-      // 角标定位：Stash 原生导航没有角标，固定贴左上角（见 CSS）。
-      // 类名刻意不带 "badge"：主题普遍按 [class*="badge"] 给导航角标补 right 定位，
-      // 命中后会在 absolute 上把 left+right 一起撑开，数字就变成长条；让位给主题
-      // 也做不到可逆（判据会被自身布局反推污染，关主题后状态会粘住，2026-11-30）。
+      // 角标定位走两条路（2026-11-30）：
+      //   ① 导航项被主题接管 —— sticky 会把项包进 .sticky-tab（手机底栏）或
+      //      .sticky-more（平板 More 面板），并在那里自带角标定位/字号。判据就用
+      //      这两个包裹节点本身，关掉主题它们消失，closest() 变 null，状态自然
+      //      退回，不会像上次读 computed 那样被自身布局反推污染、锁死在让位态。
+      //   ② 否则贴左上角（Stash 原生导航没有角标）。
+      // 元素用 <b> 不用 <span>：sticky 的手机底栏会把 .btn span 整段 clip 成 1px
+      // （无障碍隐藏文字），角标会直接消失。数字放 data-n 由 CSS ::after 渲染，
+      // 元素本身没有文字，主题算导航页名时不会把数字混进去。
+      var navHost = React.useState("");
+      React.useEffect(function () {
+        var sync = function () {
+          var el = document.querySelector(".ssd-nav-item");
+          var host = "";
+          if (el) host = el.closest(".sticky-tab") ? "tab" : el.closest(".sticky-more") ? "more" : "";
+          navHost[1](host);
+        };
+        sync();
+        var nav = document.querySelector("nav.top-nav");
+        var mo = new MutationObserver(sync);
+        if (nav) {
+          try { mo.observe(nav, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] }); } catch (_) {}
+        }
+        window.addEventListener("resize", sync);
+        var late = setTimeout(sync, 800); // 主题常在首帧之后才重排导航
+        return function () { mo.disconnect(); window.removeEventListener("resize", sync); clearTimeout(late); };
+      }, []);
       var to = "/plugins/stashDiscover" + (showBadge ? "?view=follow" : "");
       return React.createElement(
         Nav.Link,
@@ -12423,7 +12446,12 @@
           navIcon("fa-icon nav-menu-icon d-block d-xl-inline mb-2 mb-xl-0"),
           React.createElement("span", null, tc("发现", "Discover")),
           showBadge
-            ? React.createElement("span", { className: "ssd-navdot" }, unread > 99 ? "99+" : String(unread))
+            ? React.createElement("b", {
+                className: "ssd-navdot",
+                "data-n": unread > 99 ? "99+" : String(unread),
+                "data-nav": navHost[0] || undefined,
+                "aria-label": String(unread),
+              })
             : null
         )
       );

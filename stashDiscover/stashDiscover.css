@@ -2431,15 +2431,16 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
 
 .ssd-nav-item { position: relative; }
 
-.ssd-nav-item .ssd-nav-badge {
+.ssd-nav-item .ssd-navdot {
   position: absolute;
   /* 左上角（用户 2026-10-27）：右上角与「发现」文字重叠 10px，左上角是空位，
      压到 logo 一点无妨。 */
   top: 2px;
   left: 2px;
-  /* 宽度必须由内容决定：有的主题按 [class*="badge"] 给导航角标补 right 定位，
-     absolute 上 left+right 同时有值就按两边撑开，数字角标会被拉成一条横杠
-     （sticky 实测 15px → 65px）。width:max-content 让 right 失效，覆盖在左。 */
+  /* 宽度只由内容决定。类名不带 badge 是刻意的：主题常按 [class*="badge"]
+     给导航角标补 right 定位，absolute 上 left+right 同时有值就会按两边撑开，
+     15px 的数字被拉成横杠（sticky 实测 15 → 65）。width:max-content 是第二道保险，
+     真被外部规则命中时也还能把宽度压回内容宽。 */
   width: max-content;
   right: auto;
   z-index: 2;

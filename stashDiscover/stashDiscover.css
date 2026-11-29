@@ -4,9 +4,10 @@
 /* dark theme (performerMerge pattern).                                       */
 
 :root {
-  --ssd-primary: #0ca678;
-  --ssd-primary-hover: #099268;
-  --ssd-accent: #f76707;
+  /* 老品牌绿改由主题主色派生：链接 / 进度条 / 开关开启态 / 导航选中项都跟着主题走，
+     主题缺失时才回落到原来的绿（用户 2026-11-30：还有没有别的没跟主题的颜色）。 */
+  --ssd-primary: var(--sx-acc, #0ca678);
+  --ssd-primary-hover: var(--sx-acc-d, #099268);
   --ssd-secondary: #495057;
   --ssd-secondary-hover: #868e96;
   /* 演员名 pill 的兜底色（拿到 gender 时改由 .pf-* 覆盖，见 .ssd-pill-performer）。
@@ -4858,40 +4859,56 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 .ssd-imp-row .ssd-imp-select { cursor: auto; }
 .ssd-imp-cb { margin: 0; cursor: pointer; accent-color: var(--sx-acc, auto); }
 .ssd-imp-cb:disabled { cursor: default; }
-/* 锁定行整体不压暗（上面那条 .is-locked 的 0.8 会叠乘），只把文字和勾选框各压
-   一档 —— 再叠一层就成灰糊了 */
+/* 锁定/必填行只压文字一档，勾选框交给下面的自绘外壳 */
 .ssd-imp-row.is-locked { opacity: 1; }
 .ssd-imp-row.is-locked .ssd-imp-name,
 .ssd-imp-row.is-locked .ssd-imp-val { opacity: 0.72; }
-/* 必填/锁定行：勾选框就画成「已勾」的原生样子（accent-color 跟主题走，勾的深浅
-   由浏览器按对比度自己配），整体降暗一档表示不可改。
-   2026-11-30 用户否掉了自绘那版 —— sticky 的 accent 是近白，自绘的「白底白勾」
-   看着像坏的。这里不再碰 appearance，只压亮度。
+
+/* 锁定/必填行的勾选框：自绘一格（.ssd-cbx），外观照抄原生「accent 底 + 对比色勾」，
+   只是整体 .7 —— 也就是用户要的「选中态降暗一档」。
+   为什么非自绘不可（2026-11-30 第二次返工）：原生 input 即使 disabled=false +
+   pointer-events:none，Chrome 仍会在 hover / 按下时给控件刷一层提亮，任何 CSS
+   都盖不住（截图实测三态颜色不同），只有换成自己画的格子才钉得住。
+   底色/勾色都用 token：accent 跟主题，勾用 --sx-acc-tx（浅底深勾、深底浅勾都成立，
+   sticky 的近白 accent 也不会再出现「白底白勾」）。
    入库预览弹窗（.ssd-imp-row.is-locked）与设置页（.ssd-dp-field.is-req）共用。 */
-.ssd-imp-row.is-locked .ssd-imp-cb,
-.ssd-dp-field.is-req input[type="checkbox"] {
-  opacity: 0.7;
-  filter: saturate(0.85);
+.ssd-cbx {
+  position: relative;
+  display: inline-flex;
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+}
+.ssd-cbx > input[type="checkbox"] {
+  position: absolute;
+  inset: 0;
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  opacity: 0;
   pointer-events: none;
-  cursor: default;
+}
+.ssd-cbx::before,
+.ssd-cbx::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.7;
+}
+.ssd-cbx::before {
+  border-radius: 3px;
+  background: var(--sx-acc, #4385BE);
+}
+/* 勾：拿白描边的 SVG 当 alpha 蒙版，再用 background-color 上色（SVG 里写不了 var()） */
+.ssd-cbx::after {
+  background-color: var(--sx-acc-tx, #100F0F);
+  -webkit-mask: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMiAxMiI+PHBhdGggZD0iTTIuNCA2LjRMNC44IDguOCA5LjYgMy40IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9zdmc+") center / 10px 10px no-repeat;
+  mask: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMiAxMiI+PHBhdGggZD0iTTIuNCA2LjRMNC44IDguOCA5LjYgMy40IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9zdmc+") center / 10px 10px no-repeat;
 }
 /* 锁定行 hover 一律不加底色（用户 2026-11-30：源编号鼠标一指就变色）。
    .ssd-imp-row:hover 只管可勾选的行，锁定行不参与。 */
 .ssd-imp-row.is-locked:hover { background: transparent; }
-/* 锁定勾选框在 hover / 按下 / 聚焦时钉死成同一个样子：主题若给
-   input:hover / label:hover 加高亮，也不会把这一格点亮 —— 它本来就不可改。 */
-.ssd-imp-row.is-locked .ssd-imp-cb:hover,
-.ssd-imp-row.is-locked .ssd-imp-cb:active,
-.ssd-imp-row.is-locked .ssd-imp-cb:focus,
-.ssd-dp-field.is-req input[type="checkbox"]:hover,
-.ssd-dp-field.is-req input[type="checkbox"]:active,
-.ssd-dp-field.is-req input[type="checkbox"]:focus {
-  opacity: 0.7;
-  filter: saturate(0.85);
-  box-shadow: none;
-  outline: none;
-  accent-color: var(--sx-acc, auto);
-}
 /* 设置页必填行：文字与底色也不随 hover 变 */
 .ssd-dp-field.is-req:hover,
 .ssd-dp-field.is-req:hover .ssd-dp-fieldname {

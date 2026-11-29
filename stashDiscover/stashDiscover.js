@@ -262,6 +262,11 @@
         // .ssd-imp-foot .ssd-btn-primary:hover 退回 --ssd-primary-hover 的绿
         // #099268（用户 2026-11-30「悬停颜色没跟主题」就是这个）。
         t["acc-d"] = mix(t.acc, "#000000", 0.2);
+        // 同理色板里也没有 --sx-acc-l（tonal 按钮的文字色）。缺这一档时
+        // `.ssd-dp-btn.tonal` 会退到 CSS 兜底的橙 #EC8B49 —— 蓝底配黄字，
+        // 「关注」组头那颗「详情」就是这么花的（用户 2026-11-30）。
+        // 口径照 derive()：暗色下把主色混白到对 ui/bg 达到 4.5:1。
+        t["acc-l"] = fit(mix(t.acc, "#FFFFFF", 0.25), [t.ui, t.bg], 4.5, true);
         return { t, mode: "flexoki" };
       }
       const t = derive(sample());
@@ -9526,7 +9531,17 @@
       cb.addEventListener("click", function (e) { e.preventDefault(); });
     }
     if (opts.locked) cb.title = tc("必要字段，不可取消", "Required field");
-    row.appendChild(cb);
+    if (opts.locked) {
+      // 锁定行自绘一格（.ssd-cbx）：Chrome 原生勾选框在 hover / 按下时会自己
+      // 刷一层提亮，CSS 压不住（pointer-events:none 也照画），只有自绘才钉得住
+      // （用户 2026-11-30「鼠标指向/点击时还会变色」）
+      var cbox = document.createElement("span");
+      cbox.className = "ssd-cbx";
+      cbox.appendChild(cb);
+      row.appendChild(cbox);
+    } else {
+      row.appendChild(cb);
+    }
     var nm = document.createElement("span");
     nm.className = "ssd-imp-name";
     nm.textContent = opts.label;

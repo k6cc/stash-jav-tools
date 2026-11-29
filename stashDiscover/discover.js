@@ -5522,14 +5522,19 @@
       cb.type = "checkbox";
       cb.checked = locked ? true : bag.code !== false;
       if (locked) {
-        // 同入库预览：不用 disabled（会被画成灰框、丢掉主题勾色），改成挡交互
+        // 同入库预览：不用 disabled（会被画成灰框、丢掉主题勾色），改成挡交互；
+        // 而且原生勾选框在 hover/按下时会被 Chrome 自己刷亮一层，CSS 压不住，
+        // 所以锁定这一格走自绘外壳 .ssd-cbx（用户 2026-11-30）
         cb.setAttribute("aria-disabled", "true");
         cb.tabIndex = -1;
         cb.addEventListener("click", function (e) { e.preventDefault(); });
+        var cbox = el("span", "ssd-cbx");
+        cbox.appendChild(cb);
+        row.appendChild(cbox);
       } else {
         cb.addEventListener("change", function () { setPatch({ code: cb.checked }); });
+        row.appendChild(cb);
       }
-      row.appendChild(cb);
       row.appendChild(el("span", "ssd-dp-fieldname", name));
       if (locked) row.appendChild(el("span", "ssd-dp-fieldtag", tc("必需", "required")));
       req.appendChild(row);

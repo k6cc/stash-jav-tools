@@ -1300,14 +1300,19 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   border-radius: 4px;
   background: var(--sx-ui3);
   color: var(--sx-tx);
-  font-size: 20px;
-  line-height: 1;
+  /* 叉号用 SVG（见 buildModal）：`&times;` 的墨迹中心比 34px 按钮中心低 3px，
+     而且 UA 默认 padding 1px 6px 会把文字可用宽度吃掉（2026-11-30 实测
+     按钮中心 57 / 墨迹中心 60）。SVG + padding:0 才是像素级居中。 */
+  padding: 0;
+  font-size: 0;
+  line-height: 0;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
   transition: background 0.15s, color 0.15s;
 }
+.ssd-modal-close svg { width: 14px; height: 14px; display: block; pointer-events: none; }
 .ssd-modal-close:hover { background: var(--ssd-danger); color: #fff; }
 
 /* ─── 场景翻页：两侧悬浮箭头 + 底部一行提示（用户 2026-11-01）─────────────
@@ -1505,12 +1510,12 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
   gap: 8px;
-  margin-bottom: 12px;
 }
+/* 字段格不再自己套底色（原来写死 #1a1a1a，也不跟主题）：分组框已经把这一组
+   圈起来了，格子里再铺一层就是框中框（用户 2026-11-30 要求分组用包围框）。 */
 .ssd-meta-item {
-  background: #1a1a1a;
-  border-radius: 4px;
-  padding: 6px 10px;
+  padding: 0;
+  min-width: 0;
 }
 .ssd-meta-label {
   font-size: 10px;
@@ -1539,16 +1544,23 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   color: #35c46f;
 }
 
-/* Detail rows */
-.ssd-detail-row {
-  font-size: 13px;
-  margin-bottom: 8px;
-  line-height: 1.5;
+/* 详情分组：一组一个描边框（用户 2026-11-30）。组标题单独一行，组内不再画
+   分隔线 —— 框本身就是分界，五行小字上下都留白读起来才不挤。 */
+.ssd-dg {
+  padding: 9px 11px 10px;
+  /* 底色用 ui2 的话，边框（ui3）和底只差两级，框线基本看不见 —— 所以不铺底、
+     只画一圈 ui3 的框，靠弹窗底色做留白（用户 2026-11-30 实测后定） */
+  border: 1px solid var(--sx-ui3);
+  border-radius: 8px;
 }
-.ssd-detail-label {
-  color: var(--ssd-modal-muted);
+.ssd-dg + .ssd-dg { margin-top: 8px; }
+.ssd-dg-label {
+  display: block;
+  margin-bottom: 7px;
+  font-size: 11px;
   font-weight: 600;
-  margin-right: 6px;
+  letter-spacing: 0.3px;
+  color: var(--sx-tx2);
 }
 .ssd-detail-link {
   color: var(--ssd-primary);
@@ -1564,7 +1576,6 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 4px;
 }
 .ssd-pill {
   display: inline-flex;
@@ -1618,9 +1629,57 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   font-size: 13px;
   color: var(--ssd-modal-text);
   line-height: 1.7;
-  margin-top: 6px;
   white-space: pre-wrap;
 }
+
+/* ─── 详情区折叠（用户 2026-11-30）─────────────────────────────────────────
+   弹窗一打开先给 5 行（13px/1.5 ≈ 19.5px → 100px），想看全再点按钮。
+   折叠高度写死 100px 而不是按行数算：标题 17px、分组框 1px 线都在里面，
+   按内容行数算反而对不齐。 */
+.ssd-details-clip {
+  position: relative;
+  max-height: 100px;
+  overflow: hidden;
+}
+.ssd-details-clip.is-open { max-height: none; }
+/* 底部渐隐：一眼看出"下面还有"，不然第五行被硬切像排版坏了 */
+.ssd-details-clip:not(.is-open)::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 36px;
+  background: linear-gradient(to bottom, transparent, var(--sx-ui));
+  pointer-events: none;
+}
+/* 展开/收起：整行宽 + 36px 高 + 描边，比正文高一档，不放小字链接里 */
+.ssd-details-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 36px;
+  margin-top: 10px;
+  padding: 0;
+  border: 1px solid var(--sx-ui3);
+  border-radius: 8px;
+  background: var(--sx-ui2);
+  color: var(--sx-tx);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.ssd-details-toggle:hover {
+  background: var(--sx-ui3);
+  border-color: var(--sx-edge);
+  color: var(--sx-hi);
+}
+.ssd-details-toggle svg { width: 14px; height: 14px; transition: transform 0.18s; }
+.ssd-details-toggle.is-open svg { transform: rotate(180deg); }
 
 /* ─── Search section ─────────────────────────────────────────────────────── */
 
@@ -4661,8 +4720,10 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 }
 
 /* ─── 入库弹窗（§4：场景 / 演员共用一套）────────────────────────────────── */
-/* 深色面板（--ssd-modal-* 系），因为发现页弹层与演员页弹层都要用，
-   跟着 Stash 主题的 --sx-* 走会在浅色主题下和封面/轮播打架。 */
+/* 之前这里写的是「深色面板，故意不跟主题」，实际效果是在任何主题下都是同一块
+   灰（:root 的 --ssd-modal-* 是写死的 #2b2b2b/#444）。现在和 .ssd-modal 同构：
+   自己把 --ssd-modal-* 映射到 --sx-*，JS 打开面板时再把这套 token 内联进来
+   （syncModalTheme），底色 / 边框 / 文字 / 输入框就都跟着主题走了（用户 2026-11-30）。 */
 
 .ssd-imp-overlay {
   position: fixed;
@@ -4676,6 +4737,10 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 }
 
 .ssd-imp {
+  --ssd-modal-bg: var(--sx-ui, #2b2b2b);
+  --ssd-modal-border: var(--sx-ui3, #444);
+  --ssd-modal-text: var(--sx-tx, #e0e0e0);
+  --ssd-modal-muted: var(--sx-tx2, #999);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -4710,15 +4775,21 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   right: 10px;
   width: 28px;
   height: 28px;
-  border: 1px solid rgba(255, 255, 255, 0.15);
+  /* 与场景弹窗关闭钮同一套：SVG 叉 + 主题 token（user 2026-11-30） */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--sx-edge, rgba(255, 255, 255, 0.15));
   border-radius: 6px;
-  background: rgba(20, 20, 20, 0.7);
-  color: #fff;
-  font-size: 18px;
-  line-height: 1;
+  background: var(--sx-ui3, rgba(20, 20, 20, 0.7));
+  color: var(--sx-tx, #fff);
+  font-size: 0;
+  line-height: 0;
   cursor: pointer;
 }
-.ssd-imp-close:hover { background: var(--ssd-danger); }
+.ssd-imp-close svg { width: 13px; height: 13px; display: block; pointer-events: none; }
+.ssd-imp-close:hover { background: var(--ssd-danger); color: #fff; }
 
 .ssd-imp-body {
   flex: 1 1 auto;
@@ -4732,7 +4803,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   margin-bottom: 10px;
   padding: 4px 6px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--sx-ui2, rgba(255, 255, 255, 0.05));
 }
 
 .ssd-imp-list { display: flex; flex-direction: column; gap: 1px; }
@@ -4747,13 +4818,13 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   border-radius: 5px;
 }
 .ssd-imp-row:not(.is-locked) { cursor: pointer; }
-.ssd-imp-row:hover { background: rgba(255, 255, 255, 0.05); }
+.ssd-imp-row:hover { background: var(--sx-ui2, rgba(255, 255, 255, 0.05)); }
 .ssd-imp-row.is-off { opacity: 0.5; }
 .ssd-imp-row.is-locked { opacity: 0.8; }
 /* 行内控件自己处理点击：光标别显示成「整行可点」误导 */
 .ssd-imp-row .ssd-imp-input,
 .ssd-imp-row .ssd-imp-select { cursor: auto; }
-.ssd-imp-cb { margin: 0; cursor: pointer; }
+.ssd-imp-cb { margin: 0; cursor: pointer; accent-color: var(--sx-acc, auto); }
 .ssd-imp-cb:disabled { cursor: default; }
 /* 必填行的勾选框提亮一档（用户 2026-11-28）：disabled 的原生勾选框在暗色主题下
    只有 30% 左右的白，看着像"没勾"。这里自绘，让"已勾且必填"一眼能看出来。 */
@@ -4773,13 +4844,15 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   margin: 0;
   border: 0;
   border-radius: 3px;
-  background-color: rgba(255, 255, 255, 0.26);
+  background-color: color-mix(in srgb, var(--sx-tx, #e0e0e0) 26%, transparent);
   flex: 0 0 auto;
 }
+/* 勾底色改成主色、勾描边为白（原先是白色底 + 深色勾：浅色主题下白底白勾看不见，
+   深色主题下又和「没勾」的 26% 白只差一档）。白勾在主色上两种主题都成立。 */
 .ssd-imp-row.is-locked .ssd-imp-cb:checked,
 .ssd-dp-field.is-req input[type="checkbox"]:checked {
-  background-color: rgba(255, 255, 255, 0.86);
-  background-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAxMiAxMic+PHBhdGggZD0nTTIuMiA2LjMgNC43IDguOCA5LjggMy4zJyBmaWxsPSdub25lJyBzdHJva2U9JyMxYzFjMWMnIHN0cm9rZS13aWR0aD0nMicgc3Ryb2tlLWxpbmVjYXA9J3JvdW5kJyBzdHJva2UtbGluZWpvaW49J3JvdW5kJy8+PC9zdmc+");
+  background-color: var(--sx-acc, #ffffff);
+  background-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAxMiAxMic+PHBhdGggZD0nTTIuMiA2LjMgNC43IDguOCA5LjggMy4zJyBmaWxsPSdub25lJyBzdHJva2U9JyUyM2ZmZicgc3Ryb2tlLXdpZHRoPScyJyBzdHJva2UtbGluZWNhcD0ncm91bmQnIHN0cm9rZS1saW5lam9pbj0ncm91bmQnLz48L3N2Zz4=");
   background-repeat: no-repeat;
   background-position: center;
   background-size: 10px 10px;
@@ -4805,21 +4878,21 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 .ssd-imp-input {
   width: 100%;
   padding: 4px 6px;
-  border: 1px solid #4a4a4a;
+  border: 1px solid var(--sx-ui3, #4a4a4a);
   border-radius: 4px;
-  background: #1f1f1f;
+  background: var(--sx-bg2, #1f1f1f);
   color: inherit;
   font: inherit;
   font-size: 12.5px;
   resize: vertical;
 }
-.ssd-imp-input:focus { outline: 1px solid var(--ssd-accent); border-color: var(--ssd-accent); }
+.ssd-imp-input:focus { outline: 1px solid var(--sx-acc, #f76707); border-color: var(--sx-acc, #f76707); }
 .ssd-imp-select {
   max-width: 100%;
   padding: 3px 6px;
-  border: 1px solid #4a4a4a;
+  border: 1px solid var(--sx-ui3, #4a4a4a);
   border-radius: 4px;
-  background: #1f1f1f;
+  background: var(--sx-bg2, #1f1f1f);
   color: inherit;
   font-size: 12.5px;
 }
@@ -4837,24 +4910,28 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   margin-bottom: 10px;
   padding: 8px 10px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--sx-ui2, rgba(255, 255, 255, 0.06));
   font-size: 12.5px;
   line-height: 1.5;
 }
-.ssd-imp-state.is-ok { background: rgba(55, 178, 77, 0.16); color: #8ce99a; }
+/* 状态条只保留语义色相（成功绿 / 待处理橙），底与字都取主题派生 token */
+.ssd-imp-state.is-ok {
+  background: color-mix(in srgb, var(--sx-gr, #37b24d) 18%, transparent);
+  color: var(--sx-gr-tx, #8ce99a);
+}
 /* 演员弹窗顶部：名字做主页、源编号做次行（原来两段用 " ; " 拼一行） */
 .ssd-imp-nameid { min-width: 0; }
 .ssd-imp-nameid-main {
   font-size: 13px;
   line-height: 1.4;
-  color: var(--sx-text, inherit);
+  color: var(--sx-tx, inherit);
   overflow-wrap: anywhere;
 }
 .ssd-imp-nameid-sub {
   margin-top: 1px;
   font-size: 11px;
   line-height: 1.4;
-  color: var(--sx-text2, #888);
+  color: var(--sx-tx2, #888);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
@@ -4870,7 +4947,10 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   word-break: break-word;
 }
 
-.ssd-imp-state.is-link { background: rgba(245, 159, 0, 0.16); color: #ffd43b; }
+.ssd-imp-state.is-link {
+  background: color-mix(in srgb, var(--sx-acc, #f59f00) 16%, transparent);
+  color: var(--sx-acc-l, #ffd43b);
+}
 
 .ssd-imp-foot {
   display: flex;
@@ -4887,12 +4967,30 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   border-radius: 6px;
   font-size: 13px;
 }
+/* 底部两颗按钮原来走 .ssd-btn 的固定色板（主按钮是 Stash 蓝 #137cbd），
+   换成主题 token 与弹窗主按钮同一口径；浅色底上不需要文字的深色投影 */
+.ssd-imp-foot .ssd-btn-primary {
+  background: var(--sx-acc, var(--ssd-primary));
+  color: var(--sx-acc-tx, #fff);
+  text-shadow: none;
+}
+.ssd-imp-foot .ssd-btn-primary:hover:not(:disabled) {
+  background: var(--sx-acc-d, var(--ssd-primary-hover));
+}
+.ssd-imp-foot .ssd-btn-secondary {
+  background: var(--sx-ui3, var(--ssd-secondary));
+  color: var(--sx-tx, #fff);
+  text-shadow: none;
+}
+.ssd-imp-foot .ssd-btn-secondary:hover:not(:disabled) {
+  background: var(--sx-edge, var(--ssd-secondary));
+}
 .ssd-imp-err {
   flex: 1 1 auto;
   min-width: 0;
   font-size: 12px;
   line-height: 1.4;
-  color: #ff8787;
+  color: var(--sx-re-tx, #ff8787);
 }
 
 @media (max-width: 560px) {

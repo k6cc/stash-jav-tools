@@ -4651,10 +4651,9 @@
   }
 
   // ─── 场景详情弹窗的动作按钮（用户 2026-10-30）────────────────────────────
-  // 三颗统一走 .ssd-dp-btn（与「演员详情弹层」「已忽略管理」同一套）：
-  // primary 实心（加入库）/ 描边（在源站打开）/ tonal 淡底（搜索、Whisparr），
-  // 忽略仍是 solid 中性实心（见上方 ssdBanButton）——各自可分辨，
-  // 又都是同一套圆角、字号、间距与主题 token。
+  // 三档（用户 2026-11-30 收口，原来四档里 tonal 和描边在浅色主题下几乎分不出）：
+  // primary 实心主色（加入库）/ 描边（源站、找资源、Whisparr 同档）/ 中性实心
+  // ui3（忽略，见上方 ssdBanButton）—— 三档各自可辨，又都是同一套圆角、字号。
   // 文案单独一层 span：状态切换（准备中… / 搜索中…）只改字，不会把图标抹掉。
   // 文案要短（用户 2026-11-09）：窄屏一行要放三颗，「搜索资源」「发送到
   // Whisparr」会被挤到贴边，改成「找资源」「Whisparr」，完整说明放 title。
@@ -7715,9 +7714,9 @@
   // 兜底值（实测拿到 #282726 / #DA702C，跟当前主题无关）。打开时把主题值从
   // 发现页、退而求其次从导航项内联进来 —— 底色、文字、按钮就都跟着主题了
   // （用户 2026-11-30）。内联优先级最高，不受样式表注入顺序影响。
-  var MODAL_TOKENS = ["--sx-bg", "--sx-ui", "--sx-ui2", "--sx-ui3", "--sx-edge", "--sx-line2",
-    "--sx-tx", "--sx-tx2", "--sx-hi", "--sx-acc", "--sx-acc-d", "--sx-acc-tx",
-    "--sx-re", "--sx-re-d", "--sx-re-tx", "--sx-k"];
+  var MODAL_TOKENS = ["--sx-bg", "--sx-bg2", "--sx-ui", "--sx-ui2", "--sx-ui3", "--sx-edge", "--sx-line2",
+    "--sx-tx", "--sx-tx2", "--sx-hi", "--sx-acc", "--sx-acc-d", "--sx-acc-l", "--sx-acc-tx",
+    "--sx-re", "--sx-re-d", "--sx-re-tx", "--sx-gr", "--sx-gr-tx", "--sx-k"];
   function syncModalTheme(el) {
     if (!el) return;
     var src = document.querySelector(".ssd-dp-page") || document.querySelector(".ssd-nav-item");
@@ -7727,6 +7726,28 @@
       var v = cs.getPropertyValue(k);
       if (v && v.trim()) el.style.setProperty(k, v.trim());
     });
+  }
+
+  // 关闭叉：`&times;` 的字形墨迹比按钮中心低 3px（20px 字号在 34px 方框里实测
+  // 按钮中心 57 / 墨迹中心 60），换 SVG 才像素级居中（用户 2026-11-30）。
+  var MODAL_X_SVG = '<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" ' +
+    'stroke-width="1.9" stroke-linecap="round" aria-hidden="true">' +
+    '<path d="M3.2 3.2l7.6 7.6M10.8 3.2l-7.6 7.6"/></svg>';
+
+  // 详情区折叠态：默认收起（100px ≈ 5 行），展开后翻上/下一条保持展开 ——
+  // 弹窗每次翻条都整块重建，状态得放在模块作用域里（用户 2026-11-30）。
+  var _detailsOpen = false;
+  function applyDetailsState(clip, tog) {
+    if (clip) clip.classList.toggle("is-open", _detailsOpen);
+    if (!tog) return;
+    tog.classList.toggle("is-open", _detailsOpen);
+    var t = tog.querySelector(".ssd-details-toggle-txt");
+    if (t) t.textContent = _detailsOpen ? tc("收起详情", "Collapse details") : tc("展开详情", "Show details");
+  }
+  function setDetailsOpen(v) {
+    _detailsOpen = !!v;
+    applyDetailsState(document.querySelector(".ssd-details-clip"),
+                      document.querySelector(".ssd-details-toggle"));
   }
 
   function buildModal(item) {
@@ -7748,7 +7769,7 @@
     var closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "ssd-modal-close";
-    closeBtn.innerHTML = "&times;";
+    closeBtn.innerHTML = MODAL_X_SVG;
     closeBtn.setAttribute("aria-label", tc("关闭", "Close"));
     closeBtn.onclick = closeModal;
     modal.appendChild(closeBtn);
@@ -7848,7 +7869,6 @@
     btnRow.appendChild(openBtn);
 
     var searchBtn = ssdActButton({
-      tone: "tonal",
       icon: ACT_FIND_SVG,
       label: tc("找资源", "Find"),
       title: tc("用番号/标题在 Jackett 里搜资源", "Search Jackett by code/title"),
@@ -7863,7 +7883,6 @@
     var whisperBtn = null;
     if (isStashdbEndpoint(item.endpoint)) {
       whisperBtn = ssdActButton({
-        tone: "tonal",
         icon: ACT_SEND_SVG,
         label: tc("Whisparr", "Whisparr"),
         title: tc("让 Whisparr 搜索并下载这条场景",
@@ -7890,10 +7909,25 @@
     body.appendChild(actionSection);
 
     // Section 3: Details —— 列表数据已含全部字段，首帧一次画完（2026-11-28）
+    // 默认收成 5 行高（用户 2026-11-30）：弹窗一屏能同时看到封面、按钮和开头
+    // 几组详情，想看全再点「展开详情」。展开态跨翻条保留（_detailsOpen）。
     var details = document.createElement("div");
     details.className = "ssd-modal-section";
     details.setAttribute("data-ssd-details", "");
-    renderDetailsInto(details, item.scene, item);
+    var detailsClip = document.createElement("div");
+    detailsClip.className = "ssd-details-clip";
+    renderDetailsInto(detailsClip, item.scene, item);
+    details.appendChild(detailsClip);
+    var detailsToggle = document.createElement("button");
+    detailsToggle.type = "button";
+    detailsToggle.className = "ssd-details-toggle";
+    detailsToggle.innerHTML = '<span class="ssd-details-toggle-txt"></span>' +
+      '<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M3 5.2L7 9.2l4-4"/></svg>';
+    detailsToggle.onclick = function () { setDetailsOpen(!_detailsOpen); };
+    details.appendChild(detailsToggle);
+    applyDetailsState(detailsClip, detailsToggle);
     body.appendChild(details);
 
     // URL 下方的一行提示（用户 2026-11-01）：桌面讲按键、移动端讲手势。两段都渲染，
@@ -7927,6 +7961,15 @@
 
     overlay.appendChild(modal);
     document.body.appendChild(overlay);
+    // 详情内容本来就没超过 5 行时不摆按钮（点了也没反应）；量的是折叠态下的
+    // scrollHeight，必须等一帧让布局跑完。
+    requestAnimationFrame(function () {
+      if (!detailsClip.isConnected || !detailsToggle.isConnected) return;
+      if (detailsClip.scrollHeight <= detailsClip.clientHeight + 2) {
+        detailsToggle.remove();
+        detailsClip.style.maxHeight = "none";
+      }
+    });
     _modalEl = overlay;
     // 返回键＝关闭（论坛 p0rnb0x 2026-10-29）：手机上没有 Esc，右上角 × 太小
     // 翻页时复用同一条垫层，只换 close 回调（否则每翻一条都 pushState + back 一次）
@@ -8670,6 +8713,20 @@
   function renderDetailsInto(container, sc, item) {
     container.innerHTML = "";
 
+    // 一组一个描边框（用户 2026-11-30）：组标题单起一行，组内不再画分隔线。
+    // 标题留在框外 —— 它不属于任何一组。
+    function group(label) {
+      var g = document.createElement("div");
+      g.className = "ssd-dg";
+      if (label) {
+        var h = document.createElement("div");
+        h.className = "ssd-dg-label";
+        h.textContent = label;
+        g.appendChild(h);
+      }
+      return g;
+    }
+
     // Title
     if (sc.title || sc.code) {
       var dTitle = document.createElement("h3");
@@ -8680,8 +8737,7 @@
 
     // Meta grid
     var metaGrid = document.createElement("div");
-    metaGrid.className = "ssd-meta-grid";
-    if (sc.code) {
+    metaGrid.className = "ssd-meta-grid";    if (sc.code) {
       var codeItem = buildMetaItem(tc("番号", "Code"), sc.code);
       codeItem.className += " ssd-code-copyable";
       // Click the whole item to copy; a brief text color change is the only
@@ -8706,16 +8762,13 @@
     if (sc.director) metaGrid.appendChild(buildMetaItem(tc("导演", "Director"), sc.director));
     if (sc.studio && sc.studio.name) metaGrid.appendChild(buildMetaItem(tc("工作室", "Studio"), sc.studio.name));
     metaGrid.appendChild(buildMetaItem(tc("来源", "Source"), item.boxName));
-    container.appendChild(metaGrid);
+    var metaGroup = group(tc("信息", "Info"));
+    metaGroup.appendChild(metaGrid);
+    container.appendChild(metaGroup);
 
     // Performers as pills (click → floating avatar card → stash-box page)
     if (sc.performers && sc.performers.length > 0) {
-      var perfRow = document.createElement("div");
-      perfRow.className = "ssd-detail-row";
-      var perfLabel = document.createElement("span");
-      perfLabel.className = "ssd-detail-label";
-      perfLabel.textContent = tc("演员", "Performers");
-      perfRow.appendChild(perfLabel);
+      var perfGroup = group(tc("演员", "Performers"));
       var perfPills = document.createElement("div");
       perfPills.className = "ssd-pill-row";
       sc.performers.forEach(function (p) {
@@ -8738,18 +8791,13 @@
         });
         perfPills.appendChild(pill);
       });
-      perfRow.appendChild(perfPills);
-      container.appendChild(perfRow);
+      perfGroup.appendChild(perfPills);
+      container.appendChild(perfGroup);
     }
 
     // Tags as pills
     if (sc.tags && sc.tags.length > 0) {
-      var tagRow = document.createElement("div");
-      tagRow.className = "ssd-detail-row";
-      var tagLabel = document.createElement("span");
-      tagLabel.className = "ssd-detail-label";
-      tagLabel.textContent = tc("标签", "Tags");
-      tagRow.appendChild(tagLabel);
+      var tagGroup = group(tc("标签", "Tags"));
       var tagPills = document.createElement("div");
       tagPills.className = "ssd-pill-row";
       sc.tags.forEach(function (t) {
@@ -8759,35 +8807,24 @@
         pill.textContent = t.name;
         tagPills.appendChild(pill);
       });
-      tagRow.appendChild(tagPills);
-      container.appendChild(tagRow);
+      tagGroup.appendChild(tagPills);
+      container.appendChild(tagGroup);
     }
 
     // Synopsis — full display, no inner scroll (modal body scrolls)
     if (sc.details) {
-      var synopsis = document.createElement("div");
-      synopsis.className = "ssd-detail-row";
-      var synLabel = document.createElement("span");
-      synLabel.className = "ssd-detail-label";
-      synLabel.textContent = tc("简介", "Synopsis");
-      synopsis.appendChild(synLabel);
+      var synGroup = group(tc("简介", "Synopsis"));
       var synText = document.createElement("div");
       synText.className = "ssd-synopsis-text";
       synText.textContent = sc.details;
-      synopsis.appendChild(synText);
-      container.appendChild(synopsis);
+      synGroup.appendChild(synText);
+      container.appendChild(synGroup);
     }
 
     // URLs
     if (sc.urls && sc.urls.length > 0) {
-      var urlRow = document.createElement("div");
-      urlRow.className = "ssd-detail-row";
-      var urlLabel = document.createElement("span");
-      urlLabel.className = "ssd-detail-label";
-      urlLabel.textContent = tc("链接", "URLs");
-      urlRow.appendChild(urlLabel);
+      var urlGroup = group(tc("链接", "URLs"));
       var urlWrap = document.createElement("div");
-      urlWrap.style.marginTop = "4px";
       var seenHost = {};
       sc.urls.forEach(function (u) {
         if (!u.url) return;
@@ -8808,8 +8845,8 @@
         a.title = u.url;
         urlWrap.appendChild(a);
       });
-      urlRow.appendChild(urlWrap);
-      container.appendChild(urlRow);
+      urlGroup.appendChild(urlWrap);
+      container.appendChild(urlGroup);
     }
   }
 
@@ -9278,6 +9315,8 @@
     bindOverlayClose(overlay, closeImportDialog);
     var panel = document.createElement("div");
     panel.className = "ssd-imp";
+    // 面板也挂在 body 上，拿不到 .ssd-dp-page 的 --sx-*（CSS 那份是兜底色）
+    syncModalTheme(panel);
     overlay.appendChild(panel);
 
     var head = document.createElement("div");
@@ -9294,7 +9333,7 @@
     var x = document.createElement("button");
     x.type = "button";
     x.className = "ssd-imp-close";
-    x.innerHTML = "&times;";
+    x.innerHTML = MODAL_X_SVG;
     x.title = tc("关闭", "Close");
     x.addEventListener("click", closeImportDialog);
     head.appendChild(x);
@@ -10115,6 +10154,7 @@
     bindOverlayClose(overlay, closeImportDialog);
     var panel = document.createElement("div");
     panel.className = "ssd-imp ssd-imp-sm";
+    syncModalTheme(panel);
     overlay.appendChild(panel);
 
     var head = document.createElement("div");
@@ -10130,7 +10170,7 @@
     var x = document.createElement("button");
     x.type = "button";
     x.className = "ssd-imp-close";
-    x.innerHTML = "&times;";
+    x.innerHTML = MODAL_X_SVG;
     x.title = tc("关闭", "Close");
     x.addEventListener("click", closeImportDialog);
     head.appendChild(x);

@@ -22,7 +22,7 @@
   window.__ssdLoaded = true;
 
   var PLUGIN_ID = "stashDiscover";
-  var PLUGIN_VERSION = "2.9.0";
+  var PLUGIN_VERSION = "2.9.1";
   // DOM event fired after a discover-page scene is saved to the library;
   // discover.js listens and drops the card from its results
   var SCENE_SAVED_EVENT = "ssd:scene-saved";
@@ -315,13 +315,12 @@
     return T;
   }
 
-  // 作用域从「发现页 + 弹窗」放大到 :root（用户 2026-11-30）：
-  //   1) 弹窗（.ssd-modal）、入库面板（.ssd-imp）挂在 body 上，原来靠一段
-  //      syncModalTheme() 逐个把 token 内联进去（已删），漏一个就掉回 CSS 兜底色
-  //      （入库面板的 --sx-acc-d 就是这么丢的，hover 变成绿色 #099268）；
+  // 作用域是 :root，不是「发现页 + 弹窗」：
+  //   1) 弹窗（.ssd-modal）、入库面板（.ssd-imp）挂在 body 上，只能从 :root 继承，
+  //      逐节点内联就会漏（漏一个就掉回 CSS 兜底色）；
   //   2) 演员 / 工作室详情页的「发现」tab 在「发现页」开关关掉时也要开弹窗，
-  //      那时没有任何注入点。
-  // 现在只有这一处生产 token，全站消费。
+  //      那时没有别的注入点。
+  // 只有这一处生产 token，全站消费。
   var THEME = suiteTheme({ id: "ssd-dp", scope: ":root" });
   // 本脚本可能早于 <body>（以及主题样式表）就执行：那时采不到颜色，派生会退回
   // Stash 默认色板。等 DOM 就绪再启一次同样的 start()（内部有 started 幂等）。

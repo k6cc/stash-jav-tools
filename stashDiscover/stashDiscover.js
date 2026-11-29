@@ -6257,7 +6257,34 @@
       };
       input.addEventListener("input", onType);
       input.addEventListener("compositionend", onType);
-      panel.appendChild(input);
+      // 输入框 + 清空按钮（用户 2026-11-29）：这个框是 type=text，浏览器本来
+      // 就不会给 ::-webkit-search-cancel-button，打完字只能全选删掉。按钮与发现页
+      // 搜索框共用 .ssd-clear-x，有字才显示，点完把焦点放回框里继续打字。
+      var qwrap = document.createElement("div");
+      qwrap.className = "ssd-tagf-qwrap";
+      qwrap.appendChild(input);
+      var qClear = document.createElement("button");
+      qClear.type = "button";
+      qClear.className = "ssd-clear-x";
+      qClear.tabIndex = -1;
+      qClear.title = tc("清空", "Clear");
+      qClear.setAttribute("aria-label", tc("清空", "Clear"));
+      qClear.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+        'stroke-width="2.4" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>';
+      var syncQClear = function () { qClear.classList.toggle("on", !!input.value); };
+      input.addEventListener("input", syncQClear);
+      input.addEventListener("compositionend", syncQClear);
+      qClear.addEventListener("click", function () {
+        input.value = "";
+        ui.q = "";
+        ui.caret = 0;
+        syncQClear();
+        paintList(true);
+        input.focus();
+      });
+      qwrap.appendChild(qClear);
+      syncQClear();
+      panel.appendChild(qwrap);
 
       var mode = document.createElement("label");
       mode.className = "ssd-tagf-mode";

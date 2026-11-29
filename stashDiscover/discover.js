@@ -2176,6 +2176,30 @@
     if (html != null) e.innerHTML = html;
     return e;
   }
+  // 输入框自带的清空按钮（用户 2026-11-29）：原生 ::-webkit-search-cancel-button
+  // 只在聚焦/悬停时出现，点别处就没了 —— 想清空还得先点回框里。改成自己的按钮：
+  // 只要框里有字就一直挂着，带底色、22px 圆底，比原生那个小灰叉好点。
+  // host 必须是 position:relative 的容器（按钮绝对定位到框内右侧）。
+  function attachClearX(input, host, onClear) {
+    var b = el("button", "ssd-clear-x", I.close);
+    b.type = "button";
+    b.tabIndex = -1;
+    b.title = tc("清空", "Clear");
+    b.setAttribute("aria-label", tc("清空", "Clear"));
+    var sync = function () { b.classList.toggle("on", !!input.value); };
+    input.addEventListener("input", sync);
+    input.addEventListener("compositionend", sync);
+    b.addEventListener("click", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      input.value = "";
+      sync();
+      if (onClear) onClear();
+    });
+    host.appendChild(b);
+    sync();
+    return b;
+  }
   function relTime(ts) {
     if (!ts) return "";
     var s = Math.floor((Date.now() - ts) / 1000);
@@ -6853,7 +6877,20 @@
         render();
       }, 250);
     });
-    bar.appendChild(refs.search);
+    // 框 + 清空按钮同一层（按钮绝对定位在框内右侧）：flex 宽度规则挂在
+    // .ssd-dp-searchwrap 上，input 自己撑满这一层
+    var searchWrap = el("span", "ssd-dp-searchwrap");
+    searchWrap.appendChild(refs.search);
+    refs.searchWrap = searchWrap;
+    attachClearX(refs.search, searchWrap, function () {
+      // 防抖还挂着的话，点完清空 250ms 后旧值会被写回去，这里先掐掉
+      clearTimeout(debounceT);
+      _dp.search = "";
+      _dp.page = 1;
+      render();
+      refs.search.focus();
+    });
+    bar.appendChild(searchWrap);
 
     // 标签筛选（K1）：排在控件组最前，紧挨搜索框（两者都决定「看哪些片」）。
     // 工具栏常驻不重建：计数由 render() 末尾的 ssdRefresh 刷、可见性由

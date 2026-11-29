@@ -2428,11 +2428,22 @@
 /* 工具栏（§3.1.3 贯穿所有视图；搜索框限宽 — 用户 2026-10-23 确认）
    限宽 300→280：iPad mini（768）单行放下全部控件时搜索框只剩约 195px，
    基准再小一点能让 800 级宽度少挤掉一些，也让宽屏不再占 300（用户 2026-10-28）*/
-.ssd-dp-toolbar .grow {
+/* 搜索框 + 清空按钮同一层：flex 宽度挂在 wrapper 上，input 撑满这一层。
+   清空按钮绝对定位到框内右侧（用户 2026-11-29）。 */
+.ssd-dp-searchwrap {
+  position: relative;
+  display: flex;
+  align-items: center;
   flex: 0 1 280px;
   min-width: 180px;
   max-width: 280px;
-  padding: 7px 12px;
+}
+.ssd-dp-toolbar .grow {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  /* 右侧留出清空按钮的位置：22 按钮 + 5 边距 + 5 空隙 */
+  padding: 7px 32px 7px 12px;
   border: 1px solid var(--sx-ui3);
   border-radius: 8px;
   background: var(--sx-ui);
@@ -2441,8 +2452,47 @@
   outline: none;
   transition: border-color 0.15s;
 }
+/* 原生那颗小灰叉只在聚焦/悬停时露面，失焦就消失 —— 换成自己的按钮 */
+.ssd-dp-toolbar .grow::-webkit-search-cancel-button,
+.ssd-dp-toolbar .grow::-webkit-search-decoration {
+  -webkit-appearance: none;
+  display: none;
+}
 .ssd-dp-toolbar .grow:focus { border-color: var(--sx-acc); }
 .ssd-dp-toolbar .grow::placeholder { color: var(--sx-tx3); }
+
+/* 通用清空按钮：只要框里有字就常驻（不跟焦点走），带底色、圆底。
+   非发现页（原生演员页的标签面板）也用它，所以主题变量都要给 fallback */
+.ssd-clear-x {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--sx-ui3, rgba(140, 140, 140, 0.28));
+  color: var(--sx-tx2, #cfcfcf);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.ssd-clear-x.on { display: inline-flex; }
+.ssd-clear-x:hover {
+  background: var(--sx-edge, rgba(160, 160, 160, 0.45));
+  color: var(--sx-tx, #fff);
+}
+.ssd-clear-x svg { width: 12px; height: 12px; }
+/* 窄屏放大到 24：手指点 22 太小，横向只有 34 高的图标按钮那排，24 不会显突兀 */
+@media (max-width: 560px) {
+  .ssd-clear-x { width: 24px; height: 24px; right: 4px; }
+  .ssd-clear-x svg { width: 13px; height: 13px; }
+  .ssd-dp-toolbar .grow { padding-right: 34px; }
+}
 
 /* ─── 筛选行收起态（用户 2026-10-28）───────────────────────────────────────
    宽度不够时只留「搜索框 + 更多按钮」；按钮展开的控件组落到第二行。 */
@@ -2471,7 +2521,7 @@
 
 .ssd-dp-toolbar.is-collapsed { flex-wrap: wrap; }
 .ssd-dp-toolbar.is-collapsed .ssd-dp-more { display: inline-flex; }
-.ssd-dp-toolbar.is-collapsed .grow { flex: 1 1 auto; max-width: none; }
+.ssd-dp-toolbar.is-collapsed .ssd-dp-searchwrap { flex: 1 1 auto; max-width: none; }
 .ssd-dp-toolbar.is-collapsed .ssd-dp-tools { display: none; }
 .ssd-dp-toolbar.is-collapsed.is-open .ssd-dp-tools {
   display: flex;
@@ -4945,7 +4995,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   z-index: 90;
 }
 /* 搜索框跟多选组同一个居中块：240 起，最窄 120 */
-.ssd-dp-toolbar.is-selecting > input[type="search"] {
+.ssd-dp-toolbar.is-selecting > .ssd-dp-searchwrap {
   flex: 0 1 240px;
   min-width: 120px;
 }
@@ -5058,7 +5108,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
      （用户 2026-11-29 观察）。10px 下 390 屏第一行仍装得下（search 223 + 两个 34） */
   .ssd-dp-toolbar.is-selecting { flex-wrap: wrap; padding: 6px 10px; }
   /* 搜索框可缩：390 宽下 240 + 标签 34 + 更多 34 会超，缩到 190 左右刚好一行 */
-  .ssd-dp-toolbar.is-selecting > input[type="search"] { flex: 1 1 auto; min-width: 0; }
+  .ssd-dp-toolbar.is-selecting > .ssd-dp-searchwrap { flex: 1 1 auto; min-width: 0; }
   .ssd-dp-toolbar.is-selecting .ssd-dp-more { display: inline-flex; }
   .ssd-dp-toolbar.is-selecting .ssd-dp-selbar {
     flex: 1 1 100%;
@@ -5457,18 +5507,27 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 /* 输入框跟同一面板里的标签行等高（原来 27px 明显矮一截，用户 2026-11-26）。
    flex 列里必须 shrink 0：面板按可用高度限高时，可伸缩的子项会被压扁 ——
    实测 375 窄屏下 34px 会被挤成 26px */
+.ssd-tagf-qwrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  width: 100%;
+}
+/* 右侧留出清空按钮的位置 */
 .ssd-tagf-q {
   width: 100%;
   height: 34px;
   min-height: 34px;
   flex: 0 0 auto;
-  padding: 0 10px;
+  padding: 0 32px 0 10px;
   font-size: 13px;
   box-sizing: border-box;
 }
 /* Stash 的 .btn-toolbar .form-control { width: inherit } 会让 tab 里的框继承
    面板的 300px，从右边撑出去：提高优先级，按面板内容宽度来 */
 .ssd-tagf-panel .ssd-tagf-q.form-control { width: 100%; }
+/* 窄屏清空按钮 24，右侧留位跟着加（.ssd-tagf-q 自己那条在面板区，已同步） */
 .ssd-tagf-mode {
   display: flex;
   align-items: center;
@@ -5641,7 +5700,13 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   color: var(--sx-tx);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
-.ssd-dp-toolbar .ssd-tagf-dp .ssd-tagf-q { height: 30px; padding: 0 10px; }
+/* 右侧 32 给清空按钮让位（用户 2026-11-29）；height 想写 30 也会被
+   .ssd-tagf-q 的 min-height:34 顶回 34，这里干脆留 34 少一层误会 */
+.ssd-dp-toolbar .ssd-tagf-dp .ssd-tagf-q { height: 34px; padding: 0 32px 0 10px; }
+/* 窄屏清空按钮 24，右侧留位跟着加。必须写在上面那条之后（同特异性） */
+@media (max-width: 560px) {
+  .ssd-dp-toolbar .ssd-tagf-dp .ssd-tagf-q { padding-right: 34px; }
+}
 .ssd-tagf-dp .ssd-tagf-switch { background: var(--sx-ui3); }
 .ssd-tagf-dp .ssd-tagf-mode input:checked + .ssd-tagf-switch { background: var(--sx-acc); }
 .ssd-tagf-dp .ssd-tagf-mode input:focus-visible + .ssd-tagf-switch { outline-color: var(--sx-acc); }

@@ -478,25 +478,41 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
     height: 2.2rem !important;
   }
 }
-/* 「每页个数」不补箭头：主题自己的 .page-size-selector::after 已经画了一个 v
-   （09_buttons.css，right:.45rem），再补一对三角就和它叠成「双三角 + v」，
-   select 的 appearance 也被主题设成 none 了，无主题时原生箭头本来就在
-   —— 上一轮补的那两条已撤回（用户 2026-11-29）。
-   「近 N 天」仍是 select 自带箭头，主题用 background 简写把它清了，得补。 */
-.ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel,
-/* hover/focus 也得补一份：主题那条 :hover 是 background: var(--glass-bg-strong)
+/* 箭头：两颗 select 都用 Stash 原生那一套 —— 同一张双三角 SVG（viewBox 0 0 4.95 10）、
+   同一位置 calc(100% - 2px) 50%、同一 size auto，等于把 core 里 select 的
+   background 四项原样搬过来。主题把 select 的 background 写成简写
+   （`background: var(--glass-bg) !important`）外加 `background-image: none
+   !important`，所以这里必须同样带 !important 才补得回来。
+   只补这四项：底色、边框、圆角、字体、hover 高亮、过渡都由主题决定，主题换色板
+   或换主题照常生效（用户 2026-11-29：要原生那颗双三角，不要别的箭头）。
+   整组都挂在 body.stash-liquid-glass 下 —— 没主题时一条都不生效，原生箭头本来就在。 */
+body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .page-size-selector select.form-control,
+body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel,
+/* hover/focus 也得各补一份：主题那条 :hover 是 background: var(--glass-bg-strong)
    !important 的简写，会把 background-image 一起重置 → 箭头消失；移开时背景位置
    又从 0% 0% 过渡回 calc(100% - 2px) 50%，看着像从左侧滑回来（用户 2026-11-29） */
-.ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel:hover,
-.ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel:focus,
-body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel:hover,
-body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel:focus {
+body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .page-size-selector select.form-control:hover,
+body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .page-size-selector select.form-control:focus,
+body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel:hover,
+body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel:focus {
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4.95 10' fill='%23fff'><polygon points='1.41 4.67 2.48 3.18 3.54 4.67 1.41 4.67'/><polygon points='3.54 5.33 2.48 6.82 1.41 5.33 3.54 5.33'/></svg>") !important;
   background-repeat: no-repeat !important;
   background-position: calc(100% - 2px) 50% !important;
   background-size: auto !important;
   /* 主题的 transition 简写了 background，连位置一起过渡；只留颜色类属性 */
   transition-property: background-color, border-color, color, box-shadow !important;
+}
+/* 主题给「每页个数」另画了一个替身箭头：.page-size-selector::after 上的 9×9 小 v
+   （09_buttons.css 557-567）。和上面那颗双三角二选一 —— 关掉替身，两颗按钮才是
+   同一个原生箭头。它又挂在 .page-size-selector 上，容器被我们撑成 74 宽、select
+   只有 64，right:.45rem 一算就落到按钮外头（用户 2026-11-29 说的「在按钮外边」）。 */
+body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .page-size-selector::after {
+  content: none !important;
+  display: none !important;
+}
+/* 主题下容器别再撑 74：宽度跟着 select 自己的 64 走，按钮右缘对齐同排 */
+body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .page-size-selector {
+  min-width: 0 !important;
 }
 /* 右内边距 = 箭头占位：发行时间文案长（英文要「Past 180 days」），留 26px，
    主题的 1.5rem 会把它压回去，这里写明 */

@@ -1177,9 +1177,35 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
 
 /* ── 徽章浮窗 ──────────────────────────────────────────────────────────────
    原生把徽章文字包在 <a> 里（padding 2px 6px），我们直接放在 span 上，
-   补上同样的内边距才能得到 83.8×20 的尺寸（用户 2026-11-13）。 */
-.hover-popover-content .tag-item {
+   补上同样的内边距才能得到 83.8×20 的尺寸（用户 2026-11-13）。
+   底色/描边/文字原先吃的是 Stash 自己的 .popover 与 .badge-secondary —— 固定
+   蓝灰 #34455E + 浅灰胶囊，换什么主题都是这一套（用户 2026-11-30 报「浮窗没
+   跟主题」）。这里改由 --sx-* 供给；尖尖的颜色是 JS 从浮窗计算样式里读的，
+   会跟着变。 */
+/* !important：Sticky 等主题对 .popover.hover-popover-content 自己也下了
+   `background: var(--surface-solid) !important`（它给原生浮窗的底色），
+   不加同级 !important 会被整条盖掉。三处取 --sx-ui / --sx-ui3 / --sx-tx，
+   与自家 .ssd-modal、.ssd-imp 同一档面板面。 */
+.popover.hover-popover-content {
+  background: var(--sx-ui) !important;
+  border: 1px solid var(--sx-ui3) !important;
+  color: var(--sx-tx) !important;
+  box-shadow: var(--sx-float) !important;
+}
+/* 徽章仍是 20px 高（原生 83.8×20）：底色靠 --sx-ui2 与面板色拉差，不再加描边，
+   描边会把高多顶 2px（用户要像素级对齐原生）。 */
+.popover.hover-popover-content .tag-item {
   padding: 2px 6px;
+  background: var(--sx-ui2);
+  border-color: transparent;
+  color: var(--sx-tx1b);
+  box-shadow: none;
+  text-shadow: none;
+}
+/* 浮窗是只读的，但徽章本身带 .tag-link，原生会给 hover 反馈；保留但同样走主题 */
+.popover.hover-popover-content .tag-item:hover {
+  background: var(--sx-ui3);
+  color: var(--sx-tx);
 }
 
 /* 尖尖：外层画描边、内层画填充；内层底边再往下 2px 压过浮窗顶边框，

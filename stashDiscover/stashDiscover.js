@@ -7720,12 +7720,155 @@
   function syncModalTheme(el) {
     if (!el) return;
     var src = document.querySelector(".ssd-dp-page") || document.querySelector(".ssd-nav-item");
-    if (!src) return;
-    var cs = getComputedStyle(src);
-    MODAL_TOKENS.forEach(function (k) {
-      var v = cs.getPropertyValue(k);
-      if (v && v.trim()) el.style.setProperty(k, v.trim());
-    });
+    var got = 0;
+    if (src) {
+      var cs = getComputedStyle(src);
+      MODAL_TOKENS.forEach(function (k) {
+        var v = cs.getPropertyValue(k);
+        if (v && v.trim()) { el.style.setProperty(k, v.trim()); got++; }
+      });
+    }
+    // 一份 token 都没读到 = discover.js 没注入（「发现页」在设置里关掉时它整个
+    // 不加载），演员 / 工作室详情页的「发现」tab 照样能开这个弹窗 —— 那时自己
+    // 采一遍原生 DOM 派生最小 token 集，弹窗才不会掉回 CSS 里的 flexoki 兜底色。
+    if (got >= 6) return;
+    var fb = sampleOwnTheme();
+    if (!fb) return;
+    Object.keys(fb).forEach(function (k) { el.style.setProperty(k, fb[k]); });
+  }
+
+  // ─── 自带主题采样（discover.js 缺席时用，用户 2026-11-30）────────────────
+  // 与 discover.js derive() 同一套比例，颜色工具是它的最小子集。只在
+  // 「读不到任何 --sx-*」时执行，所以平时不开销。
+  function fxParse(s) {
+    if (!s) return null;
+    s = String(s).trim();
+    var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
+    if (m) {
+      var h = m[1];
+      if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+      return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
+    }
+    m = /^rgba?\(([^)]+)\)$/i.exec(s);
+    if (!m) return null;
+    var p = m[1].split(/[,/\s]+/).filter(function (x) { return x !== ""; });
+    if (p.length < 3) return null;
+    var a = p.length > 3 ? parseFloat(p[3]) : 1;
+    return [parseFloat(p[0]), parseFloat(p[1]), parseFloat(p[2]), isNaN(a) ? 1 : a];
+  }
+  function fxOver(fg, bg) {
+    var a = fg[3] === undefined ? 1 : fg[3];
+    return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a), 1];
+  }
+  function fxHex(c) {
+    return "#" + c.slice(0, 3).map(function (v) {
+      var s = Math.max(0, Math.min(255, Math.round(v))).toString(16);
+      return s.length < 2 ? "0" + s : s;
+    }).join("");
+  }
+  function fxMix(a, b, t) {
+    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, 1];
+  }
+  function fxLum(c) {
+    var f = function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]);
+  }
+  function fxContrast(a, b) {
+    var x = fxLum(a), y = fxLum(b);
+    return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+  }
+  function fxSat(c) {
+    var mx = Math.max(c[0], c[1], c[2]), mn = Math.min(c[0], c[1], c[2]);
+    return mx ? (mx - mn) / mx : 0;
+  }
+  // 采样点与 discover.js 的 sample() 完全一致：页面底 / .scene-card.card 表面 /
+  // 卡片文字 / 卡片里的 .btn-primary。读不到主按钮色时才退回 --primary。
+  function sampleOwnTheme() {
+    try {
+      var h = document.documentElement, b = document.body;
+      if (!b) return null;
+      var page = fxParse(getComputedStyle(h).backgroundColor) || [32, 32, 32, 1];
+      page = fxOver(page, [32, 32, 32, 1]);
+      var bb = fxParse(getComputedStyle(b).backgroundColor);
+      if (bb && bb[3] > 0) page = fxOver(bb, page);
+
+      var box = document.createElement("div");
+      box.setAttribute("aria-hidden", "true");
+      box.style.cssText = "position:absolute;left:-9999px;top:0;width:10px;height:10px;" +
+        "visibility:hidden;pointer-events:none";
+      box.innerHTML = '<div class="scene-card card"><div class="card"><span class="text-muted">x</span>' +
+        '<button type="button" class="btn btn-primary">x</button></div></div>';
+      b.appendChild(box);
+      var out = null;
+      try {
+        var shell = box.firstChild, card = shell.firstChild;
+        var scs = getComputedStyle(shell), ccs = getComputedStyle(card);
+        var shBg = fxParse(scs.backgroundColor), cardBg = fxParse(ccs.backgroundColor);
+        var surf = shBg && shBg[3] > 0 ? shBg : (cardBg && cardBg[3] > 0 ? cardBg : null);
+        // 文字色可能是半透明的（sticky body = rgba(255,255,255,.95)），先合到面上
+        var tx = fxParse(ccs.color) || fxParse(getComputedStyle(b).color) || [221, 221, 221, 1];
+        tx = fxOver(tx, [221, 221, 221, 1]);
+        var dark = fxLum(page) < fxLum(tx);
+        var ui = fxOver(surf || page, page);
+        tx = fxOver(tx, ui);
+        // 卡片面几乎等于页面底（暗色主题常见）时，按 7% 提一档，和 derive() 同款
+        if (fxContrast(ui, page) < 1.04 || fxContrast(ui, page) > 3 ||
+            (dark && fxLum(ui) < fxLum(page))) ui = fxMix(page, tx, dark ? 0.07 : 0.035);
+        if (!dark && fxContrast(ui, page) < 1.04) ui = page;
+
+        // 卡片描边比「按文字混出来的 ui3」更准（sticky 的卡片边框就是这个色）
+        var ui3 = fxMix(ui, tx, dark ? 0.145 : 0.13);
+        var bd = null;
+        if (parseFloat(ccs.borderTopWidth) > 0) bd = fxParse(ccs.borderTopColor);
+        if ((!bd || bd[3] === 0) && parseFloat(scs.borderTopWidth) > 0) bd = fxParse(scs.borderTopColor);
+        if (bd && bd[3] > 0) {
+          var bcol = fxOver(bd, ui), rc = fxContrast(bcol, ui);
+          if (rc > 1.1 && rc < 3) ui3 = bcol;
+        }
+
+        var btnBg = fxParse(getComputedStyle(card.lastChild).backgroundColor);
+        var acc = null;
+        if (btnBg) {
+          var btnC = fxOver(btnBg, ui);
+          // 反相按钮（sticky 的白底深字）当强调色；否则按钮色本身就是强调色
+          if ((fxLum(ui) < 0.4 && fxLum(btnC) >= 0.62 && fxSat(btnC) < 0.3) ||
+              fxContrast(btnC, ui) >= 2.2) acc = btnC;
+        }
+        if (!acc) {
+          var pr = fxParse(String(getComputedStyle(h).getPropertyValue("--primary") || "").trim());
+          if (pr) acc = fxOver(pr, ui);
+        }
+        if (!acc || fxLum(acc) < 0.09) acc = [218, 112, 44, 1];
+
+        out = {
+          "--sx-bg": fxHex(page),
+          "--sx-bg2": fxHex(dark ? fxMix(page, ui, 0.5) : fxMix(ui, tx, 0.04)),
+          "--sx-ui": fxHex(ui),
+          "--sx-ui2": fxHex(fxMix(ui, tx, dark ? 0.075 : 0.06)),
+          "--sx-ui3": fxHex(ui3),
+          "--sx-edge": fxHex(dark ? fxMix(ui, tx, 0.19) : fxMix(ui, [255, 255, 255, 1], 0.7)),
+          "--sx-line2": fxHex(dark ? fxMix(page, [0, 0, 0, 1], 0.31) : fxMix(ui, tx, 0.22)),
+          "--sx-tx": fxHex(tx),
+          "--sx-tx2": fxHex(fxMix(tx, ui, 0.43)),
+          "--sx-hi": fxHex(fxMix(tx, dark ? [255, 255, 255, 1] : [0, 0, 0, 1], 0.45)),
+          "--sx-acc": fxHex(acc),
+          "--sx-acc-d": fxHex(fxMix(acc, [0, 0, 0, 1], dark ? 0.2 : 0.14)),
+          "--sx-acc-l": fxHex(dark ? fxMix(acc, [255, 255, 255, 1], 0.25) : acc),
+          "--sx-acc-tx": fxContrast(acc, [255, 255, 255, 1]) >= 3
+            ? "#ffffff"
+            : fxHex(dark ? fxMix(page, [0, 0, 0, 1], 0.4) : tx),
+          "--sx-re": dark ? "#d14d41" : "#af3029",
+          "--sx-re-d": "#af3029",
+          "--sx-re-tx": dark ? "#e8705f" : "#af3029",
+          "--sx-gr": dark ? "#879a39" : "#66800b",
+          "--sx-gr-tx": dark ? "#a0b14a" : "#4f6a00",
+          "--sx-k": dark ? "1" : "0.3",
+        };
+      } finally { box.remove(); }
+      return out;
+    } catch (e) {
+      return null;
+    }
   }
 
   // 关闭叉：`&times;` 的字形墨迹比按钮中心低 3px（20px 字号在 34px 方框里实测
@@ -7734,21 +7877,10 @@
     'stroke-width="1.9" stroke-linecap="round" aria-hidden="true">' +
     '<path d="M3.2 3.2l7.6 7.6M10.8 3.2l-7.6 7.6"/></svg>';
 
-  // 详情区折叠态：默认收起（100px ≈ 5 行），展开后翻上/下一条保持展开 ——
-  // 弹窗每次翻条都整块重建，状态得放在模块作用域里（用户 2026-11-30）。
-  var _detailsOpen = false;
-  function applyDetailsState(clip, tog) {
-    if (clip) clip.classList.toggle("is-open", _detailsOpen);
-    if (!tog) return;
-    tog.classList.toggle("is-open", _detailsOpen);
-    var t = tog.querySelector(".ssd-details-toggle-txt");
-    if (t) t.textContent = _detailsOpen ? tc("收起详情", "Collapse details") : tc("展开详情", "Show details");
-  }
-  function setDetailsOpen(v) {
-    _detailsOpen = !!v;
-    applyDetailsState(document.querySelector(".ssd-details-clip"),
-                      document.querySelector(".ssd-details-toggle"));
-  }
+  // 折叠面板的箭头（简介折叠、原来的详情折叠共用一个形状）
+  var PANEL_CHEV_SVG = '<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" ' +
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M3 5.2L7 9.2l4-4"/></svg>';
 
   function buildModal(item) {
     // 翻到隔壁场景时只拆旧 DOM：history 垫层留着复用（见 destroyModalDom 注释）
@@ -7909,25 +8041,11 @@
     body.appendChild(actionSection);
 
     // Section 3: Details —— 列表数据已含全部字段，首帧一次画完（2026-11-28）
-    // 默认收成 5 行高（用户 2026-11-30）：弹窗一屏能同时看到封面、按钮和开头
-    // 几组详情，想看全再点「展开详情」。展开态跨翻条保留（_detailsOpen）。
+    // 详情本身不折叠：只有「简介」默认收 5 行（用户 2026-11-30）
     var details = document.createElement("div");
     details.className = "ssd-modal-section";
     details.setAttribute("data-ssd-details", "");
-    var detailsClip = document.createElement("div");
-    detailsClip.className = "ssd-details-clip";
-    renderDetailsInto(detailsClip, item.scene, item);
-    details.appendChild(detailsClip);
-    var detailsToggle = document.createElement("button");
-    detailsToggle.type = "button";
-    detailsToggle.className = "ssd-details-toggle";
-    detailsToggle.innerHTML = '<span class="ssd-details-toggle-txt"></span>' +
-      '<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" ' +
-      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-      '<path d="M3 5.2L7 9.2l4-4"/></svg>';
-    detailsToggle.onclick = function () { setDetailsOpen(!_detailsOpen); };
-    details.appendChild(detailsToggle);
-    applyDetailsState(detailsClip, detailsToggle);
+    renderDetailsInto(details, item.scene, item);
     body.appendChild(details);
 
     // URL 下方的一行提示（用户 2026-11-01）：桌面讲按键、移动端讲手势。两段都渲染，
@@ -7961,15 +8079,6 @@
 
     overlay.appendChild(modal);
     document.body.appendChild(overlay);
-    // 详情内容本来就没超过 5 行时不摆按钮（点了也没反应）；量的是折叠态下的
-    // scrollHeight，必须等一帧让布局跑完。
-    requestAnimationFrame(function () {
-      if (!detailsClip.isConnected || !detailsToggle.isConnected) return;
-      if (detailsClip.scrollHeight <= detailsClip.clientHeight + 2) {
-        detailsToggle.remove();
-        detailsClip.style.maxHeight = "none";
-      }
-    });
     _modalEl = overlay;
     // 返回键＝关闭（论坛 p0rnb0x 2026-10-29）：手机上没有 Esc，右上角 × 太小
     // 翻页时复用同一条垫层，只换 close 回调（否则每翻一条都 pushState + back 一次）
@@ -8762,9 +8871,9 @@
     if (sc.director) metaGrid.appendChild(buildMetaItem(tc("导演", "Director"), sc.director));
     if (sc.studio && sc.studio.name) metaGrid.appendChild(buildMetaItem(tc("工作室", "Studio"), sc.studio.name));
     metaGrid.appendChild(buildMetaItem(tc("来源", "Source"), item.boxName));
-    var metaGroup = group(tc("信息", "Info"));
-    metaGroup.appendChild(metaGrid);
-    container.appendChild(metaGroup);
+    // 字段格自己就是一个个小框（用户 2026-11-30）：不再套「信息」大包围，
+    // 也就省掉了那一行组标题
+    container.appendChild(metaGrid);
 
     // Performers as pills (click → floating avatar card → stash-box page)
     if (sc.performers && sc.performers.length > 0) {
@@ -8811,14 +8920,38 @@
       container.appendChild(tagGroup);
     }
 
-    // Synopsis — full display, no inner scroll (modal body scrolls)
+    // Synopsis — 默认折到 5 行，超出才给「展开」（用户 2026-11-30）
     if (sc.details) {
       var synGroup = group(tc("简介", "Synopsis"));
+      var synClip = document.createElement("div");
+      synClip.className = "ssd-syn-clip";
       var synText = document.createElement("div");
       synText.className = "ssd-synopsis-text";
       synText.textContent = sc.details;
-      synGroup.appendChild(synText);
+      synClip.appendChild(synText);
+      synGroup.appendChild(synClip);
+      var synToggle = document.createElement("button");
+      synToggle.type = "button";
+      synToggle.className = "ssd-syn-toggle";
+      synToggle.innerHTML = '<span class="ssd-syn-toggle-txt"></span>' + PANEL_CHEV_SVG;
+      var synLabel = function (open) {
+        synToggle.querySelector(".ssd-syn-toggle-txt").textContent =
+          open ? tc("收起简介", "Show less") : tc("展开简介", "Show more");
+      };
+      synLabel(false);
+      synToggle.onclick = function () {
+        var open = !synClip.classList.contains("is-open");
+        synClip.classList.toggle("is-open", open);
+        synToggle.classList.toggle("is-open", open);
+        synLabel(open);
+      };
+      synGroup.appendChild(synToggle);
       container.appendChild(synGroup);
+      // 简介本来就不满 5 行：按钮点了也没反应，量完直接摘掉
+      requestAnimationFrame(function () {
+        if (!synToggle.isConnected) return;
+        if (synClip.scrollHeight <= synClip.clientHeight + 2) synToggle.remove();
+      });
     }
 
     // URLs

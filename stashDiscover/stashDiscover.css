@@ -1505,17 +1505,21 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
 .ssd-dp-bico { display: inline-flex; align-items: center; }
 .ssd-dp-bico-trail { margin-left: -1px; }
 
-/* Meta grid */
+/* Meta grid：全宽一行排 6 个（番号/发行/制作/时长/导演/工作室/来源最多 7 个，
+   多的自动换行）。窄屏按档位减列。 */
 .ssd-meta-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
 }
-/* 字段格不再自己套底色（原来写死 #1a1a1a，也不跟主题）：分组框已经把这一组
-   圈起来了，格子里再铺一层就是框中框（用户 2026-11-30 要求分组用包围框）。 */
+/* 每个字段自己一个小框（用户 2026-11-30）：底色比弹窗再深一档（--sx-bg2），
+   字段之间靠框分界，不再套一层大包围。 */
 .ssd-meta-item {
-  padding: 0;
   min-width: 0;
+  padding: 5px 7px 6px;
+  border: 1px solid var(--sx-ui3);
+  border-radius: 6px;
+  background: var(--sx-bg2);
 }
 .ssd-meta-label {
   font-size: 10px;
@@ -1632,54 +1636,53 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   white-space: pre-wrap;
 }
 
-/* ─── 详情区折叠（用户 2026-11-30）─────────────────────────────────────────
-   弹窗一打开先给 5 行（13px/1.5 ≈ 19.5px → 100px），想看全再点按钮。
-   折叠高度写死 100px 而不是按行数算：标题 17px、分组框 1px 线都在里面，
-   按内容行数算反而对不齐。 */
-.ssd-details-clip {
+/* ─── 简介折叠（用户 2026-11-30）：默认 5 行，超出才给按钮 ────────────────
+   max-height 用 em 算：13px × 1.7 行高 × 5 行 = 110.5px，换字号自动跟着走。 */
+.ssd-syn-clip {
   position: relative;
-  max-height: 100px;
+  /* 定 13px 再按 em 算：8.5em = 5 × 1.7 行高 = 110.5px。不写死 px 是为了
+     跟 .ssd-synopsis-text 的字号/行高保持同一口径 */
+  font-size: 13px;
+  max-height: 8.5em;
   overflow: hidden;
 }
-.ssd-details-clip.is-open { max-height: none; }
-/* 底部渐隐：一眼看出"下面还有"，不然第五行被硬切像排版坏了 */
-.ssd-details-clip:not(.is-open)::after {
+.ssd-syn-clip.is-open { max-height: none; }
+.ssd-syn-clip:not(.is-open)::after {
   content: "";
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  height: 36px;
+  height: 34px;
   background: linear-gradient(to bottom, transparent, var(--sx-ui));
   pointer-events: none;
 }
-/* 展开/收起：整行宽 + 36px 高 + 描边，比正文高一档，不放小字链接里 */
-.ssd-details-toggle {
+.ssd-syn-toggle {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   width: 100%;
-  height: 36px;
-  margin-top: 10px;
+  height: 32px;
+  margin-top: 8px;
   padding: 0;
   border: 1px solid var(--sx-ui3);
-  border-radius: 8px;
-  background: var(--sx-ui2);
+  border-radius: 7px;
+  background: transparent;
   color: var(--sx-tx);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s, color 0.15s;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
 }
-.ssd-details-toggle:hover {
-  background: var(--sx-ui3);
+.ssd-syn-toggle:hover {
+  background: var(--sx-ui2);
   border-color: var(--sx-edge);
   color: var(--sx-hi);
 }
-.ssd-details-toggle svg { width: 14px; height: 14px; transition: transform 0.18s; }
-.ssd-details-toggle.is-open svg { transform: rotate(180deg); }
+.ssd-syn-toggle svg { width: 13px; height: 13px; transition: transform 0.18s; }
+.ssd-syn-toggle.is-open svg { transform: rotate(180deg); }
 
 /* ─── Search section ─────────────────────────────────────────────────────── */
 
@@ -1932,7 +1935,7 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
 /* ─── Responsive ─────────────────────────────────────────────────────────── */
 
 @media (max-width: 640px) {
-  .ssd-meta-grid { grid-template-columns: repeat(2, 1fr); }
+  .ssd-meta-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .ssd-find-detail { flex-direction: column; }
   .ssd-search-item {
     flex-direction: column;
@@ -1951,6 +1954,8 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
     max-height: 100dvh !important;
   }
   .ssd-carousel-hero { max-height: 280px; }
+  /* 字段格窄屏两列（6 列在 390 宽下每个只剩 50px，值全部省略号） */
+  .ssd-meta-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   /* 窄屏：按可见按钮数分列（数目由 syncActCols() 写到 data-n）。4 颗（javstash）
      走 2×2；5 颗（stashdb 多一颗 Whisparr）挤成 2 列就是 3 行，太高 —— 改 3+2：
      6 列网格里前 3 颗各占 2 列、后 2 颗各占 3 列，两行都刚好铺满，中英文都不破。 */
@@ -4968,22 +4973,28 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   font-size: 13px;
 }
 /* 底部两颗按钮原来走 .ssd-btn 的固定色板（主按钮是 Stash 蓝 #137cbd），
-   换成主题 token 与弹窗主按钮同一口径；浅色底上不需要文字的深色投影 */
+   换成主题 token 与弹窗主按钮同一口径；浅色底上不需要文字的深色投影。
+   只过渡 background-color：基线 .ssd-btn 的 `transition: background, opacity`
+   是对 shorthand 做过渡，hover 又用 shorthand 改色，Chrome 会在每次样式重算时
+   重启过渡，观感上是「闪几下」（用户 2026-11-30 反馈）。 */
+.ssd-imp-foot .ssd-btn {
+  transition: background-color 0.12s linear, color 0.12s linear;
+}
 .ssd-imp-foot .ssd-btn-primary {
-  background: var(--sx-acc, var(--ssd-primary));
+  background-color: var(--sx-acc, var(--ssd-primary));
   color: var(--sx-acc-tx, #fff);
   text-shadow: none;
 }
 .ssd-imp-foot .ssd-btn-primary:hover:not(:disabled) {
-  background: var(--sx-acc-d, var(--ssd-primary-hover));
+  background-color: var(--sx-acc-d, var(--ssd-primary-hover));
 }
 .ssd-imp-foot .ssd-btn-secondary {
-  background: var(--sx-ui3, var(--ssd-secondary));
+  background-color: var(--sx-ui3, var(--ssd-secondary));
   color: var(--sx-tx, #fff);
   text-shadow: none;
 }
 .ssd-imp-foot .ssd-btn-secondary:hover:not(:disabled) {
-  background: var(--sx-edge, var(--ssd-secondary));
+  background-color: var(--sx-edge, var(--ssd-secondary));
 }
 .ssd-imp-err {
   flex: 1 1 auto;

@@ -52,6 +52,7 @@ MSYS_NO_PATHCONV=1 python stash_dev.py eval \
 | `probe_cache_trim_setup.js` | **前置**：把 trending 缓存人为裁到 10 条（`totalSeen` 不动） | 是，只动缓存 |
 | `probe_cache_trim_chip.js` | 「缓存不完整」chip 出现 → 点击 → 重拉后消失（须先跑 setup） | 是，走刷新重拉 |
 | `probe_localstorage.js` | localStorage 配额上限、各键占用、版本孤儿清单 | 临时写入后删除，不动既有键 |
+| `probe_cache_compress.js` | 缓存体积与压缩路线：最大缓存键的字符/UTF-8 字节、gzip 后字节与 base64 字符数、压缩/解压/JSON.parse/IndexedDB(Blob)/localStorage 耗时、4000 场景外推。**字符数 ≠ 字节数**（日文 3 字节）；`localStorage` 只收字符串，gzip 后要 base64（再涨 33%）。结构压缩（字符串化/列式）的对比数在 `changelog.md` 实测表里，本脚本不复跑 | 只读 localStorage；IndexedDB 用临时库 `ssd_probe`，跑完 close 并删除 |
 | `probe_popular_subtab.js` | K3 累计热度子 tab：子 tab 行两个／点「累计热度」条数=per_page 上限、排序锁 `hot` 且禁用、范围下拉存在且默认 `all`／缓存键 `…:popular.v3` 的 tag 与数据一致（**`tag = 起始日 \|\| "all"`**：同一起始日的「近一周」与「自某日起」共用缓存，Phase 20 起不再带范围前缀；最小 release_date = cutoff）／范围改 7 重查写新 tag／切回「近期热门」排序回 `date-desc`、范围控件消失 | 会写 `popular` 缓存（可复用），不写偏好，结束切回「近期热门」+范围 `all` |
 
 ## 演员页「发现」tab
@@ -66,7 +67,17 @@ MSYS_NO_PATHCONV=1 python stash_dev.py eval \
 | `probe_ignored_show.js` | 全被忽略 → 空态入口 → 8 卡 8 徽章 + chip → 恢复隐藏 | 写忽略记录，按前后差集删 |
 | `probe_reignore.js` | 已忽略的场景再忽略一次：幂等 / 不抛异常 / 撤销不误删更早记录 | 写忽略记录，按差集还原 |
 
+## 性别偏好（D15 豁免 / D16 查询输入 / T8 入库剪枝）
+
+| 脚本 | 验什么 | 会写数据吗 |
+|---|---|---|
+| `probe_gender_plan.js` | **D15 + T8 一次跑完**：从 `linked.v1` 取本地女演员 → 翻页找「同场有男有女」的场景 → 拉详情 → 对同一条算两次：当前页面上下文 vs 强加 `_dp:true`。`ok:true` = 当前页 `genderFilterOn=false/skippedGender=0` 且发现页条目 `true/>0`。**在哪跑决定验哪条**：`--path /performers/8`（Jun Odagiri，MALE，不在默认偏好）⇒ D15 豁免；`--path /plugins/stashDiscover` ⇒ T8 剪枝。自带找数据，不依赖固定场景 id | 只读：不写库、不改偏好、不写缓存；向 stashdb 发最多 14 页只读查询 |
+| `probe_gender_query_ids.py` | **D16**：把数据源切到 `--host` 指定的 box（跑完自动还原 `prefs.source`）→ 同页注入 fetch hook → 清该源 `newScenes`/`linked` → 点 `.ssd-dp-refresh` → 读发往 box 的 `queryScenes.input.performers.value`。判定 = 剩下 id 数等于「本地挂该源演员数 − 性别不符数」，日志同时打本地性别分布对账（stashdb 实测 16 → 13，剪掉 3 位 MALE） | 临时改 `prefs.source`（默认还原）、清目标源缓存（页面重建）、真发一轮源站查询 |
+
+> 三条的关系：D16 是**查询输入**剪枝，T8 是**入库计划**剪枝，D15 是**演员页整体豁免**。T8 的剪枝位数在 `perf.skippedGender`，不是 `perf.skipped`（不存在）。
+
 ## 忽略记录与已忽略管理页
+
 
 | 脚本 | 验什么 | 会写数据吗 |
 |---|---|---|

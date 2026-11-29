@@ -1,6 +1,6 @@
 # SceneBackfill 脚本总览
 
-> 插件状态机、规则口径与实测坑见 [`../NOTES.md`](../NOTES.md)。通用工具（`plugin_op.py` / `state_snapshot.py` / `deploy_plugin.py` / `ui_probe.py`）在 testkit 根目录，不在此目录。
+> 插件状态机、规则口径与实测坑见 [`NOTES.md`](NOTES.md)。通用工具（`plugin_op.py` / `state_snapshot.py` / `deploy_plugin.py` / `ui_probe.py`）在 testkit 根目录，不在此目录。
 
 | 脚本 | 用途 | 跑法 | 实例 / 副作用 |
 |---|---|---|---|

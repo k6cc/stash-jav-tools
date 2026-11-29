@@ -29,6 +29,8 @@
 | 跑任意插件 op（参数复杂时必用） | `plugin_op.py` | `python plugin_op.py SceneBackfill '{"mode":"capture","lang":"zh"}'`（或 `--file args.json`；`--raw` 看 errors） |
 | 改插件状态做 UI 验证前存/还原 | `state_snapshot.py` | `snap` → 测 → `restore`（先停守护，否则 90 s 内被整份覆盖） |
 | 多视口 UI 回归（对齐/列数/换行/横向溢出） | `ui_probe.py` | `python ui_probe.py --path /plugins/SceneBackfill --selector ".sb-check-name" --sizes 345,390,768,860,1024` |
+| 给某个控件/弹窗截图（只截目标，不整页，避封面审核） | `shot_clip.py` | `python shot_clip.py --js prep.js --sel ".ssd-dp-fields-modal" --out E:/Temp/x.png --path /plugins/stashDiscover --vsize 1400x900`（先起 9222） |
+| 发版前查死代码（CSS 类 / CSS 变量 / JS 函数，只报候选） | `scan_dead_refs.py` | `python scan_dead_refs.py --plugin stashDiscover`（拼接类名与 IIFE 命名会误报，删前搜前缀确认） |
 | SceneBackfill 发版前一键验收（只读） | `tests/SceneBackfill/scripts/sf_verify.py` | `python sf_verify.py`（selftest + 规则回读 + 下载器连接 + 守护心跳 + state 巡检；`--with-worker-start` 可拉起守护） |
 | 量列表行/徽章盒模型（只读，不截图） | `tests/SceneBackfill/scripts/sf_probe.py` | `python sf_probe.py rows --tab 下载 --sizes 1575,1000,760`（每行徽章文本 + 五栏左右缘 + 行高 + clip）；`chips` 看设置页选中态、`pending` 看待处理/入库行、`title-compare` 比列表与卡片字体、`appurl` 验反代子路径（只要 node） |
 | tagMerge 映射维护/校验 | `tests/tagMerge/scripts/` | `tagmap_norm.py` / `tagmap_verify.py` / `tagmap_scrape_defs.py`（用法见 `tests/tagMerge/SCRIPTS.md`） |
@@ -37,6 +39,7 @@
 | 测 Stash HLS 段生产节奏 | `tests/binge/scripts/hls_segment_probe.py` | `python hls_segment_probe.py --scene 244 --minutes 2 --lead 10 --reset-cache [--ffprobe]` |
 | 真实 Chrome 播放 HLS / A/B | `tests/binge/scripts/hls_chrome_probe.py` | `python hls_chrome_probe.py --scene 244 --seconds 150 [--seek 600] [--engine native\|hlsjs]` |
 | 探 tagCreate 幽灵 id 边界 | `tests/nfoSceneParser/scripts/probe_ghost_id.py` | 直发原始 mutation，确认钩子合并时不返回已删 tag 的 id |
+| 验 stashDiscover 性别偏好三条链路（D15 豁免 / D16 查询输入 / T8 入库剪枝） | `tests/stashDiscover/scripts/probe_gender_plan.js`、`probe_gender_query_ids.py` | D15+T8：`page_eval.py probe_gender_plan.js --path /performers/8`（或 `/plugins/stashDiscover`）；D16：先 `start_chrome.py --port 9222` 再 `python probe_gender_query_ids.py --host stashdb.org`。判据与副作用见 `tests/stashDiscover/SCRIPTS.md` |
 | 查 DB 孤儿（只读） | 直连 sqlite3 | 见 `README.md` 硬约束"DB 直写前停实例" |
 
 ## 硬约束（每条都踩过，别再踩）

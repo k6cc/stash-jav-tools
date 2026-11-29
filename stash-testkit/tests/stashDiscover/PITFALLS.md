@@ -356,6 +356,14 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
 - **本地存储配额真写不满**：填满 4 MB 后改范围仍能成功（替换同一个键时新值更小，浏览器允许），
   失败分支只能用 `Storage.prototype.setItem = () => { throw new QuotaExceededError() }` 覆盖。
   验「一次性提示」时，要先把上一条 toast 从 DOM 删掉再触发第二次，否则残留会被当成重复弹。（2026-11-27）
+- **抓请求体别指望 `Page.addScriptToEvaluateOnNewDocument`**：本机实测不生效（hook 装完
+  `window.__ssdReqs` 仍是 undefined）。必须在**同一个页面上下文**里先 `Runtime.evaluate` 覆盖
+  `window.fetch`，再触发交互（点刷新），然后再读回；`page_eval.py` 每次调用都会重新导航，
+  所以 hook、点击、读数要在同一次执行里串起来，不能分三次调用。（2026-11-29）
+- **量缓存体积别拿 `length` 当字节**：中文/日文在 UTF-8 下 3 字节，`JSON.stringify(...).length`
+  比实际存储字节少约 40%（同一份数据 647,125 字符 = 909,209 字节）。另外 `localStorage` 只收
+  字符串，gzip 后必须 base64（字符数再涨 33%），所以「gzip 能省多少」必须分开量：Blob 落
+  IndexedDB 是 `gzBytes`，落 localStorage 是 `b64(gz).length`。（2026-11-29）
 
 ## 业务逻辑
 
@@ -381,6 +389,13 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
   `scripts/probe_tab_paging.js`（clamp 模式实测翻到第 6 页共 240 个；改前停在第 1 页 40 个）。
 - **`fetchBoxPage` 的返回里 `hasMore` 是 `null` 而不是 `false`**：GraphQL 源没有这个字段，
   把 `null` 当 `false` 会一律判到底。只有 TPDB 的 `meta.current_page < last_page` 才给布尔值。
+- **性别偏好的三条链路要分开验，判据字段各不同**：`planSceneImport` 的剪枝位数在
+  `perf.skippedGender`（`perf.skipped` 不存在，写错会读成 undefined 让人以为没剪）；D16 看的是
+  发往源站的 `queryScenes.input.performers.value` 里 id 的数量；D15 的豁免取决于**页面上下文**
+  （`_state.performerId` 路由）而不是面板是否渲染完 —— 演员页面板还在「正在扫描源…」时豁免就已经
+  生效了，别拿面板状态当判据。另外**同一场景算两次**才有意义（当前页 vs 强加 `_dp:true`），
+  只算一次看不出对错。JAVStash 源几乎没有 MALE 演员，必须切到 StashDB 才测得出剪枝。
+  复跑：`scripts/probe_gender_plan.js`（D15+T8）、`scripts/probe_gender_query_ids.py`（D16）。（2026-11-29）
 
 ## 探针陷阱
 
@@ -553,6 +568,16 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
 
 ## 插件 UI / 布局
 
+- **移动端标签面板底部被截，根因是 Stash 自己的底部导航条**（2026-11-29 真机反馈）：
+  面板 `z-index:1000`，而移动端 `nav.navbar` 是 `fixed`、`z-index:1030`、高约 49，压在视口底部；
+  `innerHeight` / `visualViewport.height` 都不扣它，所以 `place()` 按视口算出的底边正好躲在
+  导航条后面 —— 表现是「清除」按钮只剩上半截、还能点。修法三件套：① 量出贴底 fixed 条高度
+  （`position:fixed` 且 `rect.bottom >= innerHeight - 2`）从可用高度扣掉；② `env(safe-area-inset-bottom)`
+  必须用隐藏探针量（`getComputedStyle` 拿到的是原始 token，`parseFloat` 得 NaN，之前一直按 0 算）；
+  ③ 设完 `maxHeight` 后用实测 `rect` 再收一次口，估算误差统一吃掉。
+- **面板限高时列表不收缩，会把底部按钮挤出去**：`.ssd-tagf-list` 是 flex 子项，默认
+  `min-height:auto` 拒绝缩到内容高以下，面板一被限高它就溢出。补 `min-height:0` 才能让出空间。
+  330→176px 面板高度下实测：修前「清除」被遮 29px，修后 26px 完整可见。
 - **BS4 的 `.dropdown-menu` 恒按 `left:0` 展开，不会自己避让视口**：发现 tab 的排序
   下拉在窄屏（375px）实测右缘溢出 122px、320px 溢出 172px，整页被撑出横向滚动。
   打开时量一次矩形：越右界加类翻成 `right:0`；翻完仍越界（视口比菜单 `min-width:16rem`

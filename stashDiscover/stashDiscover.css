@@ -63,13 +63,16 @@
   padding-top: 15px;
 }
 
+/* Per-page selector: keep the native width. 74 是 Stash 原生 select 的宽度，
+   写在 select 身上而不是容器上 —— 主题若把 select 定成 64，容器自然跟着变成
+   64，两者始终同宽（原来容器撑 74、select 64，主题任何画在容器上的东西都会
+   偏出去 10px）。 */
 .ssd-tab-pane .page-size-selector {
-  min-width: 74px;
   flex-shrink: 0;
 }
 .ssd-tab-pane .page-size-selector select {
   width: 100%;
-  min-width: 64px;
+  min-width: 74px;
 }
 
 /* ─── Buttons ─────────────────────────────────────────────────────────────── */
@@ -463,61 +466,20 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   border-top-right-radius: var(--radius-sm, .25rem) !important;
   border-bottom-right-radius: var(--radius-sm, .25rem) !important;
 }
-/* 4) 高度：主题对工具栏按钮统一 height:2.2rem(=30.79)，偏对「每页个数」和
-   「排序」组各自写了 height:30px !important（09_buttons 的 .page-size-selector
-   select、04_filters 的 [data-stash-filter] .sort-by-select .btn），一排按钮
-   高低差 0.8px，看着像锯齿。桌面端把这俩抬回 2.2rem，整排同高；
-   窄屏不动 —— 那边主题本来就把它们放大成 40/44px 的触屏尺寸。 */
-@media (min-width: 901px) {
-  body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .page-size-selector select,
-  body.stash-liquid-glass .ssd-tab-pane [data-stash-filter] .sort-by-select .btn.btn-secondary,
-  /* 上面那条 `[data-stash-filter]` 是主题给别处（非插件 tab）写的分支，插件 tab
-     里没有这个属性，真正命中排序组的是主题下面那条 .filtered-list-toolbar 版本，
-     所以这里也得照样压一遍（特异性 6 > 5） */
-  body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .sort-by-select .btn.btn-secondary {
-    height: 2.2rem !important;
-  }
-}
-/* 箭头：两颗 select 都用 Stash 原生那一套 —— 同一张双三角 SVG（viewBox 0 0 4.95 10）、
-   同一位置 calc(100% - 2px) 50%、同一 size auto，等于把 core 里 select 的
-   background 四项原样搬过来。主题把 select 的 background 写成简写
-   （`background: var(--glass-bg) !important`）外加 `background-image: none
-   !important`，所以这里必须同样带 !important 才补得回来。
-   只补这四项：底色、边框、圆角、字体、hover 高亮、过渡都由主题决定，主题换色板
-   或换主题照常生效（用户 2026-11-29：要原生那颗双三角，不要别的箭头）。
-   整组都挂在 body.stash-liquid-glass 下 —— 没主题时一条都不生效，原生箭头本来就在。 */
-body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .page-size-selector select.form-control,
-body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel,
-/* hover/focus 也得各补一份：主题那条 :hover 是 background: var(--glass-bg-strong)
-   !important 的简写，会把 background-image 一起重置 → 箭头消失；移开时背景位置
-   又从 0% 0% 过渡回 calc(100% - 2px) 50%，看着像从左侧滑回来（用户 2026-11-29） */
-body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .page-size-selector select.form-control:hover,
-body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .page-size-selector select.form-control:focus,
-body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel:hover,
-body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel:focus {
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4.95 10' fill='%23fff'><polygon points='1.41 4.67 2.48 3.18 3.54 4.67 1.41 4.67'/><polygon points='3.54 5.33 2.48 6.82 1.41 5.33 3.54 5.33'/></svg>") !important;
-  background-repeat: no-repeat !important;
-  background-position: calc(100% - 2px) 50% !important;
-  background-size: auto !important;
-  /* 主题的 transition 简写了 background，连位置一起过渡；只留颜色类属性 */
-  transition-property: background-color, border-color, color, box-shadow !important;
-}
-/* 主题给「每页个数」另画了一个替身箭头：.page-size-selector::after 上的 9×9 小 v
-   （09_buttons.css 557-567）。和上面那颗双三角二选一 —— 关掉替身，两颗按钮才是
-   同一个原生箭头。它又挂在 .page-size-selector 上，容器被我们撑成 74 宽、select
-   只有 64，right:.45rem 一算就落到按钮外头（用户 2026-11-29 说的「在按钮外边」）。 */
-body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .page-size-selector::after {
-  content: none !important;
-  display: none !important;
-}
-/* 主题下容器别再撑 74：宽度跟着 select 自己的 64 走，按钮右缘对齐同排 */
-body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .page-size-selector {
-  min-width: 0 !important;
-}
-/* 右内边距 = 箭头占位：发行时间文案长（英文要「Past 180 days」），留 26px，
-   主题的 1.5rem 会把它压回去，这里写明 */
+/* 高度不单独对齐：主题对工具栏按钮统一 2.2rem，偏把「每页个数」「排序」组
+   写成 30px !important，一排差 0.8px —— 那是它对原生页面同样做的事，原生
+   筛选栏也长这样，我们不去抬。自己画的刷新按钮不写死高度，交给主题的
+   .btn-secondary 规则接管就是 2.2rem（用户 2026-11-30：不为某个主题专门写）。 */
+/* 箭头不由我们画：两颗都是原生 select.form-control，那对双三角是 Stash core
+   给 select 的 background-image，我们照原生用、也照原生跟着走。主题若把 select
+   的背景清掉（Refract 就是 `background: ... !important` 简写外加
+   `background-image: none !important`），它对原生页面上的 select 做的是同一件事
+   —— 这里不补图、不抢、也不替它画箭头（用户 2026-11-30：能用原生元素名的必须
+   用原生，不为某个主题专门写规则，对不上就不管）。 */
+/* 右内边距 = 原生箭头占位：发行时间文案长（英文要「Past 180 days」），
+   留 26px，否则文字会排到箭头底下 */
 .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel {
-  padding-right: 26px !important;
+  padding-right: 26px;
 }
 /* 换范围菜单：和原生下拉一样贴着按钮展开，横向越界由 JS 平移/翻上 */
 .ssd-range-menu {

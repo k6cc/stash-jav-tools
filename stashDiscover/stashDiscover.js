@@ -1878,7 +1878,11 @@
   }
 
   function isPerformerPage() {
-    return /\/performers?\/\d+/.test(window.location.pathname + window.location.hash);
+    if (!/\/performers?\/\d+/.test(window.location.pathname + window.location.hash)) return false;
+    // /performers/1/edit 这类子路由没有 tab 条，不能当详情页去注入 —— 否则
+    // 进编辑页会把 _tabInjected 搅乱，返回详情页那一下更容易踩空窗期
+    // （用户 2026-11-30）
+    return !/\/(edit|update|delete)(\/|$)/.test(window.location.pathname);
   }
 
   function getStudioIdFromUrl() {
@@ -3286,6 +3290,17 @@
 
   var _tabInjected = false;
   var _tabPerformerId = null;
+  // 详情页 tab 条已挂、但 .tab-content 还没挂的空窗期（React 从编辑/合并页返回
+  // 时很常见）：隔 400/800/1200ms 各再试一次，最多 3 次，避免无限重试
+  var _tabRetryLeft = 0;
+  var _tabRetryTimer = null;
+
+  function scheduleTabRetry() {
+    if (_tabRetryLeft >= 3) return;
+    _tabRetryLeft++;
+    clearTimeout(_tabRetryTimer);
+    _tabRetryTimer = setTimeout(ensureTabInjected, 400 * _tabRetryLeft);
+  }
 
   function ensureTabInjected() {
     var studioPage = isStudioPage();
@@ -3302,7 +3317,16 @@
       || document.querySelector(".nav-tabs");
     if (!nav) return;
 
+    // 容器先拿到手再动 DOM。从编辑/合并页返回时，React 常常是「tab 条先挂、
+    // .tab-content 后挂」，这一步正好落在中间态：原来的写法先把旧 tab 删了、
+    // 新 tab 建完又发现没容器，于是再把自己删掉 —— 结果 tab 直接消失，而这次
+    // 调用又把防抖计时器用掉了，之后没有新的 DOM 变动就不会再试，直到用户点了
+    // 别的标签（用户 2026-11-30 反馈）。
+    var tabContent = document.querySelector(".tab-content");
+    if (!tabContent) { scheduleTabRetry(); return; }
+
     if (_tabInjected && _tabPerformerId === pid && document.querySelector(".ssd-tab")) return;
+    _tabRetryLeft = 0;
 
     var oldTab = document.querySelector(".ssd-tab");
     if (oldTab) oldTab.remove();
@@ -3323,16 +3347,6 @@
     };
     tabItem.appendChild(tabLink);
     nav.appendChild(tabItem);
-
-    // 详情页的 tab 内容区，唯一且必在。面板必须挂进它 —— 挂到 tab 条旁边的
-    // 任何一层，Bootstrap 切 tab 都找不到这块（挂错比没挂更难查）。取不到就
-    // 只留日志、不置 _tabInjected，下一次 DOM 变动会再试。
-    var tabContent = document.querySelector(".tab-content");
-    if (!tabContent) {
-      tabItem.remove();
-      console.warn("[SSD] tab pane: .tab-content missing, Discover tab skipped");
-      return;
-    }
 
     var pane = document.createElement("div");
     pane.className = "tab-pane ssd-tab-pane";
@@ -3411,6 +3425,13 @@
     if (!_state.loading && !_state.loadInitiated) {
       loadMissingScenes();
     }
+
+    // 面板刚从 display:none 变成可见，网格这时才有宽度。隐藏期间 renderList()
+    // 里的那次 layoutCardGrid 会被 clientWidth<200 跳过，不补排的话卡片会一直
+    // 停在渲染时算出的 110px（用户 2026-11-30）。动画/字体可能让第一帧还不准，
+    // 隔一小会儿再补一次。
+    requestAnimationFrame(function () { layoutCardGrid(); });
+    setTimeout(layoutCardGrid, 160);
   }
 
   function deactivateTab() {
@@ -6885,6 +6906,10 @@
         for (var k = 0; k < cards.length; k++) cards[k].style.width = "";
         return;
       }
+      // pane 还是 display:none 时 clientWidth = 0，按它算会得出 maxUsable=120、
+      // cols=1、卡片 110px —— tab 显示后没人再排一次，就一直缩成极小
+      // （用户 2026-11-30）。此时不写死宽度，等 activateTab 补排。
+      if (grid.clientWidth < 200) return;
       // 窄屏原生 Stash 卡片是单列全宽（实测 ≤576：容器宽 − 10px），旧公式
       // 多减了 30px。只对演员/工作室详情 tab 生效；发现页网格是 CSS grid
       // 已在上面跳过，演员弹窗 481–576 仍走公式（用户 2026-10-27）
@@ -11131,8 +11156,16 @@
     if (target) {
       var observer = new MutationObserver(function () {
         if (!isPerformerPage() && !isStudioPage()) { _tabInjected = false; _tabPerformerId = null; return; }
-        clearTimeout(_observerTimer);
-        _observerTimer = setTimeout(ensureTabInjected, 200);
+        // 这里是 throttle，不是 debounce（用户 2026-11-30）。原来每次 mutation
+        // 都 clearTimeout 重排 200ms，可详情页的 mutation 非常密（卡片图片、
+        // 悬停预览、时间刷新），那 200ms 永远等不到安静期 —— tab 被 React 冲掉
+        // 之后就再也不会被补回来，只能靠点别的 tab 触发 onUrlChange 兜住。
+        // 改成「已经排过一次就不再重排」，保证一串 mutation 之后必然有一次检查。
+        if (_observerTimer) return;
+        _observerTimer = setTimeout(function () {
+          _observerTimer = null;
+          ensureTabInjected();
+        }, 200);
       });
       observer.observe(target, { childList: true, subtree: true });
     }

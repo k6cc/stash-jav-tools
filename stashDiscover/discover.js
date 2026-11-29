@@ -207,15 +207,27 @@
         out.primary = cs(card.lastChild).backgroundColor;
         if (c.color) out.text = c.color;
       } finally { box.remove(); }
-      // 主题自带强调色变量时优先用它（Refract: --accent #f97316 / --accent-rgb）。
-      // 只看 .btn-primary 的背景会拿到主题的半透明 --accent-tint，over 到卡片底
-      // 上又淡又灰，整个发现页的主色跟着发灰（用户 2026-11-29）。
-      // 变量取不到时才退回刚才采到的按钮底色。
+      // 主色 = 主题真正画出来的强调色，两条来源按优先级：
+      //   1) 主按钮是「亮底深字」的反相按钮 —— 底色本身就是强调色。sticky 的
+      //      .btn-primary 是 rgba(255,255,255,.92) + color:var(--bg-0)，即把
+      //      页面底色镂空在白色上；它的 --accent 作者标注了 "not used yet"，
+      //      取它会拿到页面上根本不存在的橘红。所以反相按钮优先。
+      //   2) 否则取 --accent / --accent-rgb（Refract）。它主按钮底是半透明
+      //      --accent-tint，直接采下来又淡又灰（2026-11-29）。
+      //   3) 都没有才退回按钮底色。
       try {
         const accent = (cs(b).getPropertyValue("--accent") || cs(h).getPropertyValue("--accent") || "").trim();
         const accentRgb = (cs(b).getPropertyValue("--accent-rgb") || cs(h).getPropertyValue("--accent-rgb") || "").trim();
-        if (parse(accent)) out.primary = accent;
-        else if (/^\d{1,3}[\s,]+\d{1,3}[\s,]+\d{1,3}$/.test(accentRgb)) out.primary = "rgb(" + accentRgb + ")";
+        const accentC = parse(accent) ? accent
+          : /^\d{1,3}[\s,]+\d{1,3}[\s,]+\d{1,3}$/.test(accentRgb) ? "rgb(" + accentRgb + ")" : null;
+        const bgRef = out.surface || out.bg || STASH.bg;
+        const btnC = out.primary ? hex(over(out.primary, bgRef)) : null;
+        const satOf = (v) => { const c = parse(v); if (!c) return 0; const mx = Math.max(c[0], c[1], c[2]), mn = Math.min(c[0], c[1], c[2]); return mx ? (mx - mn) / mx : 0; };
+        // 反相按钮只出现在暗色页面上（白纸片 + 镂空字）；浅色页面上的亮按钮不适用
+        const reverse = !!(btnC && lum(bgRef) < 0.4 && lum(btnC) >= 0.62 && satOf(btnC) < 0.3);
+        if (reverse) out.primary = btnC;
+        else if (accentC) out.primary = accentC;
+        else if (btnC) out.primary = btnC;
       } catch (_) {}
       return out;
     }

@@ -7,6 +7,15 @@ html.peekaboo-on video {
     filter: url(#peekaboo-art-0) !important;
 }
 
+/* filter 的绘制结果不吃 border-radius（Chrome 一直如此）：圆形头像这类元素遮上图案后
+   四角会方出来，糊到旁边的文字和卡片边距上。border-box 是元素自身的盒子形状（含圆角），
+   拿来补一刀即可，形状与关盾时完全一致；方形元素裁了也没有变化。 */
+html.peekaboo-on img,
+html.peekaboo-on video,
+html.peekaboo-on [data-peekaboo-art] {
+    clip-path: border-box;
+}
+
 /* 首帧兜底：这些容器是背景图（播放器海报、进度条预览气泡、雪碧图），
    JS 打标前会先露出原图，先把占位图挂上，具体编号再由下面的规则覆盖。 */
 html.peekaboo-on .vjs-poster,

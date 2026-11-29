@@ -14,7 +14,7 @@
   window.__peekabooLoaded = true;
 
   var PLUGIN_ID = "peekaboo";
-  var PLUGIN_VERSION = "1.1.1";
+  var PLUGIN_VERSION = "1.1.2";
   var LS_KEY = "peekaboo.on";
   var BTN_ID = "plugin-peekaboo";
   var WRAP_ID = "plugin-peekaboo-wrap";
@@ -116,6 +116,12 @@
 
   // 会打码的字段全集：判「字段包在控件里」时用（见 inSafeZone）
   var FIELD_SEL = TEXT_SEL + "," + UNIT_SEL + "," + DESC_SEL;
+
+  // 平时藏起来、hover 才弹出来的浮层（标签弹层、演员弹层）。里面的字照遮，但不参与
+  // 外层的「整块取样」：否则一个 6px 宽的计数「7」会被整串标签名替换成 360px 的长短语。
+  // 只认类名不读布局 —— 每个文本节点都去 getClientRects() 会在写文字后触发强制重排，
+  // 上一版就是这么把首页开盾拖成 15 秒的。
+  var POP_SEL = ".stash-tag-popup, .stash-performer-popup, [role=\"tooltip\"], .popover";
 
   var ART_COUNT = 32;
   var PALETTES = [
@@ -273,7 +279,10 @@
     var parts = ["<defs>"];
     for (var i = 0; i < ART_COUNT; i++) {
       parts.push("<filter id='peekaboo-art-" + i + "' x='0' y='0' width='100%' height='100%' color-interpolation-filters='sRGB'>");
-      parts.push("<feImage href='" + ART_HREF[i] + "' preserveAspectRatio='xMidYMid slice' width='100%' height='100%'/>");
+      // x/y 必须显式写 0：省略时 Chrome 的 feImage 定位不按 region 原点算，遮罩图案
+      // 会整体偏到元素左上角外侧半个尺寸（32px 的头像看起来往左上跑、还比元素大一圈，
+      // 贴到卡片边距上）。写死 0/0 后图案严格落在元素盒内，位置和关盾时一致。
+      parts.push("<feImage href='" + ART_HREF[i] + "' x='0' y='0' preserveAspectRatio='xMidYMid slice' width='100%' height='100%'/>");
       parts.push("</filter>");
     }
     parts.push("</defs>");
@@ -304,6 +313,14 @@
     return hash(key) % ART_COUNT;
   }
 
+  // filter 的绘制结果不受 border-radius 裁剪（Chrome 一直如此）：圆形头像这类元素
+  // 遮上图案后四角会方出来、糊到旁边的文字和边距上。CSS 那边用 clip-path: border-box
+  // 补裁一刀，形状与关盾时一致，不需要在这里读每个元素的圆角。
+  //
+  // 元素自带的 border 也会被 filter 一起替换掉（Refract 给头像的 1.33px 淡蓝描边），
+  // 试过在父级补一圈 box-shadow 把它画回来：能画对，但只能放在空闲时段补 —— 读样式
+  // 和读布局都不能在开盾那一下同步做，否则每次新增节点都要重算一遍。
+  // 结果是描边要晚一两秒才出现，比"没有描边"更难解释，所以不做。
   function mark(el) {
     if (!el || el.__peekabooMarked) return;
     el.__peekabooMarked = true;
@@ -346,18 +363,50 @@
     markTree(document.documentElement);
   }
 
-  // 兜底：不用内联样式的背景图（主题/第三方插件自带的类）只能全量扫一遍计算样式。
-  // 页面两千个元素约 10ms，只在有新节点进来时按 1.5s 节流跑。
+  // 兜底：不用内联样式的背景图（主题/第三方插件自带的类）只能逐个读计算样式。
+  // 单价 ~0.3ms/个，首页 12k 个元素就是 3–4 秒，同步跑会把页面冻住十几秒。
+  // 所以开启时全扫一次、但切成 8ms 一片在空闲时段跑；之后只扫新增的子树
+  // （scheduleBgScan），不再整页重扫 —— 否则页面每动一下都整页卡一秒。
+  var bgScanGen = 0;
   var bgScanTimer = 0;
-  function scanBackgrounds() {
-    if (!state.on) return;
-    var all = document.querySelectorAll("*");
+  var bgRoots = [];
+
+  function markBgTree(root) {
+    if (!root || root.nodeType !== 1) return;
+    markBgEl(root);
+    var all = root.querySelectorAll("*");
     for (var i = 0; i < all.length; i++) markBgEl(all[i]);
   }
 
-  function scheduleBgScan() {
+  function scanBackgrounds() {
+    if (!state.on) return;
+    var gen = ++bgScanGen;
+    var all = document.querySelectorAll("*");
+    var i = 0;
+    (function step() {
+      if (!state.on || gen !== bgScanGen) return;
+      var until = Date.now() + 8;
+      while (i < all.length && Date.now() < until) markBgEl(all[i++]);
+      if (i >= all.length) return;
+      if (window.requestIdleCallback) window.requestIdleCallback(step, { timeout: 400 });
+      else setTimeout(step, 30);
+    })();
+  }
+
+  function scheduleBgScan(root) {
+    if (root && root.nodeType === 1) bgRoots.push(root);
     if (bgScanTimer) return;
-    bgScanTimer = setTimeout(function () { bgScanTimer = 0; scanBackgrounds(); }, 1500);
+    bgScanTimer = setTimeout(function () {
+      bgScanTimer = 0;
+      if (!state.on) { bgRoots = []; return; }
+      var roots = bgRoots;
+      bgRoots = [];
+      // 没带根节点（外部直接调）时才退回全量，保持旧调用语义
+      if (!roots.length) { scanBackgrounds(); return; }
+      for (var i = 0; i < roots.length; i++) {
+        if (roots[i].isConnected) markBgTree(roots[i]);
+      }
+    }, 1500);
   }
 
   // ===== 文字打码 =====
@@ -403,7 +452,10 @@
   function maskValue(s, seed, words, sentence) {
     if (cfg.textStyle === "sunny") {
       var base = (seed || 0) >>> 0;
-      var n = words > 0 ? words : (s.length > 60 ? 3 : (s.length > 14 ? 2 : 1));
+      // 词数按视觉宽度算，不按字符数：30 个汉字只出 2 个词，会把两行标题/简介压成
+      // 一行，块矮了、卡片跟着矮，Refract 这类把标题简介排进卡片的主题就整行错位。
+      // 一个词约合 4 个视觉宽度单位（6 个拉丁字符 + 空格），除 4 就是等宽替换
+      var n = words > 0 ? words : Math.max(1, Math.min(28, Math.round(visualLen(s) / 4)));
       var out = [];
       for (var i = 0; i < n; i++) out.push(SUNNY[(base + i * 7) % SUNNY.length]);
       return applyCase(out.join(" "), sentence);
@@ -462,6 +514,28 @@
       return !owner || owner === el || !el.contains(owner);
     });
     if (!nodes.length) return false;
+
+    // 整块取样只算浮层外面的节点：hover 弹层（标签名、演员弹层）里的字虽然被藏着，
+    // 也算进了整块原文，结果一个 6px 宽的计数「7」被替换成 360px 的长短语，卡片底栏直接撑爆。
+    // 弹层里的字按节点自己的长度单独遮，弹出来时同样看不到原文。
+    var hidden = [];
+    nodes = nodes.filter(function (n) {
+      var p = n.parentElement;
+      if (!p || !p.closest(POP_SEL)) return true;
+      hidden.push(n);
+      return false;
+    });
+    for (var h = 0; h < hidden.length; h++) {
+      var hn = hidden[h];
+      var hr = textOrig.get(hn);
+      var ho = hr ? hr.orig : hn.nodeValue;
+      if (!ho || !ho.trim()) continue;
+      var hm = maskValue(ho, hash(ho), 0, isSentenceText(el));
+      if (cfg.textStyle === "sunny") hm += " ";
+      textOrig.set(hn, { orig: ho, masked: hm });
+      if (hn.nodeValue !== hm) hn.nodeValue = hm;
+    }
+    if (!nodes.length) return true;
     var done = true;
     var orig = "";
     for (var i = 0; i < nodes.length; i++) {
@@ -797,7 +871,6 @@
 
   var observer = new MutationObserver(function (mutations) {
     if (!state.on) return;
-    var added = false;
     for (var i = 0; i < mutations.length; i++) {
       var m = mutations[i];
       if (m.type === "childList") {
@@ -807,7 +880,7 @@
           if (node.nodeType !== 1) continue;
           markTree(node);
           maskTree(node);
-          added = true;
+          scheduleBgScan(node);                                          // 兜底扫描只跑这棵子树，别整页重扫
         }
       } else if (m.type === "characterData") {
         if (m.target && m.target.nodeType === 3) queueText(m.target);
@@ -815,7 +888,6 @@
         queueText(m.target);
       }
     }
-    if (added) scheduleBgScan();
   });
 
   function startObserver() {

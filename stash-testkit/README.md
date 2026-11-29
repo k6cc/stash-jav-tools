@@ -19,6 +19,7 @@ stash-testkit/
 ├── deploy_plugin.py        # 同步插件 → reloadPlugins → 校验 version（顺带查同 id 旧副本）
 ├── ui_probe.py             # 多视口布局回归（对齐 / 列数 / 行数 / 横向溢出）
 ├── page_eval.py            # 在已开的 9222 里跑任意 JS 探针（stash_dev.py eval 挂住时的替代）
+├── page_theme.py           # 打印当前生效主题（名字/变体/底色变量）—— 测主题适配前先跑
 ├── shot_clip.py            # 按选择器 clip 截图（只截目标控件，不整页）
 ├── scan_dead_refs.py       # 发版前死引用体检（CSS 类 / CSS 变量 / JS 函数，只报候选）
 ├── screenshots/            # Stash UI 截图链路（CDP + 登录 + 占位符匿名化，产出论坛帖配图）
@@ -109,6 +110,7 @@ stash-testkit/
 - **拖拽出弹窗再松手，`click` 落在「按下点与松手点的最近公共祖先」**：它可能直接是卡片头，这条事件已跑出弹窗子树，子树上的 `stopPropagation` 收不到。要在 `document` **捕获阶段**判：`pointerdown` 记起点 → 位移 > 8px 记为拖拽 → `click` 里吞掉遮罩落点与拖拽落点。同一机制还会让「点遮罩关窗」顺带折叠卡片，一起兜住。
 - **白屏 + 零日志，先查函数形参与函数体是否一致**：`ensureData(keys, force)` 体内用了未声明的 `prio` → `ReferenceError`，被 React 错误边界吞掉，`window.onerror` / `console.error` / `unhandledrejection` 全抓不到，`node --check` 也照样通过（语法合法），页面只剩 body 末尾一句「出了些问题。」。判据：页面容器为 null 但 `window.<命名空间>` 导出键正常 → 直接 grep 新增变量名的形参声明。
 - **`configurePlugin` 是整份替换不是合并**：只回传改动的键会把其余设置全部清空（qB 密码这类不可恢复）。任何“存一个开关”的页面都要先读出整份配置、改一项、整份回传。
+- **测主题适配前先确认当前是哪个主题**：主题会在两次实测之间被换掉，「取色不对」可能是主题本来就不是你以为的那个（2026-11-30 把用户实际切到的 Flexoki 当成 sticky 误判，改错了一处判据）。先跑 `page_theme.py`，把主题名写进结论再下判断。
 - **注入到导航栏的元素在页面容器之外**：页面根容器上定义的 CSS 变量在那里取不到（角标会没颜色，只能用固定值或把令牌提到 `:root`）。导航与页面组件树也彼此分离，跨树更新要走自定义事件；数字没变时 `setState` 同值会被 React 跳过，开关类改动需要单独发一次“强制重绘”事件。
 - **Stash 移动端底部导航是页面内的 `fixed` 条，不减视口高度**：`nav.navbar`（z-index 1030、高约 49）压在视口底部，但 `innerHeight` 与 `visualViewport.height` 都不扣它，浮层按视口算出的底边会正好落在它背后（表现为底部按钮只剩上半截、还能点）。做法：遍历 `nav/.navbar`，`position:fixed` 且 `rect.bottom >= innerHeight - 2` 的取最大高度，从可用高度里扣掉；别指望 `env(safe-area-inset-bottom)`，`getComputedStyle` 读到的是原始 token（`parseFloat` 得 NaN）。
 
@@ -143,6 +145,7 @@ stash-testkit/
 | `ui_probe.py` | 多视口布局回归：同一选择器在多个宽度下量对齐、列数、行数、行高与横向溢出（底层调 `stash_dev.py eval --vsize`） |
 | `page_eval.py` | 在已开的 9222 调试 Chrome 里跑一个 JS 文件（导航 + 设视口 + `Runtime.evaluate(awaitPromise)`）。**`stash_dev.py eval` 本机会整条挂住**（无输出、CPU≈0）时用它；不启停浏览器，用完自己 `stop_chrome.py` |
 | `shot_clip.py` | 导航 → 跑一段 JS 摆状态 → **按选择器 clip 截图**（只截目标控件，不整页；整页截图含封面会被安全审核拦）。自动处理 `position:fixed` 元素的坐标偏移；`--vsize 390x420` 带手机模拟。用法见脚本头 |
+| `page_theme.py` | 只读打印当前生效主题：名字（Flexoki / Sticky / Refract / 默认）、Sticky 的 `sticky-theme-*` 变体、页面与卡片底色、`--accent` / `--primary` / `--fx-bg`、html 与 body 的 class、主题 CSS 地址。**任何主题适配实测前先跑**；`--json` 出机器可读版 |
 | `scan_dead_refs.py` | 发版前「死代码」体检，一张表一类：CSS 类有没有 JS 里完全不出现的、CSS 自定义属性有没有零 `var()` 引用的、JS 函数有没有只在定义处出现一次的。**只报候选**：拼接生成的类名（`"ssd-chip--" + kind`）和 IIFE 命名（`(function name(){})()`）必然误报，删前搜前缀确认 |
 | `screenshots/` | 论坛帖配图：起调试 Chrome → 自动登录 → 注入占位符 → 全页截图落 `docs/forum/img/`；场景脚本按 `<插件名>-<视图>.mjs` 命名，用法与占位符规则见 `screenshots/NOTES.md` |
 | `tests/sceneTranslateAuto/` | 守卫语言判据 / 竞态 / worker 延迟 / scan_all 批量任务（分页聚合/dry-run 审计/单场景异常隔离/统计拆细）单测与 E2E；脚本统一放 `scripts/`，逐个用途与副作用见 `SCRIPTS.md`，从 `NOTES.md` 进入 |

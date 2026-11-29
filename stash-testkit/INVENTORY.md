@@ -29,6 +29,7 @@
 | 跑任意插件 op（参数复杂时必用） | `plugin_op.py` | `python plugin_op.py SceneBackfill '{"mode":"capture","lang":"zh"}'`（或 `--file args.json`；`--raw` 看 errors） |
 | 改插件状态做 UI 验证前存/还原 | `state_snapshot.py` | `snap` → 测 → `restore`（先停守护，否则 90 s 内被整份覆盖） |
 | 多视口 UI 回归（对齐/列数/换行/横向溢出） | `ui_probe.py` | `python ui_probe.py --path /plugins/SceneBackfill --selector ".sb-check-name" --sizes 345,390,768,860,1024` |
+| **测主题适配前确认当前主题**（名字/变体/底色变量） | `page_theme.py` | `python page_theme.py`（先起 9222；`--path` / `--vsize` 可选，`--json` 出机读版）。主题会在两次实测之间被换掉，别据「取色不对」直接下结论 |
 | 给某个控件/弹窗截图（只截目标，不整页，避封面审核） | `shot_clip.py` | `python shot_clip.py --js prep.js --sel ".ssd-dp-fields-modal" --out E:/Temp/x.png --path /plugins/stashDiscover --vsize 1400x900`（先起 9222） |
 | 发版前查死代码（CSS 类 / CSS 变量 / JS 函数，只报候选） | `scan_dead_refs.py` | `python scan_dead_refs.py --plugin stashDiscover`（拼接类名与 IIFE 命名会误报，删前搜前缀确认） |
 | SceneBackfill 发版前一键验收（只读） | `tests/SceneBackfill/scripts/sf_verify.py` | `python sf_verify.py`（selftest + 规则回读 + 下载器连接 + 守护心跳 + state 巡检；`--with-worker-start` 可拉起守护） |

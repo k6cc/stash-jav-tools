@@ -255,6 +255,20 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
   （它在 document 上观察）。**验证排版/截断前先关掉遮挡**：导航栏的眼睛按钮或 `Shift+Alt+B`，
   也可以在插件设置里把 Shield on 关掉 —— 比绕过去省事。真不方便关时把测试节点放进 **Shadow DOM**
   （MutationObserver 看不到 shadow 树），或者只看几何量。（2026-11-15）
+- **主题会在两次实测之间被换掉，先确认再下结论**：同一个现象可能是「主题本来就不是你以为
+  的那个」造成的（2026-11-30 把用户实际切到的 Flexoki 当成 sticky 误判，改错一处判据又回退）。
+  跑 `stash-testkit/page_theme.py` 拿到主题名 / `sticky-theme-*` 变体 / 页面与卡片底色，
+  写进结论里再判断。主题特征：Flexoki 有 `--fx-bg`；Sticky 有 `--card-bg` 且 html 带
+  `sticky-*`；Refract 的 body 带 `stash-liquid-glass`。
+- **Sticky 的手写选择器会劫持 `.btn` 里的任何尾随元素**：`> * .btn > span ~ *` 把角标钉到
+  `right:0 / top:0`，手机底栏那条 `> .sticky-tab .btn span` 更是直接 `clip:rect(0 0 0 0)`
+  压成 1px —— 角标若用 `<span>` 在手机上会整个消失（实测 15×1）。要做角标：元素用 `<b>`，
+  数字放 `data-n` 由 `::after` 渲染（主题算导航页名时会删「纯数字 span」，带文字会污染页面 key）。
+  判断是否交给主题：`closest('.sticky-tab') / closest('.sticky-more')`（结构判据，关主题自动失效），
+  不要读 computed 定位 —— 自己布局反推出来的值会让它锁死在让位态。
+- **Sticky 只给复合选择器的卡片套 `--card-bg`**：`.scene-card.card` / `.grid-card.card` /
+  `.performer-card.card` 是 `rgba(255,255,255,.04)`，裸 `.card` 仍是 Stash 实色 `#30404D`。
+  采样表面色要用前者，否则派生出的 `ui/bg2` 比页面实际亮两三档、还偏蓝（2026-11-30）。
 
 ## 数据与标识
 

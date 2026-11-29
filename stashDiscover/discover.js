@@ -1924,6 +1924,12 @@
     // 和旁边的 svg 图标并排时明显小一圈（用户 2026-10-30）
     close: sv('<path d="M4.5 4.5l15 15M19.5 4.5l-15 15"/>'),
   };
+  // 弹窗右上角关闭钮的叉：与场景详情弹窗（stashDiscover.js 的 MODAL_X_SVG）同一份
+  // 路径与线宽。原来这里是文字 &times; 配 font-size:22/line-height:1，墨迹中心比
+  // 30px 按钮中心高 1~2px，看着就是不居中（用户 2026-11-30）。
+  var MODAL_X = '<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.9" ' +
+    'stroke-linecap="round" aria-hidden="true">' +
+    '<path d="M3.2 3.2l7.6 7.6M10.8 3.2l-7.6 7.6"/></svg>';
 
   // ── 通用小件 ─────────────────────────────────────────────────────────────
   function el(tag, cls, html) {
@@ -4086,7 +4092,7 @@
     m.setAttribute("role", "dialog");
     m.setAttribute("aria-modal", "true");
     m.setAttribute("aria-label", tc("演员详情", "Performer details"));
-    var close = el("button", "ssd-dp-modal-close", "&times;");
+    var close = el("button", "ssd-dp-modal-close", MODAL_X);
     close.type = "button";
     close.setAttribute("aria-label", tc("关闭", "Close"));
     close.addEventListener("click", closePerfModal);
@@ -4985,7 +4991,7 @@
     m.setAttribute("role", "dialog");
     m.setAttribute("aria-modal", "true");
     m.setAttribute("aria-label", tc("忽略记录详情", "Ignored record details"));
-    var close = el("button", "ssd-dp-modal-close", "&times;");
+    var close = el("button", "ssd-dp-modal-close", MODAL_X);
     close.type = "button";
     close.setAttribute("aria-label", tc("关闭", "Close"));
     close.addEventListener("click", shutdown);
@@ -5479,8 +5485,9 @@
     SSD.bindOverlayClose(overlay, close);
 
     var m = el("div", "ssd-dp-modal ssd-dp-fields-modal");
-    var closeBtn = el("button", "ssd-dp-modal-close", "&times;");
+    var closeBtn = el("button", "ssd-dp-modal-close", MODAL_X);
     closeBtn.type = "button";
+    closeBtn.setAttribute("aria-label", tc("关闭", "Close"));
     closeBtn.addEventListener("click", close);
     m.appendChild(closeBtn);
     var body = el("div", "ssd-dp-modal-body");

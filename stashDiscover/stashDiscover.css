@@ -1334,10 +1334,13 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: background 0.15s, color 0.15s;
+  /* 只有这一颗压在半透明封面上的关闭钮降透明度（用户 2026-11-30）；
+     设置页 / 外部演员 / 入库预览的关闭钮保持全实心。hover 时回到 1，指过去看得清。 */
+  opacity: 0.7;
+  transition: background 0.15s, color 0.15s, opacity 0.15s;
 }
 .ssd-modal-close svg { width: 14px; height: 14px; display: block; pointer-events: none; }
-.ssd-modal-close:hover { background: var(--sx-re, var(--ssd-danger)); color: #fff; }
+.ssd-modal-close:hover { background: var(--sx-re, var(--ssd-danger)); color: #fff; opacity: 1; }
 
 /* ─── 场景翻页：两侧悬浮箭头 + 底部一行提示（用户 2026-11-01）─────────────
    箭头挂在 .ssd-modal 上（不是滚动容器），滚详情时不跟着跑；半透明是为了
@@ -4166,10 +4169,18 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   /* 深色半透明（≈70%），压在头像/封面上也能看清（用户 2026-10-27） */
   background: rgba(20, 20, 20, 0.7);
   color: #fff;
-  font-size: 22px;
-  line-height: 1;
+  /* 与场景弹窗 / 入库面板同款：SVG 叉 + flex 居中。原来是文字 &times; 配
+     font-size:22 / line-height:1，墨迹中心比 30px 按钮中心高 1~2px，看着偏上
+     （用户 2026-11-30 实测三处弹窗一致偏） */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  font-size: 0;
+  line-height: 0;
   cursor: pointer;
 }
+.ssd-dp-modal-close svg { width: 14px; height: 14px; display: block; pointer-events: none; }
 .ssd-dp-modal-close:hover { background: var(--sx-ui3, rgba(60, 60, 60, 0.85)); color: #fff; }
 .ssd-dp-modal-head { margin-bottom: 12px; padding-right: 36px; }
 .ssd-dp-modal-head .ssd-dp-extbtn { position: static; }

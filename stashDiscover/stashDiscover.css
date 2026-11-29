@@ -416,7 +416,11 @@
 /* 日期那一格：用「日历按钮按下态」那档深色（原生 .btn-secondary:hover 实测 rgb(42,55,66)），
    比工具栏按钮 #394b59 暗一档、又比页面底色 #202b33 亮一档，才看得出是一个输入框 */
 .ssd-range .ssd-range-date {
-  width: 94px;
+  /* 94px 是「按 4px 内边距算」的老值：主题给工具栏 .form-control 换上
+     0.75rem 的左右内边距（!important），左右一吃就剩 73px，十位日期要
+     ~72px，正好卡在截断线上（2026-11-29 报「2026-06-02 显示不全」）。
+     104px 把两种内边距都算进去，两边都不截断 */
+  width: 104px;
   min-width: 0;
   height: 33px;
   box-sizing: border-box;
@@ -431,6 +435,49 @@
 /* ▾ 图标尺寸对齐非 since 状态下原生 select 的背景箭头：实测原生双三角可见范围 7×12 */
 .ssd-range .ssd-range-open svg { width: 7.5px; height: 12px; }
 .ssd-range .ssd-range-cal svg { width: 18px; height: 14px; }
+/* ▾ / 日历图标外面那层 span（见 JS：为了不被主题的 :has(> svg:only-child) 认成
+   纯图标按钮）—— 只负责把图标摆正，不改变原来 button 的 40×33 尺寸 */
+.ssd-range .ssd-range-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ── tab（原生按钮外观）三处对齐 ─────────────────────────────────────────
+   1) 圆角：跟原生 .btn 走 —— 没有主题时 0.25rem（Bootstrap .btn 的半径，
+      实测原生按钮 3.5px；这里原来是 --ssd-radius 6px，比同一排所有按钮都
+      圆一档），有主题时吃主题的 --radius-sm（Refract 12px）。
+   2) 组内只留外圈：主题给工具栏每个 .btn-secondary 都写了 12px !important，
+      中间那格也得跟着压平，否则三格各自成胶囊。
+   3) 双三角：Stash 靠 select 的 background-image 画那对三角，Refract 给工具栏
+      控件套 background: var(--glass-bg) !important（简写会连图一起重置），
+      于是「每页个数」只剩右内边距、「近 N 天」连箭头都没了。这里把原生那张
+      图原样补回来：同一份 SVG、同一位置 calc(100% - 2px) 50%、同一尺寸
+      （auto = viewBox 的 4.95×10）。没主题时与原生完全重合。 */
+body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > * { border-radius: 0 !important; }
+body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :first-child {
+  border-top-left-radius: var(--radius-sm, .25rem) !important;
+  border-bottom-left-radius: var(--radius-sm, .25rem) !important;
+}
+body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-child {
+  border-top-right-radius: var(--radius-sm, .25rem) !important;
+  border-bottom-right-radius: var(--radius-sm, .25rem) !important;
+}
+.ssd-tab-pane .filtered-list-toolbar .page-size-selector select.form-control,
+.ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4.95 10' fill='%23fff'><polygon points='1.41 4.67 2.48 3.18 3.54 4.67 1.41 4.67'/><polygon points='3.54 5.33 2.48 6.82 1.41 5.33 3.54 5.33'/></svg>") !important;
+  background-repeat: no-repeat !important;
+  background-position: calc(100% - 2px) 50% !important;
+  background-size: auto !important;
+}
+/* 右内边距 = 箭头占位：每页个数照原生 .75rem；发行时间文案长（英文要
+   「Past 180 days」），留 26px，主题的 1.5rem 会把它压回去，这里写明 */
+.ssd-tab-pane .filtered-list-toolbar .page-size-selector select.form-control {
+  padding-right: .75rem !important;
+}
+.ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel {
+  padding-right: 26px !important;
+}
 /* 换范围菜单：和原生下拉一样贴着按钮展开，横向越界由 JS 平移/翻上 */
 .ssd-range-menu {
   position: absolute;
@@ -5741,6 +5788,17 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 .ssd-tagf-remote:empty { display: none; }
 .ssd-tagf-rhead { padding: 6px 6px 2px; font-size: 11px; opacity: 0.75; }
 .ssd-tagf-rrow .ssd-tagf-mark { opacity: 0.85; }
+
+/* 面板里原来五个区块糊成一片（用户 2026-11-29）：输入框/开关 → 标签列表 →
+   源站上的其他标签 → 底部提示，各加一条细线分隔。线跟着元素宽度（面板内容
+   宽）走，比通栏色块轻，深浅主题都读得出来 —— 颜色是中性灰叠层，
+   与 .ssd-tagf-row:hover 同一档思路 */
+.ssd-tagf-list,
+.ssd-tagf-remote,
+.ssd-tagf-foot {
+  border-top: 1px solid rgba(127, 127, 127, 0.26);
+  padding-top: 6px;
+}
 
 /* ─── 发行时间（发现页「累计热度」子 tab 旁 · K3）─────────────────────────────
    与筛选行的下拉同一套 --sx-* 外观；日期框的原生日历图标跟随页面明暗 */

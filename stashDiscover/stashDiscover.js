@@ -1627,7 +1627,18 @@
       }
       placeCal();
       calDocOff = function (e) {
-        if (cal && cal.contains(e.target)) return;
+        if (cal && cal.contains(e.target)) {
+          // 卡片内部：点开月份/年份列表后，点卡片的其它地方要收起那列表
+          // （原生 react-datepicker 的 onClickOutside 行为，用户 2026-11-29：
+          // 不点别处再点一次标题，列表就一直是展开的）。标题本身除外 ——
+          // pointerdown 先于 click，这里先收掉的话紧接着的 click 会又打开一次，
+          // 表现为点了没反应
+          if (calMenu && !calMenu.contains(e.target) &&
+              !(e.target.closest && e.target.closest(".ssd-range-cal-sel"))) {
+            closeCalMenu();
+          }
+          return;
+        }
         if (calMenu && calMenu.contains(e.target)) return;
         if (calBtn && calBtn.contains(e.target)) return;
         closeCal();
@@ -1651,7 +1662,10 @@
       menuBtn = document.createElement("button");
       menuBtn.type = "button";
       menuBtn.className = (dp ? "" : "btn btn-secondary ") + "ssd-range-open";
-      menuBtn.innerHTML = DR_CARET;
+      // 图标套一层 span：Refract 用 `:has(> svg:only-child)` 认「纯图标按钮」，
+      // 认出来就把四角一律改成主题圆角（!important），三格连体只剩外圈的事就
+      // 不成立了。套一层非 svg 子元素后不再命中，回到普通 .btn-secondary 的规则
+      menuBtn.innerHTML = '<span class="ssd-range-ico">' + DR_CARET + "</span>";
       menuBtn.title = tc("换发行时间范围", "Change the release range");
       menuBtn.setAttribute("aria-haspopup", "menu");
       menuBtn.setAttribute("aria-expanded", "false");
@@ -1706,7 +1720,7 @@
       calBtn = document.createElement("button");
       calBtn.type = "button";
       calBtn.className = (dp ? "" : "btn btn-secondary ") + "ssd-range-cal";
-      calBtn.innerHTML = DR_CAL;
+      calBtn.innerHTML = '<span class="ssd-range-ico">' + DR_CAL + "</span>";
       calBtn.title = tc("选择日期", "Pick a date");
       calBtn.setAttribute("aria-haspopup", "dialog");
       calBtn.setAttribute("aria-expanded", "false");

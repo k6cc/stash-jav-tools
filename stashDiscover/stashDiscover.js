@@ -9339,15 +9339,20 @@
   // 性别，按未知丢弃等于把演员全丢了。
   // on=false 时只统计、不剪枝（演员页发现 tab 的性别豁免，见 genderFilterActiveForItem）。
   function scenePerfList(sc, on) {
-    var out = [], skipped = 0;
+    var out = [], skipped = 0, skippedNames = [];
     (sc.performers || []).forEach(function (p) {
       var pf = p && p.performer;
       if (!pf || !pf.id) return;
       var g = String(pf.gender || "").toUpperCase();
-      if (on !== false && g && !genderAllowed(g)) { skipped++; return; }
+      if (on !== false && g && !genderAllowed(g)) {
+        skipped++;
+        // 名字留着给入库预览的悬停 title（行内只报位数）
+        if (pf.name) skippedNames.push(pf.name);
+        return;
+      }
       out.push({ id: pf.id, name: pf.name || "", images: pf.images || [], gender: g });
     });
-    return { list: out, skipped: skipped };
+    return { list: out, skipped: skipped, skippedNames: skippedNames };
   }
 
   // 演员页的「发现」tab 是「给这个人补片」。当他本身的性别不在偏好里（含未知），
@@ -9435,7 +9440,8 @@
           item: item, endpoint: endpoint, scene: sc,
           perf: { idx: perf.idx, plan: perf.plan || [], linked: linked,
                   create: toCreate, ambiguous: ambiguous,
-                  skippedGender: perfList.skipped, genderFilterOn: genderOn },
+                  skippedGender: perfList.skipped, genderFilterOn: genderOn,
+                  skippedNames: perfList.skippedNames || [] },
           tags: { hit: tHit, create: tNew },
           studio: studio,
           urls: sceneUrlParts(item, sc),
@@ -9581,14 +9587,24 @@
     return sel;
   }
 
-  // 行内的计数提示会被窄屏压成省略号，鼠标停一下要能看到原值（用户 2026-11-30）。
-  // 三个档位与行内提示同口径：已有 / 新建 / 跳过，跳过为 0 时不写这一档
-  // （演员的跳过是性别偏好剪掉的位数，标签没有这一档）。
-  function impCountTitle(have, create, skip) {
-    return tc(
-      "已有 " + have + " · 新建 " + create + (skip ? " · 跳过 " + skip : ""),
-      have + " existing · " + create + " to create" + (skip ? " · " + skip + " skipped" : "")
-    );
+  // 行内提示只有数字，鼠标停一下要看的是「到底是哪几个」（用户 2026-11-30）。
+  // 固定三段：已有 / 新建 / 跳过，空段不写；名字超过 12 个就截断并注明总数。
+  // 换行标题在 Chrome 里按多行显示，正好一段一行。
+  var IMP_TITLE_CAP = 12;
+  function impNameGroup(zhLabel, enLabel, names) {
+    names = (names || []).filter(Boolean);
+    if (!names.length) return null;
+    var more = names.length - IMP_TITLE_CAP;
+    var head = names.slice(0, IMP_TITLE_CAP);
+    return {
+      zh: zhLabel + "：" + head.join("、") + (more > 0 ? " 等 " + names.length + " 位" : ""),
+      en: enLabel + ": " + head.join(", ") + (more > 0 ? " (+" + more + " more)" : ""),
+    };
+  }
+  function impNamesTitle(groups) {
+    var zh = [], en = [];
+    groups.forEach(function (g) { if (g) { zh.push(g.zh); en.push(g.en); } });
+    return zh.length ? tc(zh.join("\n"), en.join("\n")) : "";
   }
 
   function openSceneImportDialog(draft, btn) {
@@ -9760,7 +9776,17 @@
       checked: prefs.performers !== "none",
       node: perfWrap,
     });
-    perfRow.row.title = impCountTitle(draft.perf.linked, draft.perf.create, draft.perf.skippedGender || 0);
+    // 悬停看名单：已有 / 新建各是谁，被性别偏好剪掉的也算一段
+    var perfLinkedNames = [], perfNewNames = [];
+    draft.perf.plan.forEach(function (it) {
+      if (it.how === "id" || it.how === "name" || it.how === "alias") perfLinkedNames.push(it.name);
+      else perfNewNames.push(it.name);
+    });
+    perfRow.row.title = impNamesTitle([
+      impNameGroup("已有", "Existing", perfLinkedNames),
+      impNameGroup("新建", "New", perfNewNames),
+      impNameGroup("跳过", "Skipped", draft.perf.skippedNames),
+    ]);
     list.appendChild(perfRow.row);
     refreshPerfHint();
     if (draft.perf.ambiguous) {
@@ -9807,7 +9833,11 @@
       checked: prefs.tags !== "none",
       node: tagWrap,
     });
-    tagRow.row.title = impCountTitle(draft.tags.hit.length, draft.tags.create.length, 0);
+    // 标签只有两种结局，没有跳过段
+    tagRow.row.title = impNamesTitle([
+      impNameGroup("已有", "Existing", draft.tags.hit.map(function (x) { return x.name; })),
+      impNameGroup("新建", "New", draft.tags.create),
+    ]);
     list.appendChild(tagRow.row);
     refreshTagHint();
 

@@ -6334,8 +6334,9 @@
       foot.className = "ssd-tagf-foot";
       var hint = document.createElement("span");
       hint.className = "ssd-tagf-hint";
-      hint.textContent = tc("点击切换：必须有/排除/取消",
-        "Tap to cycle: must have / exclude / off");
+      // 文案只说到「点一下就切换」，三种状态的图例交给行首那个 +/✓/− 标记
+      // 和行内说明（原来「必须有/排除/取消」占了半行，用户 2026-11-29 要精简）
+      hint.textContent = tc("点击标签切换", "Tap a tag to cycle");
       foot.appendChild(hint);
       clearBtn = document.createElement("button");
       clearBtn.type = "button";
@@ -6469,7 +6470,9 @@
       }
       list.scrollTop = keep;
       allBox.checked = !!rules.all;
-      clearBtn.hidden = !tfActive(rules);
+      // 用 visibility 而不是 hidden：隐藏时仍占着那 26px，否则底部这一条会
+      // 随「清除」的显隐忽高忽低（用户 2026-11-29）
+      clearBtn.style.visibility = tfActive(rules) ? "" : "hidden";
       if (remote) {
         var localKeys = Object.create(null);
         items.forEach(function (t) { localKeys[t.key] = true; });

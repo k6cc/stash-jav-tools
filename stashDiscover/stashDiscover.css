@@ -463,18 +463,43 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   border-top-right-radius: var(--radius-sm, .25rem) !important;
   border-bottom-right-radius: var(--radius-sm, .25rem) !important;
 }
-.ssd-tab-pane .filtered-list-toolbar .page-size-selector select.form-control,
-.ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel {
+/* 4) 高度：主题对工具栏按钮统一 height:2.2rem(=30.79)，偏对「每页个数」和
+   「排序」组各自写了 height:30px !important（09_buttons 的 .page-size-selector
+   select、04_filters 的 [data-stash-filter] .sort-by-select .btn），一排按钮
+   高低差 0.8px，看着像锯齿。桌面端把这俩抬回 2.2rem，整排同高；
+   窄屏不动 —— 那边主题本来就把它们放大成 40/44px 的触屏尺寸。 */
+@media (min-width: 901px) {
+  body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .page-size-selector select,
+  body.stash-liquid-glass .ssd-tab-pane [data-stash-filter] .sort-by-select .btn.btn-secondary,
+  /* 上面那条 `[data-stash-filter]` 是主题给别处（非插件 tab）写的分支，插件 tab
+     里没有这个属性，真正命中排序组的是主题下面那条 .filtered-list-toolbar 版本，
+     所以这里也得照样压一遍（特异性 6 > 5） */
+  body.stash-liquid-glass .ssd-tab-pane .filtered-list-toolbar .sort-by-select .btn.btn-secondary {
+    height: 2.2rem !important;
+  }
+}
+/* 「每页个数」不补箭头：主题自己的 .page-size-selector::after 已经画了一个 v
+   （09_buttons.css，right:.45rem），再补一对三角就和它叠成「双三角 + v」，
+   select 的 appearance 也被主题设成 none 了，无主题时原生箭头本来就在
+   —— 上一轮补的那两条已撤回（用户 2026-11-29）。
+   「近 N 天」仍是 select 自带箭头，主题用 background 简写把它清了，得补。 */
+.ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel,
+/* hover/focus 也得补一份：主题那条 :hover 是 background: var(--glass-bg-strong)
+   !important 的简写，会把 background-image 一起重置 → 箭头消失；移开时背景位置
+   又从 0% 0% 过渡回 calc(100% - 2px) 50%，看着像从左侧滑回来（用户 2026-11-29） */
+.ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel:hover,
+.ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel:focus,
+body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel:hover,
+body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel:focus {
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4.95 10' fill='%23fff'><polygon points='1.41 4.67 2.48 3.18 3.54 4.67 1.41 4.67'/><polygon points='3.54 5.33 2.48 6.82 1.41 5.33 3.54 5.33'/></svg>") !important;
   background-repeat: no-repeat !important;
   background-position: calc(100% - 2px) 50% !important;
   background-size: auto !important;
+  /* 主题的 transition 简写了 background，连位置一起过渡；只留颜色类属性 */
+  transition-property: background-color, border-color, color, box-shadow !important;
 }
-/* 右内边距 = 箭头占位：每页个数照原生 .75rem；发行时间文案长（英文要
-   「Past 180 days」），留 26px，主题的 1.5rem 会把它压回去，这里写明 */
-.ssd-tab-pane .filtered-list-toolbar .page-size-selector select.form-control {
-  padding-right: .75rem !important;
-}
+/* 右内边距 = 箭头占位：发行时间文案长（英文要「Past 180 days」），留 26px，
+   主题的 1.5rem 会把它压回去，这里写明 */
 .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-sel {
   padding-right: 26px !important;
 }
@@ -5495,11 +5520,13 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   justify-content: center;
 }
 .ssd-tab-pane .btn.ssd-tagf-btn > svg { width: 15px; height: 15px; }
-/* 「刷新」纯图标（用户 2026-11-26）：33px 见方，与旁边的视图切换按钮同宽 */
+/* 「刷新」纯图标（用户 2026-11-26）：33px 见方，与旁边的视图切换按钮同宽。
+   不写 min-height —— 主题给工具栏 .btn-secondary 的 height:2.2rem(=30.8) 没有
+   !important，本来能接管；这里一写 min-height，主题下就只剩它一个 33，其它
+   全是 31（用户 2026-11-29 要求拉齐） */
 .ssd-tab-pane .btn.ssd-tab-refresh {
   width: 33px;
   height: 33px;
-  min-height: 33px;
   padding: 0;
   display: inline-flex;
   align-items: center;
@@ -5707,7 +5734,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   cursor: pointer;
 }
 .ssd-tagf-clear:hover { border-color: rgba(127, 127, 127, 0.9); background: rgba(127, 127, 127, 0.14); }
-.ssd-tagf-clear[hidden] { display: none; }
+/* 「清除」显隐走 visibility: hidden（JS 侧），按钮仍占位，底部这条不会忽高忽低 */
 
 /* 发现页工具栏：与多选入口、下拉同一套外观（34px 高、8px 圆角）。
    标签按钮也只剩图标（用户 2026-11-26），34px 见方，靠 title 说明用途 */

@@ -207,6 +207,16 @@
         out.primary = cs(card.lastChild).backgroundColor;
         if (c.color) out.text = c.color;
       } finally { box.remove(); }
+      // 主题自带强调色变量时优先用它（Refract: --accent #f97316 / --accent-rgb）。
+      // 只看 .btn-primary 的背景会拿到主题的半透明 --accent-tint，over 到卡片底
+      // 上又淡又灰，整个发现页的主色跟着发灰（用户 2026-11-29）。
+      // 变量取不到时才退回刚才采到的按钮底色。
+      try {
+        const accent = (cs(b).getPropertyValue("--accent") || cs(h).getPropertyValue("--accent") || "").trim();
+        const accentRgb = (cs(b).getPropertyValue("--accent-rgb") || cs(h).getPropertyValue("--accent-rgb") || "").trim();
+        if (parse(accent)) out.primary = accent;
+        else if (/^\d{1,3}[\s,]+\d{1,3}[\s,]+\d{1,3}$/.test(accentRgb)) out.primary = "rgb(" + accentRgb + ")";
+      } catch (_) {}
       return out;
     }
     function compute() {

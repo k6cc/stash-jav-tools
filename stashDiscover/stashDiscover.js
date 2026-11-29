@@ -9581,6 +9581,16 @@
     return sel;
   }
 
+  // 行内的计数提示会被窄屏压成省略号，鼠标停一下要能看到原值（用户 2026-11-30）。
+  // 三个档位与行内提示同口径：已有 / 新建 / 跳过，跳过为 0 时不写这一档
+  // （演员的跳过是性别偏好剪掉的位数，标签没有这一档）。
+  function impCountTitle(have, create, skip) {
+    return tc(
+      "已有 " + have + " · 新建 " + create + (skip ? " · 跳过 " + skip : ""),
+      have + " existing · " + create + " to create" + (skip ? " · " + skip + " skipped" : "")
+    );
+  }
+
   function openSceneImportDialog(draft, btn) {
     closeImportDialog();
     var prefs = dpImport.scene();
@@ -9750,6 +9760,7 @@
       checked: prefs.performers !== "none",
       node: perfWrap,
     });
+    perfRow.row.title = impCountTitle(draft.perf.linked, draft.perf.create, draft.perf.skippedGender || 0);
     list.appendChild(perfRow.row);
     refreshPerfHint();
     if (draft.perf.ambiguous) {
@@ -9796,6 +9807,7 @@
       checked: prefs.tags !== "none",
       node: tagWrap,
     });
+    tagRow.row.title = impCountTitle(draft.tags.hit.length, draft.tags.create.length, 0);
     list.appendChild(tagRow.row);
     refreshTagHint();
 

@@ -2437,6 +2437,11 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
      压到 logo 一点无妨。 */
   top: 2px;
   left: 2px;
+  /* 宽度必须由内容决定：有的主题按 [class*="badge"] 给导航角标补 right 定位，
+     absolute 上 left+right 同时有值就按两边撑开，数字角标会被拉成一条横杠
+     （sticky 实测 15px → 65px）。width:max-content 让 right 失效，覆盖在左。 */
+  width: max-content;
+  right: auto;
   z-index: 2;
   min-width: 15px;
   height: 15px;

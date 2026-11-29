@@ -4985,8 +4985,10 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 .ssd-dp-selbar { display: none; }
 
 .ssd-dp-selicon {
-  width: 32px;
-  height: 32px;
+  /* 34 × 34：与常态工具栏那一排同高（搜索框 34.8、标签 34、下拉 34.1、多选入口 34）。
+     原先 32，缩在一排 34 里看得出来矮一截（用户 2026-11-29 定：一起拉到 34） */
+  width: 34px;
+  height: 34px;
   flex: 0 0 auto;
   padding: 0;
   display: inline-flex;
@@ -5023,7 +5025,8 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 .ssd-dp-selprog { font-size: 13px; color: var(--sx-acc); }
 
 .ssd-dp-selact {
-  height: 32px;
+  /* 同 selicon：与常态工具栏控件同高 34 */
+  height: 34px;
   padding: 0 12px;
   flex: 0 0 auto;
   border-radius: 7px;

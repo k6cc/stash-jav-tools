@@ -39,6 +39,290 @@
     "fansdb.cc": "FansDB",
   };
 
+  // ═══ Theme tokens (suiteTheme) ═══════════════════════════════════════════
+  // 颜色取自 Stash 当前展示的任何主题：无主题时从页面（背景/卡片/文本/静音文
+  // 本/主按钮）按 WCAG 对比度推算，面板自然融入 Stash 深色、浅色或自定义
+  // CSS；Flexoki 主题插件启用时直接用其精确值。语义色（红=危险、绿=成功、
+  // 黄=提醒、蓝=链接/信息）保留 Flexoki 色相并明暗适配：形状 3:1、文本 4.5:1。
+  //   T = suiteTheme({ id, scope, extra })  scope: 插件根选择器
+  //   T.start()   写入 scope { --sx-*: ... }，主题变化时重写
+  //   T.t         当前 token（#RRGGBB）
+  //   T.mode      "flexoki" | "dark" | "light"
+  //   T.on(fn)    主题变化回调
+  function suiteTheme(o) {
+    o = o || {};
+    const FLEX = {
+      bg: "#100F0F", bg2: "#1C1B1A", ui: "#282726", ui2: "#343331", ui3: "#403E3C", raise: "#2D2C2A", edge: "#48463F",
+      line: "#0D0C0C", line2: "#0B0A0A", deep: "#000000", slab: "#232120",
+      tx3: "#575653", tx2b: "#6F6E69", tx2: "#878580", tx1b: "#B7B5AC", tx: "#CECDC3", hi: "#E6E4D9", grey: "#9F9D96",
+      paper: "#FFFCF0", on: "#100F0F", acc: "#DA702C", "acc-tx": "#100F0F",
+    };
+    // 每个色相: [base 400, pressed 600, text 300, tint 200, deep 700]
+    const HUES = {
+      re: ["#D14D41", "#AF3029", "#E8705F", "#F89A8A", "#942822"], or: ["#DA702C", "#BC5215", "#EC8B49", "#F9AE77", "#9D4310"],
+      ye: ["#D0A215", "#AD8301", "#DFB431", "#ECCB60", "#8E6B01"], gr: ["#879A39", "#66800B", "#A9BA5A", "#BEC97E", "#536907"],
+      cy: ["#3AA99F", "#24837B", "#5ABDAC", "#87D3C3", "#1C6C66"], bl: ["#4385BE", "#205EA6", "#66A0C8", "#92BFDB", "#1A4F8C"],
+      pu: ["#8B7EC8", "#5E409D", "#A699D0", "#C4B9E0", "#4F3685"], ma: ["#CE5D97", "#A02F6F", "#E47DA8", "#F4A4C2", "#87285E"],
+    };
+    Object.keys(HUES).forEach((h) => { const v = HUES[h]; FLEX[h] = v[0]; FLEX[h + "-d"] = v[1]; FLEX[h + "-tx"] = v[2]; FLEX[h + "-l"] = v[3]; });
+    const STASH = { bg: "#202B33", surface: "#30404D", text: "#F5F8FA", muted: "#BFCCD6", primary: "#137CBD" };
+    const SHADOW = (k) => {
+      const a = (x) => "rgba(0,0,0," + +(x * k).toFixed(3) + ")";
+      return { sh: "0 1px 0 " + a(0.7) + ", 0 12px 24px -10px " + a(0.65), float: "0 1px 0 " + a(0.7) + ", 0 20px 50px -12px " + a(0.75),
+               well: "inset 0 2px 5px " + a(0.5) };
+    };
+
+    function parse(s) {
+      if (Array.isArray(s)) return s;
+      s = String(s || "").trim().toLowerCase();
+      if (s === "transparent") return [0, 0, 0, 0];
+      let m = /^#([0-9a-f]{3,8})$/.exec(s);
+      if (m) {
+        let h = m[1];
+        if (h.length === 3 || h.length === 4) h = h.split("").map((c) => c + c).join("");
+        if (h.length !== 6 && h.length !== 8) return null;
+        const n = (i) => parseInt(h.slice(i, i + 2), 16);
+        return [n(0), n(2), n(4), h.length === 8 ? n(6) / 255 : 1];
+      }
+      m = /^rgba?\(([^)]*)\)$/.exec(s);
+      if (m) {
+        const p = m[1].split(/[\s,/]+/).filter(Boolean);
+        if (p.length < 3) return null;
+        const ch = (v) => (/%$/.test(v) ? parseFloat(v) * 2.55 : parseFloat(v));
+        const al = p[3] === undefined ? 1 : /%$/.test(p[3]) ? parseFloat(p[3]) / 100 : parseFloat(p[3]);
+        const out = [ch(p[0]), ch(p[1]), ch(p[2]), al];
+        return out.some((x) => isNaN(x)) ? null : out;
+      }
+      m = /^color\(srgb\s+([^)]*)\)$/.exec(s);
+      if (m) {
+        const p = m[1].split(/[\s/]+/).filter(Boolean).map(parseFloat);
+        return p.length >= 3 && !p.some(isNaN) ? [p[0] * 255, p[1] * 255, p[2] * 255, p[3] === undefined ? 1 : p[3]] : null;
+      }
+      return null;
+    }
+    const clamp = (x) => Math.max(0, Math.min(255, Math.round(x)));
+    const hex = (c) => { c = parse(c); return c ? "#" + c.slice(0, 3).map((x) => clamp(x).toString(16).padStart(2, "0")).join("").toUpperCase() : null; };
+    const over = (c, base) => { c = parse(c); base = parse(base); const a = c[3]; return [0, 1, 2].map((i) => c[i] * a + base[i] * (1 - a)).concat(1); };
+    const mix = (a, b, w) => { a = parse(a); b = parse(b); return hex([0, 1, 2].map((i) => a[i] + (b[i] - a[i]) * w)); };
+    function lum(c) {
+      c = parse(c);
+      const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+      return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]);
+    }
+    const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+    function fit(c, against, ratio, dark) {
+      const to = dark ? "#FFFFFF" : "#000000", worst = (x) => Math.min.apply(null, against.map((b) => contrast(x, b)));
+      let out = hex(c);
+      for (let i = 1; i <= 25 && worst(out) < ratio; i++) out = mix(c, to, i * 0.04);
+      return out;
+    }
+
+    function derive(s) {
+      s = s || {};
+      const pick = (v, d) => { const c = parse(v); return c && c[3] > 0 ? c : parse(d); };
+      const bg = hex(over(pick(s.bg, STASH.bg), "#000000"));
+      let tx = hex(over(pick(s.text, STASH.text), bg));
+      const dark = lum(bg) < lum(tx) || (lum(bg) < 0.18 && contrast(bg, tx) < 3);
+      if (contrast(tx, bg) < 4.5) tx = dark ? "#F5F8FA" : "#1C2127";
+      let ui = hex(over(pick(s.surface, parse(s.bg) ? bg : STASH.surface), bg));
+      if (contrast(ui, bg) < 1.04 || contrast(ui, bg) > 3 || (dark ? lum(ui) < lum(bg) : false)) ui = mix(bg, tx, dark ? 0.07 : 0.035);
+      if (!dark && contrast(ui, bg) < 1.04) ui = bg;
+      const t = { bg, ui, tx };
+      t.bg2 = dark ? mix(bg, ui, 0.5) : mix(ui, tx, 0.04);
+      t.ui2 = mix(ui, tx, dark ? 0.075 : 0.06);
+      t.ui3 = mix(ui, tx, dark ? 0.145 : 0.13);
+      const bd = parse(s.border);
+      if (bd && bd[3] > 0) { const b = hex(over(bd, ui)), r = contrast(b, ui); if (r > 1.1 && r < 3) t.ui3 = b; }
+      t.raise = dark ? mix(ui, tx, 0.03) : mix(ui, "#FFFFFF", 0.5);
+      t.edge = dark ? mix(ui, tx, 0.19) : mix(ui, "#FFFFFF", 0.7);
+      t.line = dark ? mix(bg, "#000000", 0.19) : mix(ui, tx, 0.2);
+      t.line2 = dark ? mix(bg, "#000000", 0.31) : mix(ui, tx, 0.22);
+      t.deep = dark ? "#000000" : mix(ui, tx, 0.25);
+      t.slab = dark ? mix(bg, tx, 0.07) : mix(bg, tx, 0.1);
+      t.hi = mix(tx, dark ? "#FFFFFF" : "#000000", 0.45);
+      t.tx1b = mix(tx, ui, 0.14);
+      const mu = parse(s.muted);
+      let tx2 = mix(tx, ui, 0.43);
+      if (mu && mu[3] > 0) { const m = hex(over(mu, ui)); if (contrast(m, ui) < contrast(tx, ui) * 0.92) tx2 = m; }
+      t.tx2 = fit(tx2, [ui, bg], 4.5, dark);
+      t.tx2b = mix(tx, ui, 0.57);
+      t.tx3 = mix(tx, ui, 0.66);
+      t.grey = fit(mix(tx, ui, 0.3), [ui, bg], 4.5, dark);
+      t.paper = FLEX.paper;
+      t.on = dark ? mix(bg, "#000000", 0.4) : "#FFFFFF";
+      Object.keys(HUES).forEach((h) => {
+        const v = HUES[h];
+        t[h] = fit(dark ? v[0] : v[1], [ui, bg], 3, dark);
+        t[h + "-d"] = dark ? v[1] : mix(t[h], "#000000", 0.2);
+        t[h + "-tx"] = fit(dark ? v[2] : v[1], [ui, bg], 4.5, dark);
+        t[h + "-l"] = fit(dark ? v[3] : v[4], [ui, bg], 4.5, dark);
+      });
+      const pr = parse(s.primary);
+      t.acc = pr && pr[3] > 0 ? fit(hex(over(pr, ui)), [ui], 3, dark) : t.or;
+      // 采样主色过暗（黑色系主题）→ 退回橙色，避免「加入库」等主按钮变黑（用户 2026-10-25）
+      if (lum(t.acc) < 0.09) t.acc = t.or;
+      // acc 在 HUES 循环之外单独赋值，`-d`（hover 深色）必须同处补齐：
+      // 缺它 → `.ssd-dp-btn.primary:hover` 的 background 计算为透明，
+      // 按钮 hover 时"发白变灰"（用户 2026-10-27 实测「全部已读」）
+      t["acc-d"] = mix(t.acc, "#000000", dark ? 0.2 : 0.14);
+      // 半透明主色底上的文字（tonal 按钮：搜索资源 / 详情 / 取关）。纯主色在
+      // 深色主题下对「13% 主色 + 深底」只有 3:1 上下，读起来发暗；dark 时混白
+      // 提到 4.5:1，light 时主色本身已够，直接沿用（用户 2026-11-05）。
+      t["acc-l"] = dark ? fit(mix(t.acc, "#FFFFFF", 0.25), [ui, bg], 4.5, true) : t.acc;
+      // 主按钮文字色（用户 2026-11-05）：对齐原生 .btn-primary —— 默认白字，
+      // 只有主色浅到白字读不清（< 3:1，例如浅黄/浅青主色）才换深墨色。
+      // 不能再拿 t.on 当深色候选：它在 light 主题下就等于 #FFF，于是只有
+      // 「白」与「白」两个分支，浅主色会掉成白底白字。
+      const accWhite = contrast(t.acc, "#FFFFFF");
+      const accInk = dark ? t.on : t.tx;
+      t["acc-tx"] = accWhite >= 3 || accWhite >= contrast(t.acc, accInk) ? "#FFFFFF" : accInk;
+      return t;
+    }
+
+    function tokensCss(t, mode, scope) {
+      const k = mode === "light" ? 0.3 : 1, sh = SHADOW(k);
+      const lines = Object.keys(t).map((n) => "--sx-" + n + ": " + t[n] + ";");
+      lines.push("--sx-k: " + k + ";", "--sx-sh: " + sh.sh + ";", "--sx-float: " + sh.float + ";", "--sx-well: " + sh.well + ";",
+                 "--sx-scheme: " + (mode === "light" ? "light" : "dark") + ";");
+      return (scope || ":root") + " {\n  " + lines.join("\n  ") + "\n}";
+    }
+
+    const T = { t: Object.assign({}, FLEX), mode: "flexoki", FLEX, HUES, STASH, parse, hex, over, mix, lum, contrast, fit, derive, tokensCss };
+    const subs = [];
+    let el = null, timer = 0, started = false, css = "";
+    T.on = (fn) => { subs.push(fn); return T; };
+
+    function flexokiOn() {
+      try { return !!getComputedStyle(document.documentElement).getPropertyValue("--fx-bg").trim(); } catch (_) { return false; }
+    }
+    function sample() {
+      const out = {};
+      const cs = (e) => getComputedStyle(e);
+      const b = document.body, h = document.documentElement;
+      const hb = parse(cs(h).backgroundColor), bb = b ? parse(cs(b).backgroundColor) : null;
+      let page = hb && hb[3] > 0 ? over(hb, STASH.bg) : null;
+      if (bb && bb[3] > 0) page = over(bb, page || STASH.bg);
+      if (page) out.bg = page;
+      if (b) out.text = cs(b).color;
+      if (!b) return out;
+      const box = document.createElement("div");
+      box.setAttribute("aria-hidden", "true");
+      box.style.cssText = "position:absolute;left:-9999px;top:0;width:10px;height:10px;visibility:hidden;pointer-events:none";
+      box.innerHTML = '<div class="scene-card card"><div class="card"><span class="text-muted">x</span><button type="button" class="btn btn-primary">x</button></div></div>';
+      b.appendChild(box);
+      try {
+        const shell = box.firstChild, card = shell.firstChild, c = cs(card), sh = cs(shell);
+        // 表面色优先取 .scene-card.card：主题常把卡片改成「半透明白铺在页面上」，
+        // 而裸 .card 还是 Stash 的实色 #30404D。取错会让派生的 ui/bg2 比页面实际
+        // 亮两三档（sticky 2026-11-30）。没有主题时 .scene-card 透明，退回 .card。
+        const shBg = parse(sh.backgroundColor);
+        out.surface = shBg && shBg[3] > 0 ? sh.backgroundColor : c.backgroundColor;
+        if (parseFloat(c.borderTopWidth) > 0) out.border = c.borderTopColor;
+        else if (parseFloat(sh.borderTopWidth) > 0) out.border = sh.borderTopColor;
+        out.muted = cs(card.firstChild).color;
+        out.primary = cs(card.lastChild).backgroundColor;
+        if (c.color) out.text = c.color;
+      } finally { box.remove(); }
+      // 主色 = 主题真正画出来的强调色，两条来源按优先级：
+      //   1) 主按钮是「亮底深字」的反相按钮 —— 底色本身就是强调色。sticky 的
+      //      .btn-primary 是 rgba(255,255,255,.92) + color:var(--bg-0)，即把
+      //      页面底色镂空在白色上；它的 --accent 作者标注了 "not used yet"，
+      //      取它会拿到页面上根本不存在的橘红。所以反相按钮优先。
+      //   2) 否则取 --accent / --accent-rgb（Refract）。它主按钮底是半透明
+      //      --accent-tint，直接采下来又淡又灰（2026-11-29）。
+      //   3) 都没有才退回按钮底色。
+      try {
+        const accent = (cs(b).getPropertyValue("--accent") || cs(h).getPropertyValue("--accent") || "").trim();
+        const accentRgb = (cs(b).getPropertyValue("--accent-rgb") || cs(h).getPropertyValue("--accent-rgb") || "").trim();
+        const accentC = parse(accent) ? accent
+          : /^\d{1,3}[\s,]+\d{1,3}[\s,]+\d{1,3}$/.test(accentRgb) ? "rgb(" + accentRgb + ")" : null;
+        // surface 可能是半透明的（sticky 的卡片是 rgba(255,255,255,.04)），
+        // 直接拿来算亮度会得到 1.0，反相按钮判定就失效了。有效表面要 over 到页面底上。
+        const bgRef = out.bg || STASH.bg;
+        const shellBg = out.surface ? hex(over(out.surface, bgRef)) : bgRef;
+        const btnC = out.primary ? hex(over(out.primary, shellBg)) : null;
+        const satOf = (v) => { const c = parse(v); if (!c) return 0; const mx = Math.max(c[0], c[1], c[2]), mn = Math.min(c[0], c[1], c[2]); return mx ? (mx - mn) / mx : 0; };
+        // 反相按钮只出现在暗色页面上（白纸片 + 镂空字）；浅色页面上的亮按钮不适用
+        const reverse = !!(btnC && lum(bgRef) < 0.4 && lum(btnC) >= 0.62 && satOf(btnC) < 0.3);
+        if (reverse) out.primary = btnC;
+        else if (accentC) out.primary = accentC;
+        else if (btnC) out.primary = btnC;
+      } catch (_) {}
+      return out;
+    }
+    function compute() {
+      if (flexokiOn()) {
+        const t = Object.assign({}, FLEX);
+        try {
+          const a = parse(getComputedStyle(document.documentElement).getPropertyValue("--fx-acc").trim());
+          if (a) t.acc = hex(a);
+        } catch (_) {}
+        // FLEX 色板里没有主色的 hover 档。不补的话 --sx-acc-d 为空：
+        // .ssd-dp-btn.primary:hover 退回本色（hover 完全不变色），
+        // .ssd-imp-foot .ssd-btn-primary:hover 退回 --ssd-primary-hover 的绿
+        // #099268（用户 2026-11-30「悬停颜色没跟主题」就是这个）。
+        t["acc-d"] = mix(t.acc, "#000000", 0.2);
+        return { t, mode: "flexoki" };
+      }
+      const t = derive(sample());
+      return { t, mode: lum(t.bg) < lum(t.tx) ? "dark" : "light" };
+    }
+    function apply() {
+      timer = 0;
+      let r;
+      try { r = compute(); } catch (e) { return; }
+      const next = tokensCss(r.t, r.mode, o.scope) + (o.extra ? "\n" + o.extra({ t: r.t, mode: r.mode, mix, fit, contrast }) : "");
+      T.t = r.t; T.mode = r.mode;
+      if (next === css && el && el.isConnected) return;
+      css = next;
+      if (!el || !el.isConnected) {
+        el = document.getElementById((o.id || "suite") + "-sx") || document.createElement("style");
+        el.id = (o.id || "suite") + "-sx";
+        document.head.appendChild(el);
+      }
+      el.textContent = css;
+      subs.forEach((fn) => { try { fn(T); } catch (_) {} });
+    }
+    const soon = () => { if (!timer) timer = setTimeout(apply, 120); };
+    T.refresh = apply;
+    T.start = () => {
+      if (started) return T;
+      started = true;
+      apply();
+      try {
+        const watchLink = (n) => { if (n && n.tagName === "LINK") n.addEventListener("load", soon, { once: true }); };
+        const mo = new MutationObserver((list) => {
+          for (const m of list) {
+            if (m.target === el || (el && el.contains(m.target))) continue;
+            if (m.addedNodes) m.addedNodes.forEach(watchLink);
+            soon();
+          }
+        });
+        mo.observe(document.head, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled", "media", "href", "rel"] });
+        mo.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme", "data-bs-theme", "data-fx-accent"] });
+        if (document.body) mo.observe(document.body, { attributes: true, attributeFilter: ["class", "style", "data-theme", "data-bs-theme"] });
+        document.querySelectorAll('link[rel~="stylesheet"]').forEach((n) => { if (!n.sheet) watchLink(n); });
+        const mq = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
+        if (mq && mq.addEventListener) mq.addEventListener("change", soon);
+      } catch (_) {}
+      return T;
+    };
+    return T;
+  }
+
+  // 作用域从「发现页 + 弹窗」放大到 :root（用户 2026-11-30）：
+  //   1) 弹窗（.ssd-modal）、入库面板（.ssd-imp）挂在 body 上，原来靠一段
+  //      syncModalTheme() 逐个把 token 内联进去（已删），漏一个就掉回 CSS 兜底色
+  //      （入库面板的 --sx-acc-d 就是这么丢的，hover 变成绿色 #099268）；
+  //   2) 演员 / 工作室详情页的「发现」tab 在「发现页」开关关掉时也要开弹窗，
+  //      那时没有任何注入点。
+  // 现在只有这一处生产 token，全站消费。
+  var THEME = suiteTheme({ id: "ssd-dp", scope: ":root" });
+  // 本脚本可能早于 <body>（以及主题样式表）就执行：那时采不到颜色，派生会退回
+  // Stash 默认色板。等 DOM 就绪再启一次同样的 start()（内部有 started 幂等）。
+  if (document.body) THEME.start();
+  else document.addEventListener("DOMContentLoaded", function () { THEME.start(); });
+
   // ─── i18n ────────────────────────────────────────────────────────────────
 
   var _intlLocale = "";
@@ -1036,8 +1320,6 @@
       return { count: (j && j.meta && j.meta.total) || rows.length, performers: rows };
     });
   }
-
-
 
   // ─── Config ───────────────────────────────────────────────────────────────
 
@@ -7418,7 +7700,6 @@
     '<svg data-prefix="fas" data-icon="user" class="svg-inline--fa fa-user fa-icon" role="img" viewBox="0 0 448 512" aria-hidden="true">' +
     '<path fill="currentColor" d="M224 248a120 120 0 1 0 0-240 120 120 0 1 0 0 240zm-29.7 56C95.8 304 16 383.8 16 482.3 16 498.7 29.3 512 45.7 512l356.6 0c16.4 0 29.7-13.3 29.7-29.7 0-98.5-79.8-178.3-178.3-178.3l-59.4 0z"></path></svg>';
 
-
   // Show a hover-only popover under `el`; `buildContent()` returns a Node.
   // The popover is hoverable (mouse can rest on it without hiding) but fully
   // inert — clicks are swallowed so the scene modal never opens.
@@ -7710,167 +7991,6 @@
     _modalNav = { list: [], idx: -1 };
   }
 
-  // 弹窗挂在 body 上，不在 .ssd-dp-page 的作用域里，CSS 那份 --sx-* 是 flexoki
-  // 兜底值（实测拿到 #282726 / #DA702C，跟当前主题无关）。打开时把主题值从
-  // 发现页、退而求其次从导航项内联进来 —— 底色、文字、按钮就都跟着主题了
-  // （用户 2026-11-30）。内联优先级最高，不受样式表注入顺序影响。
-  var MODAL_TOKENS = ["--sx-bg", "--sx-bg2", "--sx-ui", "--sx-ui2", "--sx-ui3", "--sx-edge", "--sx-line2",
-    "--sx-tx", "--sx-tx2", "--sx-hi", "--sx-acc", "--sx-acc-d", "--sx-acc-l", "--sx-acc-tx",
-    "--sx-re", "--sx-re-d", "--sx-re-tx", "--sx-gr", "--sx-gr-tx", "--sx-k"];
-  function syncModalTheme(el) {
-    if (!el) return;
-    var src = document.querySelector(".ssd-dp-page") || document.querySelector(".ssd-nav-item");
-    var got = 0;
-    if (src) {
-      var cs = getComputedStyle(src);
-      MODAL_TOKENS.forEach(function (k) {
-        var v = cs.getPropertyValue(k);
-        if (v && v.trim()) { el.style.setProperty(k, v.trim()); got++; }
-      });
-    }
-    // 一份 token 都没读到 = discover.js 没注入（「发现页」在设置里关掉时它整个
-    // 不加载），演员 / 工作室详情页的「发现」tab 照样能开这个弹窗 —— 那时自己
-    // 采一遍原生 DOM 派生最小 token 集，弹窗才不会掉回 CSS 里的 flexoki 兜底色。
-    if (got >= 6) return;
-    var fb = sampleOwnTheme();
-    if (!fb) return;
-    Object.keys(fb).forEach(function (k) { el.style.setProperty(k, fb[k]); });
-  }
-
-  // ─── 自带主题采样（discover.js 缺席时用，用户 2026-11-30）────────────────
-  // 与 discover.js derive() 同一套比例，颜色工具是它的最小子集。只在
-  // 「读不到任何 --sx-*」时执行，所以平时不开销。
-  function fxParse(s) {
-    if (!s) return null;
-    s = String(s).trim();
-    var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
-    if (m) {
-      var h = m[1];
-      if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
-      return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
-    }
-    m = /^rgba?\(([^)]+)\)$/i.exec(s);
-    if (!m) return null;
-    var p = m[1].split(/[,/\s]+/).filter(function (x) { return x !== ""; });
-    if (p.length < 3) return null;
-    var a = p.length > 3 ? parseFloat(p[3]) : 1;
-    return [parseFloat(p[0]), parseFloat(p[1]), parseFloat(p[2]), isNaN(a) ? 1 : a];
-  }
-  function fxOver(fg, bg) {
-    var a = fg[3] === undefined ? 1 : fg[3];
-    return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a), 1];
-  }
-  function fxHex(c) {
-    return "#" + c.slice(0, 3).map(function (v) {
-      var s = Math.max(0, Math.min(255, Math.round(v))).toString(16);
-      return s.length < 2 ? "0" + s : s;
-    }).join("");
-  }
-  function fxMix(a, b, t) {
-    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, 1];
-  }
-  function fxLum(c) {
-    var f = function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
-    return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]);
-  }
-  function fxContrast(a, b) {
-    var x = fxLum(a), y = fxLum(b);
-    return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
-  }
-  function fxSat(c) {
-    var mx = Math.max(c[0], c[1], c[2]), mn = Math.min(c[0], c[1], c[2]);
-    return mx ? (mx - mn) / mx : 0;
-  }
-  // 采样点与 discover.js 的 sample() 完全一致：页面底 / .scene-card.card 表面 /
-  // 卡片文字 / 卡片里的 .btn-primary。读不到主按钮色时才退回 --primary。
-  function sampleOwnTheme() {
-    try {
-      var h = document.documentElement, b = document.body;
-      if (!b) return null;
-      var page = fxParse(getComputedStyle(h).backgroundColor) || [32, 32, 32, 1];
-      page = fxOver(page, [32, 32, 32, 1]);
-      var bb = fxParse(getComputedStyle(b).backgroundColor);
-      if (bb && bb[3] > 0) page = fxOver(bb, page);
-
-      var box = document.createElement("div");
-      box.setAttribute("aria-hidden", "true");
-      box.style.cssText = "position:absolute;left:-9999px;top:0;width:10px;height:10px;" +
-        "visibility:hidden;pointer-events:none";
-      box.innerHTML = '<div class="scene-card card"><div class="card"><span class="text-muted">x</span>' +
-        '<button type="button" class="btn btn-primary">x</button></div></div>';
-      b.appendChild(box);
-      var out = null;
-      try {
-        var shell = box.firstChild, card = shell.firstChild;
-        var scs = getComputedStyle(shell), ccs = getComputedStyle(card);
-        var shBg = fxParse(scs.backgroundColor), cardBg = fxParse(ccs.backgroundColor);
-        var surf = shBg && shBg[3] > 0 ? shBg : (cardBg && cardBg[3] > 0 ? cardBg : null);
-        // 文字色可能是半透明的（sticky body = rgba(255,255,255,.95)），先合到面上
-        var tx = fxParse(ccs.color) || fxParse(getComputedStyle(b).color) || [221, 221, 221, 1];
-        tx = fxOver(tx, [221, 221, 221, 1]);
-        var dark = fxLum(page) < fxLum(tx);
-        var ui = fxOver(surf || page, page);
-        tx = fxOver(tx, ui);
-        // 卡片面几乎等于页面底（暗色主题常见）时，按 7% 提一档，和 derive() 同款
-        if (fxContrast(ui, page) < 1.04 || fxContrast(ui, page) > 3 ||
-            (dark && fxLum(ui) < fxLum(page))) ui = fxMix(page, tx, dark ? 0.07 : 0.035);
-        if (!dark && fxContrast(ui, page) < 1.04) ui = page;
-
-        // 卡片描边比「按文字混出来的 ui3」更准（sticky 的卡片边框就是这个色）
-        var ui3 = fxMix(ui, tx, dark ? 0.145 : 0.13);
-        var bd = null;
-        if (parseFloat(ccs.borderTopWidth) > 0) bd = fxParse(ccs.borderTopColor);
-        if ((!bd || bd[3] === 0) && parseFloat(scs.borderTopWidth) > 0) bd = fxParse(scs.borderTopColor);
-        if (bd && bd[3] > 0) {
-          var bcol = fxOver(bd, ui), rc = fxContrast(bcol, ui);
-          if (rc > 1.1 && rc < 3) ui3 = bcol;
-        }
-
-        var btnBg = fxParse(getComputedStyle(card.lastChild).backgroundColor);
-        var acc = null;
-        if (btnBg) {
-          var btnC = fxOver(btnBg, ui);
-          // 反相按钮（sticky 的白底深字）当强调色；否则按钮色本身就是强调色
-          if ((fxLum(ui) < 0.4 && fxLum(btnC) >= 0.62 && fxSat(btnC) < 0.3) ||
-              fxContrast(btnC, ui) >= 2.2) acc = btnC;
-        }
-        if (!acc) {
-          var pr = fxParse(String(getComputedStyle(h).getPropertyValue("--primary") || "").trim());
-          if (pr) acc = fxOver(pr, ui);
-        }
-        if (!acc || fxLum(acc) < 0.09) acc = [218, 112, 44, 1];
-
-        out = {
-          "--sx-bg": fxHex(page),
-          "--sx-bg2": fxHex(dark ? fxMix(page, ui, 0.5) : fxMix(ui, tx, 0.04)),
-          "--sx-ui": fxHex(ui),
-          "--sx-ui2": fxHex(fxMix(ui, tx, dark ? 0.075 : 0.06)),
-          "--sx-ui3": fxHex(ui3),
-          "--sx-edge": fxHex(dark ? fxMix(ui, tx, 0.19) : fxMix(ui, [255, 255, 255, 1], 0.7)),
-          "--sx-line2": fxHex(dark ? fxMix(page, [0, 0, 0, 1], 0.31) : fxMix(ui, tx, 0.22)),
-          "--sx-tx": fxHex(tx),
-          "--sx-tx2": fxHex(fxMix(tx, ui, 0.43)),
-          "--sx-hi": fxHex(fxMix(tx, dark ? [255, 255, 255, 1] : [0, 0, 0, 1], 0.45)),
-          "--sx-acc": fxHex(acc),
-          "--sx-acc-d": fxHex(fxMix(acc, [0, 0, 0, 1], dark ? 0.2 : 0.14)),
-          "--sx-acc-l": fxHex(dark ? fxMix(acc, [255, 255, 255, 1], 0.25) : acc),
-          "--sx-acc-tx": fxContrast(acc, [255, 255, 255, 1]) >= 3
-            ? "#ffffff"
-            : fxHex(dark ? fxMix(page, [0, 0, 0, 1], 0.4) : tx),
-          "--sx-re": dark ? "#d14d41" : "#af3029",
-          "--sx-re-d": "#af3029",
-          "--sx-re-tx": dark ? "#e8705f" : "#af3029",
-          "--sx-gr": dark ? "#879a39" : "#66800b",
-          "--sx-gr-tx": dark ? "#a0b14a" : "#4f6a00",
-          "--sx-k": dark ? "1" : "0.3",
-        };
-      } finally { box.remove(); }
-      return out;
-    } catch (e) {
-      return null;
-    }
-  }
-
   // 关闭叉：`&times;` 的字形墨迹比按钮中心低 3px（20px 字号在 34px 方框里实测
   // 按钮中心 57 / 墨迹中心 60），换 SVG 才像素级居中（用户 2026-11-30）。
   var MODAL_X_SVG = '<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" ' +
@@ -7892,7 +8012,6 @@
 
     var modal = document.createElement("div");
     modal.className = "ssd-modal";
-    syncModalTheme(modal);
     // F2：读屏与键盘用户要能识别这是一个对话框（C5 无鼠标回归里发现的缺口）
     modal.setAttribute("role", "dialog");
     modal.setAttribute("aria-modal", "true");
@@ -9458,8 +9577,8 @@
     bindOverlayClose(overlay, closeImportDialog);
     var panel = document.createElement("div");
     panel.className = "ssd-imp";
-    // 面板也挂在 body 上，拿不到 .ssd-dp-page 的 --sx-*（CSS 那份是兜底色）
-    syncModalTheme(panel);
+    // 面板也挂在 body 上：token 现在由主模块挂在 :root，这里继承即可（原来靠
+  // syncModalTheme 内联，已删）
     overlay.appendChild(panel);
 
     var head = document.createElement("div");
@@ -10032,7 +10151,6 @@
     dropSceneFromLists(item);
   }
 
-
   // ─── 演员入库弹窗（§4.1 第二条路径 / §4.2 演员）─────────────────────────
   // 原按钮只提交 name + image + stash_id 三个字段，源上有的其余值全丢。
   // 改成：按 stashId 回源拉全字段（§4.4：Stash 的 scraper 层按 id 抓不可用，
@@ -10297,7 +10415,6 @@
     bindOverlayClose(overlay, closeImportDialog);
     var panel = document.createElement("div");
     panel.className = "ssd-imp ssd-imp-sm";
-    syncModalTheme(panel);
     overlay.appendChild(panel);
 
     var head = document.createElement("div");

@@ -23,6 +23,45 @@
   --ssd-radius: 6px;
 }
 
+/* ─── 主题 token 的兜底值（flexoki 暗色）────────────────────────────────────
+   真值由主模块 stashDiscover.js 的 suiteTheme() 注入，作用域是 :root，注入的
+   <style> 在 head 末尾、比本文件晚，所以会覆盖这里。
+   这组值**不能**写在 .ssd-modal / .ssd-imp 这类具体元素上（2026-11-30 修）：
+   元素上的声明优先级永远高于继承来的 :root 值，弹窗就会一直停在兜底的橙色
+   主色（实测 --sx-acc #DA702C），换什么主题都不跟 —— 用户看到的「hover 颜色
+   没跟随主题」就是它。 */
+:root {
+  --sx-bg: #100F0F;
+  --sx-bg2: #1C1B1A;
+  --sx-ui: #282726;
+  --sx-ui2: #343331;
+  --sx-ui3: #403E3C;
+  --sx-raise: #2D2C2A;
+  --sx-edge: #48463F;
+  --sx-line: #0D0C0C;
+  --sx-line2: #0B0A0A;
+  --sx-deep: #000000;
+  --sx-slab: #232120;
+  --sx-tx: #CECDC3;
+  --sx-tx1b: #B7B5AC;
+  --sx-tx2: #878580;
+  --sx-tx2b: #6F6E69;
+  --sx-tx3: #575653;
+  --sx-hi: #E6E4D9;
+  --sx-grey: #9F9D96;
+  --sx-acc: #DA702C;
+  --sx-acc-d: #BC5215;
+  --sx-acc-l: #EC8B49;
+  --sx-acc-tx: #100F0F;
+  --sx-ma: #CE5D97;
+  --sx-re: #D14D41;
+  --sx-re-d: #AF3029;
+  --sx-re-tx: #E8705F;
+  --sx-gr: #879A39;
+  --sx-gr-tx: #A9BA5A;
+  --sx-k: 1;
+}
+
 /* ─── Tab nav link ───────────────────────────────────────────────────────── */
 
 .ssd-nav-link {
@@ -150,7 +189,7 @@
   font-weight: 600;
   cursor: pointer;
 }
-.ssd-toast-act:hover { background: rgba(255, 255, 255, 0.1); }
+.ssd-toast-act:hover { background: var(--sx-ui2, rgba(255, 255, 255, 0.1)); }
 
 /* 批量入库汇总：三个圆点 + 数字（✓ 成功 / ! 跳过 / ✕ 失败）。
    固定三项，宽度不随结果变——用户明确要求提示条别在结束时突然变长。 */
@@ -491,7 +530,7 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   white-space: nowrap;
   cursor: pointer;
 }
-.ssd-range-item:hover { background: rgba(127, 127, 127, 0.16); }
+.ssd-range-item:hover { background: var(--sx-ui2, color-mix(in srgb, var(--sx-tx) 10%, transparent)); }
 .ssd-range-item.on { color: var(--ssd-primary); }
 .ssd-range-item:disabled { opacity: 0.5; cursor: not-allowed; }
 .ssd-range-menu.dropdown-menu.show .ssd-range-item.on { color: var(--ssd-primary); background: transparent; }
@@ -525,9 +564,9 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
 .ssd-range-cal-pop.react-datepicker.is-scroll { overflow-y: auto; overscroll-behavior: contain; }
 /* 月份/年份读值：原生就是加粗、居中、不带下箭头（container 的 margin 控制两段间距） */
 .ssd-range-cal-sel { cursor: pointer; }
-.ssd-range-cal-sel:hover { background: rgba(138, 155, 168, 0.15); }
-.ssd-range-cal-sel[aria-expanded="true"] { background: rgba(138, 155, 168, 0.22); }
-.ssd-range-cal-sel:focus-visible { outline: 1px solid #216ba5; outline-offset: 1px; }
+.ssd-range-cal-sel:hover { background: var(--sx-ui2, rgba(138, 155, 168, 0.15)); }
+.ssd-range-cal-sel[aria-expanded="true"] { background: var(--sx-ui3, rgba(138, 155, 168, 0.22)); }
+.ssd-range-cal-sel:focus-visible { outline: 1px solid var(--sx-acc, #216ba5); outline-offset: 1px; }
 /* 月份/年份下拉：底色/选项 hover 由原生 __month-dropdown / __year-dropdown 规则给，
    这里只补年份长列表的滚动、最小宽度和阴影 */
 .ssd-range-cal-menu {
@@ -674,7 +713,7 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   padding: 6px 8px;
   cursor: pointer;
 }
-.ssd-find-main:hover { background: rgba(128, 128, 128, 0.09); }
+.ssd-find-main:hover { background: var(--sx-ui2, rgba(128, 128, 128, 0.09)); }
 .ssd-find-item.is-open .ssd-find-main { background: transparent; }
 /* Triangle caret: down when collapsed, up (rotated) when expanded */
 .ssd-find-caret {
@@ -811,7 +850,7 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   cursor: pointer;
   transition: background 0.15s;
 }
-.ssd-find-photo-nav:hover:not(:disabled) { background: rgba(128, 128, 128, 0.18); }
+.ssd-find-photo-nav:hover:not(:disabled) { background: var(--sx-ui2, rgba(128, 128, 128, 0.18)); }
 .ssd-find-photo-nav:disabled { opacity: 0.3; cursor: default; }
 
 .ssd-find-detail-col {
@@ -1252,26 +1291,10 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   color: var(--sx-tx) !important;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6) !important;
-  /* 弹窗挂在 body 上，不在 .ssd-dp-page 里。discover.js 的 suiteTheme() 注入
-     scope 已含 .ssd-modal（同特异性，注入的 <style> 在 head 末尾 → 会覆盖这
-     里），所以下面只是「发现页没启用 / 首帧注入还没跑」时的兜底：值取 flexoki
-     暗色，与弹窗自身的深色底一致，不至于按钮掉成透明或黑字。 */
-  --sx-ui: #282726;
-  --sx-ui2: #343331;
-  --sx-ui3: #403E3C;
-  --sx-edge: #48463F;
-  --sx-tx: #CECDC3;
-  --sx-tx2: #878580;
-  --sx-hi: #E6E4D9;
-  --sx-acc: #DA702C;
-  --sx-acc-d: #BC5215;
-  --sx-acc-tx: #100F0F;
-  --sx-gr: #879A39;
-  --sx-re: #D14D41;
-  --sx-re-d: #AF3029;
-  --sx-re-tx: #E8705F;
-  /* 弹窗内部一律按 --ssd-modal-* 取色，这里统一指到主题 token：
-     JS 打开弹窗时会把当前主题的 --sx-* 内联到弹窗根上，值随之生效 */
+  /* 弹窗挂在 body 上。主题 token 由主模块注入到 :root（2026-11-30 起），
+     这里只做「弹窗内部一律取 --ssd-modal-*」的映射；**不再在这里声明
+     --sx-\* 的具体值** —— 元素上的声明会压过继承来的 :root 值，弹窗就会
+     永远停在 flexoki 兜底橙色（见文件头 :root 兜底段的注释）。 */
   --ssd-modal-bg: var(--sx-ui);
   --ssd-modal-border: var(--sx-ui3);
   --ssd-modal-text: var(--sx-tx);
@@ -1313,7 +1336,7 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   transition: background 0.15s, color 0.15s;
 }
 .ssd-modal-close svg { width: 14px; height: 14px; display: block; pointer-events: none; }
-.ssd-modal-close:hover { background: var(--ssd-danger); color: #fff; }
+.ssd-modal-close:hover { background: var(--sx-re, var(--ssd-danger)); color: #fff; }
 
 /* ─── 场景翻页：两侧悬浮箭头 + 底部一行提示（用户 2026-11-01）─────────────
    箭头挂在 .ssd-modal 上（不是滚动容器），滚详情时不跟着跑；半透明是为了
@@ -3180,7 +3203,7 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
 .ssd-overlay-owned.ssd-owned-link,
 .ssd-row-badges > .ssd-row-owned.ssd-owned-link { pointer-events: auto; cursor: pointer; }
 .ssd-overlay-owned.ssd-owned-link:hover,
-.ssd-row-badges > .ssd-row-owned.ssd-owned-link:hover { background: #2584c4; }
+.ssd-row-badges > .ssd-row-owned.ssd-owned-link:hover { background: var(--sx-acc-d, #2584c4); }
 .ssd-tab-pane .video-section > .ssd-overlay-owned ~ .ssd-overlay-ignored,
 .ssd-tab-pane .video-section > .ssd-overlay-owned ~ .ssd-overlay-preview { top: 2.45rem; }
 .ssd-tab-pane .video-section > .ssd-overlay-owned ~ .ssd-overlay-ignored ~ .ssd-overlay-preview { top: 4.2rem; }
@@ -4146,7 +4169,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   line-height: 1;
   cursor: pointer;
 }
-.ssd-dp-modal-close:hover { background: rgba(60, 60, 60, 0.85); color: #fff; }
+.ssd-dp-modal-close:hover { background: var(--sx-ui3, rgba(60, 60, 60, 0.85)); color: #fff; }
 .ssd-dp-modal-head { margin-bottom: 12px; padding-right: 36px; }
 .ssd-dp-modal-head .ssd-dp-extbtn { position: static; }
 .ssd-dp-modal-scenes .ssd-dp-state { padding: 18px 0; }
@@ -4799,7 +4822,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   cursor: pointer;
 }
 .ssd-imp-close svg { width: 13px; height: 13px; display: block; pointer-events: none; }
-.ssd-imp-close:hover { background: var(--ssd-danger); color: #fff; }
+.ssd-imp-close:hover { background: var(--sx-re, var(--ssd-danger)); color: #fff; }
 
 .ssd-imp-body {
   flex: 1 1 auto;
@@ -4851,6 +4874,29 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   filter: saturate(0.85);
   pointer-events: none;
   cursor: default;
+}
+/* 锁定行 hover 一律不加底色（用户 2026-11-30：源编号鼠标一指就变色）。
+   .ssd-imp-row:hover 只管可勾选的行，锁定行不参与。 */
+.ssd-imp-row.is-locked:hover { background: transparent; }
+/* 锁定勾选框在 hover / 按下 / 聚焦时钉死成同一个样子：主题若给
+   input:hover / label:hover 加高亮，也不会把这一格点亮 —— 它本来就不可改。 */
+.ssd-imp-row.is-locked .ssd-imp-cb:hover,
+.ssd-imp-row.is-locked .ssd-imp-cb:active,
+.ssd-imp-row.is-locked .ssd-imp-cb:focus,
+.ssd-dp-field.is-req input[type="checkbox"]:hover,
+.ssd-dp-field.is-req input[type="checkbox"]:active,
+.ssd-dp-field.is-req input[type="checkbox"]:focus {
+  opacity: 0.7;
+  filter: saturate(0.85);
+  box-shadow: none;
+  outline: none;
+  accent-color: var(--sx-acc, auto);
+}
+/* 设置页必填行：文字与底色也不随 hover 变 */
+.ssd-dp-field.is-req:hover,
+.ssd-dp-field.is-req:hover .ssd-dp-fieldname {
+  background: transparent;
+  color: var(--sx-tx, inherit);
 }
 
 /* 源站链接：主网址名去重后全列，容器压两行，再长由省略号收尾 */
@@ -4976,7 +5022,9 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   text-shadow: none;
 }
 .ssd-imp-foot .ssd-btn-primary:hover:not(:disabled) {
-  background-color: var(--sx-acc-d, var(--ssd-primary-hover));
+  /* 兜底也必须由主色派生：原来落到 --ssd-primary-hover 的固定绿 #099268，
+     在蓝/橙主题下 hover 就跳成绿色（用户 2026-11-30 报的问题） */
+  background-color: var(--sx-acc-d, color-mix(in srgb, var(--sx-acc, var(--ssd-primary)) 82%, #000));
 }
 .ssd-imp-foot .ssd-btn-secondary {
   background-color: var(--sx-ui3, var(--ssd-secondary));
@@ -5748,7 +5796,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   cursor: pointer;
 }
 /* 中性灰叠层：深色主题下提亮、浅色主题下压暗，两边都能看出 hover */
-.ssd-tagf-row:hover { background: rgba(127, 127, 127, 0.16); }
+.ssd-tagf-row:hover { background: var(--sx-ui2, rgba(127, 127, 127, 0.16)); }
 .ssd-tagf-row:focus { outline: none; }
 .ssd-tagf-row:focus-visible { outline: 2px solid var(--ssd-primary); outline-offset: -2px; }
 .ssd-tagf-mark {
@@ -5805,7 +5853,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   line-height: 1;
   cursor: pointer;
 }
-.ssd-tagf-clear:hover { border-color: rgba(127, 127, 127, 0.9); background: rgba(127, 127, 127, 0.14); }
+.ssd-tagf-clear:hover { border-color: var(--sx-edge, rgba(127, 127, 127, 0.9)); background: var(--sx-ui2, rgba(127, 127, 127, 0.14)); }
 /* 「清除」显隐走 visibility: hidden（JS 侧），按钮仍占位，底部这条不会忽高忽低 */
 
 /* 发现页工具栏：与多选入口、下拉同一套外观（34px 高、8px 圆角）。

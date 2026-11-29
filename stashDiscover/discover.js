@@ -146,9 +146,6 @@
     var ok = a.filter(isValidGender);
     return ok.length ? ok : GENDERS_DEFAULT.slice();
   }
-  function genderAllowed(g) {
-    return genderFilterPrefs().indexOf(String(g || "").toUpperCase()) >= 0;
-  }
 
   // 发现页回看窗口（用户 2026-10-26）：总览短窗、演员 tab 长窗，两者独立。
   // 发现页窗口持久化在 localStorage（发现页「设置」）；演员 tab 仍用插件设置。

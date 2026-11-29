@@ -9593,8 +9593,7 @@
     bindOverlayClose(overlay, closeImportDialog);
     var panel = document.createElement("div");
     panel.className = "ssd-imp";
-    // 面板也挂在 body 上：token 现在由主模块挂在 :root，这里继承即可（原来靠
-  // syncModalTheme 内联，已删）
+    // 面板也挂在 body 上：token 由主模块挂在 :root，这里继承即可
     overlay.appendChild(panel);
 
     var head = document.createElement("div");

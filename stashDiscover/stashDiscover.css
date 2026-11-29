@@ -1,13 +1,14 @@
 /* ─── stashDiscover ──────────────────────────────────────────────────────── */
 /* Grid/cards reuse Stash native .scene-card / .grid-card classes and the     */
-/* native .filtered-list-toolbar so themes apply automatically. Modal uses    */
-/* dark theme (performerMerge pattern).                                       */
+/* native .filtered-list-toolbar so themes apply automatically. Colour comes   */
+/* from the --sx-* tokens the main module puts on :root; this file only        */
+/* consumes them (plus one :root block of static fallbacks, see below).        */
 
 :root {
   /* 老品牌绿改由主题主色派生：链接 / 进度条 / 开关开启态 / 导航选中项都跟着主题走，
      主题缺失时才回落到原来的绿（用户 2026-11-30：还有没有别的没跟主题的颜色）。 */
-  --ssd-primary: var(--sx-acc, #0ca678);
-  --ssd-primary-hover: var(--sx-acc-d, #099268);
+  --ssd-primary: var(--sx-acc);
+  --ssd-primary-hover: var(--sx-acc-d);
   --ssd-secondary: #495057;
   --ssd-secondary-hover: #868e96;
   /* 演员名 pill 的兜底色（拿到 gender 时改由 .pf-* 覆盖，见 .ssd-pill-performer）。
@@ -32,28 +33,29 @@
    主色（实测 --sx-acc #DA702C），换什么主题都不跟 —— 用户看到的「hover 颜色
    没跟随主题」就是它。 */
 :root {
-  --sx-bg: #100F0F;
   --sx-bg2: #1C1B1A;
   --sx-ui: #282726;
   --sx-ui2: #343331;
   --sx-ui3: #403E3C;
-  --sx-raise: #2D2C2A;
   --sx-edge: #48463F;
   --sx-line: #0D0C0C;
   --sx-line2: #0B0A0A;
   --sx-deep: #000000;
-  --sx-slab: #232120;
   --sx-tx: #CECDC3;
   --sx-tx1b: #B7B5AC;
   --sx-tx2: #878580;
-  --sx-tx2b: #6F6E69;
   --sx-tx3: #575653;
   --sx-hi: #E6E4D9;
-  --sx-grey: #9F9D96;
   --sx-acc: #DA702C;
   --sx-acc-d: #BC5215;
   --sx-acc-l: #EC8B49;
   --sx-acc-tx: #100F0F;
+  --sx-or: #DA702C;
+  --sx-or-tx: #EC8B49;
+  --sx-ye: #D0A215;
+  --sx-ye-tx: #DFB431;
+  --sx-bl: #4385BE;
+  --sx-bl-tx: #66A0C8;
   --sx-ma: #CE5D97;
   --sx-re: #D14D41;
   --sx-re-d: #AF3029;
@@ -61,6 +63,9 @@
   --sx-gr: #879A39;
   --sx-gr-tx: #A9BA5A;
   --sx-k: 1;
+  /* 阴影整串由 JS 侧 SHADOW(k) 生成，这里给暗色下 k=1 的值，保证首帧（JS 未跑）不塌 */
+  --sx-sh: 0 1px 0 rgba(0, 0, 0, 0.7), 0 12px 24px -10px rgba(0, 0, 0, 0.65);
+  --sx-float: 0 1px 0 rgba(0, 0, 0, 0.7), 0 20px 50px -12px rgba(0, 0, 0, 0.75);
 }
 
 /* ─── Tab nav link ───────────────────────────────────────────────────────── */
@@ -190,7 +195,7 @@
   font-weight: 600;
   cursor: pointer;
 }
-.ssd-toast-act:hover { background: var(--sx-ui2, rgba(255, 255, 255, 0.1)); }
+.ssd-toast-act:hover { background: var(--sx-ui2); }
 
 /* 批量入库汇总：三个圆点 + 数字（✓ 成功 / ! 跳过 / ✕ 失败）。
    固定三项，宽度不随结果变——用户明确要求提示条别在结束时突然变长。 */
@@ -531,7 +536,7 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   white-space: nowrap;
   cursor: pointer;
 }
-.ssd-range-item:hover { background: var(--sx-ui2, color-mix(in srgb, var(--sx-tx) 10%, transparent)); }
+.ssd-range-item:hover { background: var(--sx-ui2); }
 .ssd-range-item.on { color: var(--ssd-primary); }
 .ssd-range-item:disabled { opacity: 0.5; cursor: not-allowed; }
 .ssd-range-menu.dropdown-menu.show .ssd-range-item.on { color: var(--ssd-primary); background: transparent; }
@@ -565,9 +570,9 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
 .ssd-range-cal-pop.react-datepicker.is-scroll { overflow-y: auto; overscroll-behavior: contain; }
 /* 月份/年份读值：原生就是加粗、居中、不带下箭头（container 的 margin 控制两段间距） */
 .ssd-range-cal-sel { cursor: pointer; }
-.ssd-range-cal-sel:hover { background: var(--sx-ui2, rgba(138, 155, 168, 0.15)); }
-.ssd-range-cal-sel[aria-expanded="true"] { background: var(--sx-ui3, rgba(138, 155, 168, 0.22)); }
-.ssd-range-cal-sel:focus-visible { outline: 1px solid var(--sx-acc, #216ba5); outline-offset: 1px; }
+.ssd-range-cal-sel:hover { background: var(--sx-ui2); }
+.ssd-range-cal-sel[aria-expanded="true"] { background: var(--sx-ui3); }
+.ssd-range-cal-sel:focus-visible { outline: 1px solid var(--sx-acc); outline-offset: 1px; }
 /* 月份/年份下拉：底色/选项 hover 由原生 __month-dropdown / __year-dropdown 规则给，
    这里只补年份长列表的滚动、最小宽度和阴影 */
 .ssd-range-cal-menu {
@@ -714,7 +719,7 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   padding: 6px 8px;
   cursor: pointer;
 }
-.ssd-find-main:hover { background: var(--sx-ui2, rgba(128, 128, 128, 0.09)); }
+.ssd-find-main:hover { background: var(--sx-ui2); }
 .ssd-find-item.is-open .ssd-find-main { background: transparent; }
 /* Triangle caret: down when collapsed, up (rotated) when expanded */
 .ssd-find-caret {
@@ -851,7 +856,7 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   cursor: pointer;
   transition: background 0.15s;
 }
-.ssd-find-photo-nav:hover:not(:disabled) { background: var(--sx-ui2, rgba(128, 128, 128, 0.18)); }
+.ssd-find-photo-nav:hover:not(:disabled) { background: var(--sx-ui2); }
 .ssd-find-photo-nav:disabled { opacity: 0.3; cursor: default; }
 
 .ssd-find-detail-col {
@@ -1262,7 +1267,7 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   padding-right: 10.5px;
 }
 
-/* ─── Modal (dark theme — performerMerge pattern) ────────────────────────── */
+/* ─── Modal（结构照 performerMerge，配色走 --sx-* token）──────────────────── */
 
 .ssd-modal-overlay {
   position: fixed !important;
@@ -1340,7 +1345,7 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   transition: background 0.15s, color 0.15s, opacity 0.15s;
 }
 .ssd-modal-close svg { width: 14px; height: 14px; display: block; pointer-events: none; }
-.ssd-modal-close:hover { background: var(--sx-re, var(--ssd-danger)); color: #fff; opacity: 1; }
+.ssd-modal-close:hover { background: var(--sx-re); color: #fff; opacity: 1; }
 
 /* ─── 场景翻页：两侧悬浮箭头 + 底部一行提示（用户 2026-11-01）─────────────
    箭头挂在 .ssd-modal 上（不是滚动容器），滚详情时不跟着跑；半透明是为了
@@ -1500,7 +1505,7 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
 .ssd-carousel-shots:hover:not(:disabled) { background: rgba(0, 0, 0, 0.85); }
 .ssd-carousel-shots:disabled { cursor: default; opacity: 0.72; }
 
-/* ─── Modal sections (dividers — performerMerge pattern) ─────────────────── */
+/* ─── Modal sections (dividers — 结构照 performerMerge) ───────────────────── */
 
 .ssd-modal-section {
   padding: 16px 20px;
@@ -2625,15 +2630,15 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   justify-content: center;
   border: 0;
   border-radius: 50%;
-  background: var(--sx-ui3, rgba(140, 140, 140, 0.28));
-  color: var(--sx-tx2, #cfcfcf);
+  background: var(--sx-ui3);
+  color: var(--sx-tx2);
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
 }
 .ssd-clear-x.on { display: inline-flex; }
 .ssd-clear-x:hover {
-  background: var(--sx-edge, rgba(160, 160, 160, 0.45));
-  color: var(--sx-tx, #fff);
+  background: var(--sx-edge);
+  color: var(--sx-tx);
 }
 .ssd-clear-x svg { width: 12px; height: 12px; }
 /* 窄屏放大到 24：手指点 22 太小，横向只有 34 高的图标按钮那排，24 不会显突兀 */
@@ -3207,7 +3212,7 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
 .ssd-overlay-owned.ssd-owned-link,
 .ssd-row-badges > .ssd-row-owned.ssd-owned-link { pointer-events: auto; cursor: pointer; }
 .ssd-overlay-owned.ssd-owned-link:hover,
-.ssd-row-badges > .ssd-row-owned.ssd-owned-link:hover { background: var(--sx-acc-d, #2584c4); }
+.ssd-row-badges > .ssd-row-owned.ssd-owned-link:hover { background: var(--sx-acc-d); }
 .ssd-tab-pane .video-section > .ssd-overlay-owned ~ .ssd-overlay-ignored,
 .ssd-tab-pane .video-section > .ssd-overlay-owned ~ .ssd-overlay-preview { top: 2.45rem; }
 .ssd-tab-pane .video-section > .ssd-overlay-owned ~ .ssd-overlay-ignored ~ .ssd-overlay-preview { top: 4.2rem; }
@@ -3363,8 +3368,8 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
 }
 .ssd-dp-btn.primary:hover {
   /* --sx-acc-d 由 derive() 生成；兜底到本色，避免任何主题下 hover 变透明发白 */
-  background: var(--sx-acc-d, var(--sx-acc));
-  border-color: var(--sx-acc-d, var(--sx-acc));
+  background: var(--sx-acc-d);
+  border-color: var(--sx-acc-d);
   color: var(--sx-acc-tx);
 }
 .ssd-dp-btn.ghost { background: transparent; }
@@ -3392,12 +3397,12 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   /* 半透明主色底 + 提亮的主色文字：纯 --sx-acc 在这层底上只有 3.5:1，
      深色主题下发暗（用户 2026-11-05「搜索资源」）。--sx-acc-l 由主题派生，
      换主题自动跟着变；浅色主题下就是主色本身。 */
-  color: var(--sx-acc-l, var(--sx-acc));
+  color: var(--sx-acc-l);
 }
 .ssd-dp-btn.tonal:hover {
   background: color-mix(in srgb, var(--sx-acc) 22%, transparent);
   border-color: var(--sx-acc);
-  color: var(--sx-acc-l, var(--sx-acc));
+  color: var(--sx-acc-l);
 }
 .ssd-dp-btn.tonal.danger {
   background: color-mix(in srgb, var(--sx-re) 11%, transparent);
@@ -3704,7 +3709,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 
 /* 忽略演员按钮（§6）：实心底（用户 2026-10-29），禁止图案用深红标示危险性，
    hover / armed(.danger) 才整块转红。 */
-.ssd-dp-banbtn .ssd-dp-banico { display: inline-flex; color: var(--sx-re-d, #af3029); }
+.ssd-dp-banbtn .ssd-dp-banico { display: inline-flex; color: var(--sx-re-d); }
 .ssd-dp-banbtn .ssd-dp-banico svg { width: 13px; height: 13px; }
 .ssd-dp-banbtn:hover:not(.danger) {
   border-color: var(--sx-re);
@@ -3726,13 +3731,13 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
    优先级要过 .ssd-dp-btn.solid(0,2,0) / .solid:hover(0,3,0) / .solid.danger(0,3,0)，
    所以用两条更长的选择器（0,3,0 与 0,4,0）。 */
 .ssd-dp-btn.solid.ssd-dp-banbtn {
-  background: var(--sx-ui3, #403e3c);
-  border-color: var(--sx-ui3, #403e3c);
-  color: var(--sx-hi, #e6e4d9);
+  background: var(--sx-ui3);
+  border-color: var(--sx-ui3);
+  color: var(--sx-hi);
 }
 .ssd-dp-btn.solid.ssd-dp-banbtn.danger {
-  background: var(--sx-re, #d14d41);
-  border-color: var(--sx-re, #d14d41);
+  background: var(--sx-re);
+  border-color: var(--sx-re);
   color: #fff;
 }
 
@@ -3803,9 +3808,9 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   padding: 7px 12px;
   border-radius: 8px;
   font-size: 12px;
-  color: var(--sx-warn-tx, var(--sx-tx2));
-  background: color-mix(in srgb, var(--sx-yel, #f59f00) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--sx-yel, #f59f00) 32%, transparent);
+  color: var(--sx-ye-tx);
+  background: color-mix(in srgb, var(--sx-ye) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--sx-ye) 32%, transparent);
 }
 
 /* 小卡片窄一档（用户 2026-10-29）：原来走 .ssd-card-grid 的自适应，宽屏上
@@ -4181,7 +4186,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   cursor: pointer;
 }
 .ssd-dp-modal-close svg { width: 14px; height: 14px; display: block; pointer-events: none; }
-.ssd-dp-modal-close:hover { background: var(--sx-ui3, rgba(60, 60, 60, 0.85)); color: #fff; }
+.ssd-dp-modal-close:hover { background: var(--sx-ui3); color: #fff; }
 .ssd-dp-modal-head { margin-bottom: 12px; padding-right: 36px; }
 .ssd-dp-modal-head .ssd-dp-extbtn { position: static; }
 .ssd-dp-modal-scenes .ssd-dp-state { padding: 18px 0; }
@@ -4351,7 +4356,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   transition: background 0.12s, border-color 0.12s, color 0.12s;
 }
 .ssd-dp-gbtn:hover:not(:disabled) { border-color: var(--sx-tx2); color: var(--sx-tx); }
-.ssd-dp-gbtn:focus-visible { outline: 2px solid var(--sx-acc, #2196f3); outline-offset: 1px; }
+.ssd-dp-gbtn:focus-visible { outline: 2px solid var(--sx-acc); outline-offset: 1px; }
 /* 只剩这一项时禁用（至少保留一项），但它是「选中」状态，别淡到看不清 */
 .ssd-dp-gbtn:disabled { cursor: default; opacity: 0.8; }
 .ssd-dp-gbtn.is-on { color: #fff; border-color: transparent; }
@@ -4364,9 +4369,9 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 .ssd-dp-setwarn {
   font-size: 12px;
   line-height: 1.5;
-  color: var(--sx-err, #d9534f);
-  background: color-mix(in srgb, var(--sx-err, #d9534f) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--sx-err, #d9534f) 35%, transparent);
+  color: var(--sx-re-tx);
+  background: color-mix(in srgb, var(--sx-re) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--sx-re) 35%, transparent);
   border-radius: 6px;
   padding: 8px 10px;
   margin-bottom: 10px;
@@ -4491,9 +4496,9 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   box-sizing: border-box;
   /* 兜底色：面板挂在 body 上，主题变量由 JS 从页面根内联过来；
      万一读不到（插件还没注入 scope）也不至于透明 */
-  background: var(--sx-ui2, #343331);
-  border: 1px solid var(--sx-ui3, #403E3C);
-  color: var(--sx-tx, #cecdc3);
+  background: var(--sx-ui2);
+  border: 1px solid var(--sx-ui3);
+  color: var(--sx-tx);
   border-radius: 10px;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
 }
@@ -4767,8 +4772,8 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 /* ─── 入库弹窗（§4：场景 / 演员共用一套）────────────────────────────────── */
 /* 之前这里写的是「深色面板，故意不跟主题」，实际效果是在任何主题下都是同一块
    灰（:root 的 --ssd-modal-* 是写死的 #2b2b2b/#444）。现在和 .ssd-modal 同构：
-   自己把 --ssd-modal-* 映射到 --sx-*，JS 打开面板时再把这套 token 内联进来
-   （syncModalTheme），底色 / 边框 / 文字 / 输入框就都跟着主题走了（用户 2026-11-30）。 */
+   自己把 --ssd-modal-* 映射到 --sx-*（token 由主模块挂在 :root），
+   底色 / 边框 / 文字 / 输入框就都跟着主题走了（用户 2026-11-30）。 */
 
 .ssd-imp-overlay {
   position: fixed;
@@ -4782,10 +4787,10 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 }
 
 .ssd-imp {
-  --ssd-modal-bg: var(--sx-ui, #2b2b2b);
-  --ssd-modal-border: var(--sx-ui3, #444);
-  --ssd-modal-text: var(--sx-tx, #e0e0e0);
-  --ssd-modal-muted: var(--sx-tx2, #999);
+  --ssd-modal-bg: var(--sx-ui);
+  --ssd-modal-border: var(--sx-ui3);
+  --ssd-modal-text: var(--sx-tx);
+  --ssd-modal-muted: var(--sx-tx2);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -4825,16 +4830,16 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   align-items: center;
   justify-content: center;
   padding: 0;
-  border: 1px solid var(--sx-edge, rgba(255, 255, 255, 0.15));
+  border: 1px solid var(--sx-edge);
   border-radius: 6px;
-  background: var(--sx-ui3, rgba(20, 20, 20, 0.7));
-  color: var(--sx-tx, #fff);
+  background: var(--sx-ui3);
+  color: var(--sx-tx);
   font-size: 0;
   line-height: 0;
   cursor: pointer;
 }
 .ssd-imp-close svg { width: 13px; height: 13px; display: block; pointer-events: none; }
-.ssd-imp-close:hover { background: var(--sx-re, var(--ssd-danger)); color: #fff; }
+.ssd-imp-close:hover { background: var(--sx-re); color: #fff; }
 
 .ssd-imp-body {
   flex: 1 1 auto;
@@ -4848,7 +4853,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   margin-bottom: 10px;
   padding: 4px 6px;
   border-radius: 6px;
-  background: var(--sx-ui2, rgba(255, 255, 255, 0.05));
+  background: var(--sx-ui2);
 }
 
 .ssd-imp-list { display: flex; flex-direction: column; gap: 1px; }
@@ -4863,12 +4868,12 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   border-radius: 5px;
 }
 .ssd-imp-row:not(.is-locked) { cursor: pointer; }
-.ssd-imp-row:hover { background: var(--sx-ui2, rgba(255, 255, 255, 0.05)); }
+.ssd-imp-row:hover { background: var(--sx-ui2); }
 .ssd-imp-row.is-off { opacity: 0.5; }
 /* 行内控件自己处理点击：光标别显示成「整行可点」误导 */
 .ssd-imp-row .ssd-imp-input,
 .ssd-imp-row .ssd-imp-select { cursor: auto; }
-.ssd-imp-cb { margin: 0; cursor: pointer; accent-color: var(--sx-acc, auto); }
+.ssd-imp-cb { margin: 0; cursor: pointer; accent-color: var(--sx-acc); }
 .ssd-imp-cb:disabled { cursor: default; }
 /* 锁定/必填行只压文字一档，勾选框交给下面的自绘外壳 */
 .ssd-imp-row.is-locked { opacity: 1; }
@@ -4909,11 +4914,11 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 }
 .ssd-cbx::before {
   border-radius: 3px;
-  background: var(--sx-acc, #4385BE);
+  background: var(--sx-acc);
 }
 /* 勾：拿白描边的 SVG 当 alpha 蒙版，再用 background-color 上色（SVG 里写不了 var()） */
 .ssd-cbx::after {
-  background-color: var(--sx-acc-tx, #100F0F);
+  background-color: var(--sx-acc-tx);
   -webkit-mask: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMiAxMiI+PHBhdGggZD0iTTIuNCA2LjRMNC44IDguOCA5LjYgMy40IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9zdmc+") center / 10px 10px no-repeat;
   mask: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMiAxMiI+PHBhdGggZD0iTTIuNCA2LjRMNC44IDguOCA5LjYgMy40IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9zdmc+") center / 10px 10px no-repeat;
 }
@@ -4924,7 +4929,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 .ssd-dp-field.is-req:hover,
 .ssd-dp-field.is-req:hover .ssd-dp-fieldname {
   background: transparent;
-  color: var(--sx-tx, inherit);
+  color: var(--sx-tx);
 }
 
 /* 源站链接：主网址名去重后全列，容器压两行，再长由省略号收尾 */
@@ -4947,21 +4952,21 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 .ssd-imp-input {
   width: 100%;
   padding: 4px 6px;
-  border: 1px solid var(--sx-ui3, #4a4a4a);
+  border: 1px solid var(--sx-ui3);
   border-radius: 4px;
-  background: var(--sx-bg2, #1f1f1f);
+  background: var(--sx-bg2);
   color: inherit;
   font: inherit;
   font-size: 12.5px;
   resize: vertical;
 }
-.ssd-imp-input:focus { outline: 1px solid var(--sx-acc, #f76707); border-color: var(--sx-acc, #f76707); }
+.ssd-imp-input:focus { outline: 1px solid var(--sx-acc); border-color: var(--sx-acc); }
 .ssd-imp-select {
   max-width: 100%;
   padding: 3px 6px;
-  border: 1px solid var(--sx-ui3, #4a4a4a);
+  border: 1px solid var(--sx-ui3);
   border-radius: 4px;
-  background: var(--sx-bg2, #1f1f1f);
+  background: var(--sx-bg2);
   color: inherit;
   font-size: 12.5px;
 }
@@ -4979,28 +4984,28 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   margin-bottom: 10px;
   padding: 8px 10px;
   border-radius: 6px;
-  background: var(--sx-ui2, rgba(255, 255, 255, 0.06));
+  background: var(--sx-ui2);
   font-size: 12.5px;
   line-height: 1.5;
 }
 /* 状态条只保留语义色相（成功绿 / 待处理橙），底与字都取主题派生 token */
 .ssd-imp-state.is-ok {
-  background: color-mix(in srgb, var(--sx-gr, #37b24d) 18%, transparent);
-  color: var(--sx-gr-tx, #8ce99a);
+  background: color-mix(in srgb, var(--sx-gr) 18%, transparent);
+  color: var(--sx-gr-tx);
 }
 /* 演员弹窗顶部：名字做主页、源编号做次行（原来两段用 " ; " 拼一行） */
 .ssd-imp-nameid { min-width: 0; }
 .ssd-imp-nameid-main {
   font-size: 13px;
   line-height: 1.4;
-  color: var(--sx-tx, inherit);
+  color: var(--sx-tx);
   overflow-wrap: anywhere;
 }
 .ssd-imp-nameid-sub {
   margin-top: 1px;
   font-size: 11px;
   line-height: 1.4;
-  color: var(--sx-tx2, #888);
+  color: var(--sx-tx2);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
@@ -5017,8 +5022,8 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 }
 
 .ssd-imp-state.is-link {
-  background: color-mix(in srgb, var(--sx-acc, #f59f00) 16%, transparent);
-  color: var(--sx-acc-l, #ffd43b);
+  background: color-mix(in srgb, var(--sx-acc) 16%, transparent);
+  color: var(--sx-acc-l);
 }
 
 .ssd-imp-foot {
@@ -5045,29 +5050,29 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   transition: background-color 0.12s linear, color 0.12s linear;
 }
 .ssd-imp-foot .ssd-btn-primary {
-  background-color: var(--sx-acc, var(--ssd-primary));
-  color: var(--sx-acc-tx, #fff);
+  background-color: var(--sx-acc);
+  color: var(--sx-acc-tx);
   text-shadow: none;
 }
 .ssd-imp-foot .ssd-btn-primary:hover:not(:disabled) {
   /* 兜底也必须由主色派生：原来落到 --ssd-primary-hover 的固定绿 #099268，
      在蓝/橙主题下 hover 就跳成绿色（用户 2026-11-30 报的问题） */
-  background-color: var(--sx-acc-d, color-mix(in srgb, var(--sx-acc, var(--ssd-primary)) 82%, #000));
+  background-color: var(--sx-acc-d);
 }
 .ssd-imp-foot .ssd-btn-secondary {
-  background-color: var(--sx-ui3, var(--ssd-secondary));
-  color: var(--sx-tx, #fff);
+  background-color: var(--sx-ui3);
+  color: var(--sx-tx);
   text-shadow: none;
 }
 .ssd-imp-foot .ssd-btn-secondary:hover:not(:disabled) {
-  background-color: var(--sx-edge, var(--ssd-secondary));
+  background-color: var(--sx-edge);
 }
 .ssd-imp-err {
   flex: 1 1 auto;
   min-width: 0;
   font-size: 12px;
   line-height: 1.4;
-  color: var(--sx-re-tx, #ff8787);
+  color: var(--sx-re-tx);
 }
 
 @media (max-width: 560px) {
@@ -5155,7 +5160,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   padding: 1px 6px;
   border-radius: 999px;
   font-size: 11px;
-  color: var(--sx-text2, #888);
+  color: var(--sx-tx2);
   background: rgba(128, 128, 128, 0.16);
 }
 
@@ -5321,9 +5326,9 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   background: var(--sx-acc);
   border-color: var(--sx-acc);
   /* 与主按钮同一口径：浅主色主题下自动转深墨色，不再硬写白字 */
-  color: var(--sx-acc-tx, #fff);
+  color: var(--sx-acc-tx);
 }
-.ssd-dp-selact.primary:hover:not(:disabled) { color: var(--sx-acc-tx, #fff); filter: brightness(1.08); }
+.ssd-dp-selact.primary:hover:not(:disabled) { color: var(--sx-acc-tx); filter: brightness(1.08); }
 .ssd-dp-selact:disabled { opacity: 0.45; cursor: default; }
 
 /* 窄屏多选栏（用户 2026-10-30）：390 视口下筛选栏只有 329px 宽，
@@ -5411,7 +5416,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   background: var(--sx-acc);
   border-color: var(--sx-acc);
   /* 勾选圈同样吃主色文字口径：浅主色下白勾会看不见 */
-  color: var(--sx-acc-tx, #fff);
+  color: var(--sx-acc-tx);
 }
 
 /* 演员小卡也能进多选（用户 2026-10-29）：总览里场景与演员是两种卡，样式
@@ -5824,7 +5829,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   cursor: pointer;
 }
 /* 中性灰叠层：深色主题下提亮、浅色主题下压暗，两边都能看出 hover */
-.ssd-tagf-row:hover { background: var(--sx-ui2, rgba(127, 127, 127, 0.16)); }
+.ssd-tagf-row:hover { background: var(--sx-ui2); }
 .ssd-tagf-row:focus { outline: none; }
 .ssd-tagf-row:focus-visible { outline: 2px solid var(--ssd-primary); outline-offset: -2px; }
 .ssd-tagf-mark {
@@ -5881,7 +5886,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   line-height: 1;
   cursor: pointer;
 }
-.ssd-tagf-clear:hover { border-color: var(--sx-edge, rgba(127, 127, 127, 0.9)); background: var(--sx-ui2, rgba(127, 127, 127, 0.14)); }
+.ssd-tagf-clear:hover { border-color: var(--sx-edge); background: var(--sx-ui2); }
 /* 「清除」显隐走 visibility: hidden（JS 侧），按钮仍占位，底部这条不会忽高忽低 */
 
 /* 发现页工具栏：与多选入口、下拉同一套外观（34px 高、8px 圆角）。

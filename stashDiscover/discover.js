@@ -2924,6 +2924,17 @@
   // {__kind:"performer", endpoint, performer:{stashId,name,image}}。
   // key 前缀 s: / p: 把两类隔开，同一位演员在多个模块出现也只算一次。
   var _selProg = "";
+  // 多选上限（用户 2026-11-29）：一页最多 96 项，再容纳搜索找到的条目，取 192。
+  // 超出时点选/全选整次失败并给一句提示 —— 不做「选一半」，半选状态比失败更难解释。
+  var SEL_MAX = 192;
+  function selToastOverflow(keepN, addN) {
+    var msg = keepN
+      ? tc("已选 " + keepN + " 项，再加 " + addN + " 项会超过上限 " + SEL_MAX + "，请先取消一些",
+           "Selected " + keepN + ", adding " + addN + " would exceed the limit of " + SEL_MAX)
+      : tc("最多选 " + SEL_MAX + " 项，请先取消一些再继续",
+           "At most " + SEL_MAX + " items — deselect some first");
+    try { SSD.toast(msg, { duration: 5000 }); } catch (_) {}
+  }
   function selKey(it) {
     var ep = String((it && it.endpoint) || "").toLowerCase();
     if (it && it.__kind === "performer") {
@@ -2940,6 +2951,7 @@
       delete _dp.sel.keys[k];
       _dp.sel.items = _dp.sel.items.filter(function (x) { return selKey(x) !== k; });
     } else {
+      if (_dp.sel.items.length >= SEL_MAX) { selToastOverflow(0, 1); return; }
       _dp.sel.keys[k] = 1;
       _dp.sel.items.push(it);
     }
@@ -2960,7 +2972,13 @@
     var refs = _dp.refs;
     if (!refs.selCount) return;
     var n = _dp.sel.items.length;
-    var pageN = pageSelItems().length;
+    var pageList = pageSelItems();
+    var pageN = pageList.length;
+    // 已选里有多少在当前列表上（用户 2026-11-29）：搜索能换掉眼前这批卡，
+    // 先选后搜时已于列表外仍算已选，必须让用户看得出来
+    var onList = 0;
+    for (var pi = 0; pi < pageList.length; pi++) if (selHas(pageList[pi])) onList++;
+    var offList = Math.max(0, n - onList);
     var scN = 0, pfN = 0;
     _dp.sel.items.forEach(function (it) { if (selKind(it) === "performer") pfN++; else scN++; });
     if (_dp.sel.busy) {
@@ -2974,7 +2992,9 @@
       var lab = '<span class="ssd-dp-selcount-lb">' + tc("已选", "Selected") + "</span>";
       var mix = scN && pfN
         ? "<i>· " + tc("场景 " + scN + " · 演员 " + pfN, scN + " scenes · " + pfN + " performers") + "</i>"
-        : "<i>· " + tc("本页 " + pageN + " 项", pageN + " on page") + "</i>";
+        : offList
+          ? "<i>· " + tc("其中 " + offList + " 项不在列表里", offList + " not in this list") + "</i>"
+          : "<i>· " + tc("本页 " + pageN + " 项", pageN + " on page") + "</i>";
       refs.selCount.innerHTML = SSD.isZh()
         ? lab + "<b>" + n + "</b>" + mix
         : "<b>" + n + "</b>" + lab + mix;
@@ -3061,8 +3081,13 @@
     var page = pageSelItems();
     if (!page.length) return;
     var allOn = page.every(selHas);
-    // 别的页/别的视图残留的选中项原样保留（正常路径下不存在，防御）
+    // 别的页/别的视图残留的选中项原样保留（搜索后不清空，见 selToggle 的持久 keys）
     var keep = _dp.sel.items.filter(function (it) { return page.indexOf(it) === -1; });
+    // 超出上限整次失败（用户 2026-11-29）：不做部分全选
+    if (!allOn && keep.length + page.length > SEL_MAX) {
+      selToastOverflow(keep.length, page.length);
+      return;
+    }
     _dp.sel.items = keep.slice();
     _dp.sel.keys = {};
     keep.forEach(function (it) { _dp.sel.keys[selKey(it)] = 1; });
@@ -3914,10 +3939,18 @@
     var sort = popSortLocked() ? "hot" : (_dp.sort || cfg.sort);
     var perPage = toNum(prefs.perPage, 24);
     var all = sortItems(filterItems(cfg.items(ds)), sort);
-    var totalPages = Math.max(1, Math.ceil(all.length / perPage));
+    // 搜索时不分页（用户 2026-11-29）：命中散落在各页，翻页只会让人以为
+    // 「只有这一屏」；一次铺完，上限与多选一致，超出时在末尾说明。
+    var searching = !!_dp.search.trim();
+    var searchCapped = 0;
+    if (searching && all.length > SEL_MAX) {
+      searchCapped = all.length;
+      all = all.slice(0, SEL_MAX);
+    }
+    var totalPages = searching ? 1 : Math.max(1, Math.ceil(all.length / perPage));
     if (_dp.page > totalPages) _dp.page = 1;
-    var start = (_dp.page - 1) * perPage;
-    var pageItems = all.slice(start, start + perPage);
+    var start = searching ? 0 : (_dp.page - 1) * perPage;
+    var pageItems = searching ? all : all.slice(start, start + perPage);
 
     var headrow = el("div", "ssd-dp-headrow");
     // 子 tab：已发布 | 预告（预告分页并入最新 — 用户 2026-10-25）
@@ -3989,6 +4022,12 @@
              ds.hiddenByGender + " hidden by gender preference")));
       }
       c.appendChild(sceneGrid(pageItems, { days: cfg.days, allowList: true, inlib: cfg.inlib, owned: cfg.owned }));
+      // 命中超过上限：说清「不是只有这些」，让用户细化关键词（用户 2026-11-29）
+      if (searchCapped) {
+        c.appendChild(el("div", "ssd-dp-genderhint",
+          tc("命中 " + searchCapped + " 部，此处只列前 " + SEL_MAX + " 部，请细化关键词",
+             searchCapped + " matches — showing the first " + SEL_MAX + "; narrow the keyword")));
+      }
     }
     var bottomPager = pagerBar(view, all.length, totalPages, perPage, { plain: true });
     if (bottomPager) c.appendChild(bottomPager);
@@ -4099,8 +4138,10 @@
     var grid = el("div", "ssd-dp-grid mini");
     var emptyMsg = tc("暂无可发现的演员", "No performers to discover");
     // 本地有更新 / 共同出演跟筛选栏「每页」分页（用户 2026-11-07）；
-    // 热门榜是固定 24 条整榜（名次有意义），不分页
-    var paged = src !== "hot";
+    // 热门榜是固定 24 条整榜（名次有意义），不分页。
+    // 搜索时同样不分页（用户 2026-11-29）：命中可能落在别的页，翻页看不到；
+    // 一次铺完但不超过多选上限。
+    var paged = src !== "hot" && !q;
     var perPage = toNum(prefs.perPage, 24);
     var all = [];
     if (src === "local") {
@@ -4111,6 +4152,8 @@
     } else if (src === "co") {
       all = buildCoStars({ q: q });
     }
+    var perfCapped = 0;
+    if (q && all.length > SEL_MAX) { perfCapped = all.length; all = all.slice(0, SEL_MAX); }
     var totalPages = Math.max(1, Math.ceil(all.length / perPage));
     if (paged && _dp.page > totalPages) _dp.page = 1;
     var start = paged ? (_dp.page - 1) * perPage : 0;
@@ -4156,6 +4199,11 @@
     }
     if (!grid.children.length) { c.appendChild(stateBox("empty", emptyMsg)); return; }
     c.appendChild(grid);
+    if (perfCapped) {
+      c.appendChild(el("div", "ssd-dp-genderhint",
+        tc("命中 " + perfCapped + " 位，此处只列前 " + SEL_MAX + " 位，请细化关键词",
+           perfCapped + " matches — showing the first " + SEL_MAX + "; narrow the keyword")));
+    }
     // 底部翻页：只有按钮、不重复计数（pagerBar 的计数文案是「部」，对演员是错的）
     var pb = paged && all.length ? pagerBar("performers", all.length, totalPages, perPage, { plain: true }) : null;
     if (pb) c.appendChild(pb);
@@ -7442,8 +7490,12 @@
       // 一律摊平，否则窄屏会连多选按钮组一起收进面板
       refs.bar.classList.toggle("is-selecting", !!_dp.sel.on);
       if (_dp.sel.on) {
-        refs.bar.classList.remove("is-collapsed");
-        setToolsOpen(false);
+        // 多选态保留搜索行（用户 2026-11-29）：窄屏沿用收起态 —— 搜索框 + 标签 +
+        // 更多按钮还是那一行，其它控件收在「更多」里，多选栏落到下一行（CSS order）；
+        // 宽屏摊平，tools 只剩视图切换、绝对定位在右侧。
+        var narrowTB = (refs.bar.clientWidth || window.innerWidth) <= 560;
+        refs.bar.classList.toggle("is-collapsed", narrowTB);
+        if (!narrowTB) setToolsOpen(false);
         syncSelBar();
       }
     }

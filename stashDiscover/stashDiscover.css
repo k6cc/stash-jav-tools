@@ -4921,44 +4921,55 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 .ssd-dp-selbtn svg { width: 15px; height: 15px; }
 .ssd-dp-selbtn:hover { color: var(--sx-hi); border-color: var(--sx-edge); }
 
-/* 工具栏原地变身：不新增浮层，仍是同一行。搜索框与「更多」按钮直接收掉 ——
-   多选态没有可搜的东西，多选按钮组也不该被折进面板。
-   贴顶：sticky 相对最近的滚动祖先（Stash 里是 body），上滑到顶就吸附，
-   z-index 要高于卡片里的封面/勾选圈（6）但不能碰到弹层（99999）。 */
+/* 工具栏原地变身：不新增浮层，仍是同一行。搜索框常驻（用户 2026-11-29）——
+   多选要能搜到不在当前页的条目；排序/数据源/每页/卡片大小照旧收掉，
+   它们会换掉「当前页装的是哪些片」。贴顶：sticky 相对最近的滚动祖先
+   （Stash 里是 body），上滑到顶就吸附，z-index 要高于卡片里的封面/勾选圈（6）
+   但不能碰到弹层（99999）。 */
 .ssd-dp-toolbar.is-selecting {
-  justify-content: center;
+  justify-content: flex-start;
   border-color: color-mix(in srgb, var(--sx-acc) 55%, var(--sx-line2));
   position: sticky;
   /* 桌面端 Stash 顶栏 fixed 48.75px / z-index 1030，top:0 会被盖住 */
   top: var(--ssd-stick-top, 0px);
   z-index: 90;
 }
-.ssd-dp-toolbar.is-selecting > input[type="search"],
+/* 搜索框留左侧，中间让给多选组：240 起，最窄 120 */
+.ssd-dp-toolbar.is-selecting > input[type="search"] {
+  flex: 0 1 240px;
+  min-width: 120px;
+}
+/* 桌面端不需要「更多」：控件在 CSS 里已经收掉，点开也是空的；
+   窄屏由下面的媒体查询恢复（保留搜索那一行） */
 .ssd-dp-toolbar.is-selecting .ssd-dp-more {
   display: none;
 }
-/* 按钮组不撑满：撑满后 justify-content 无处发力，整组会被推在左边 */
+/* 按钮组吃掉中间剩余宽度，justify-content 才能让整组真正居中 */
 .ssd-dp-toolbar.is-selecting .ssd-dp-selbar {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
   flex-wrap: wrap;
 }
-/* 只留视图切换：网格/列表只改渲染形态，集合与顺序不变（§13.3 判据） */
-.ssd-dp-toolbar.is-selecting .ssd-dp-tools > * { display: none; }
-.ssd-dp-toolbar.is-selecting .ssd-dp-tools > .ssd-dp-viewtoggle { display: inline-flex; }
+/* 只留视图切换：网格/列表只改渲染形态，集合与顺序不变（§13.3 判据）。
+   :not(.is-open)：窄屏多选态点开「更多」时，面板里的控件要照常可用
+   （用户 2026-11-29「其他工具照常收进更多工具」） */
+.ssd-dp-toolbar.is-selecting:not(.is-open) .ssd-dp-tools > * { display: none; }
+.ssd-dp-toolbar.is-selecting:not(.is-open) .ssd-dp-tools > .ssd-dp-viewtoggle { display: inline-flex; }
 /* 多选态统一 32px 高：× / 全选 / 忽略 / 入库 / 视图切换 同一基线。
    视图切换抽离文档流靠右挂 —— 留在 flex 里会把操作组整体往左推 39px，
    整组看着不居中（实测 barMid 632 / groupMid 593）。 */
-.ssd-dp-toolbar.is-selecting .ssd-dp-tools {
-  position: absolute;
-  right: 10px;
-  top: 50%;
-  transform: translateY(-50%);
-  flex: 0 0 auto;
+@media (min-width: 561px) {
+  .ssd-dp-toolbar.is-selecting .ssd-dp-tools {
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    flex: 0 0 auto;
+  }
 }
 
 .ssd-dp-selbar { display: none; }
@@ -5025,19 +5036,31 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 /* 窄屏多选栏（用户 2026-10-30）：390 视口下筛选栏只有 329px 宽，
    × / 数字 / 全选 / 关注 / 忽略 / 入库 六件加起来就已经 316px，右侧那个
    绝对定位的视图切换直接压在「入库」上（实测两者矩形相交）。
-   窄屏的取舍：视图切换不参与多选（退出多选照样能切），计数只留数字，
-   整组一行居中 —— 不做两行，两行会让贴顶的条高掉一截、更像错位。 */
+   窄屏的取舍：视图切换不参与多选（退出多选照样能切），计数只留数字。
+   2026-11-29 改：第一行保留「搜索框 + 标签 + 更多」，多选组整体落到第二行
+   —— 搜索是多选态里找不在当前页条目的唯一入口，不能一起收掉。 */
 @media (max-width: 560px) {
   .ssd-dp-toolbar.is-selecting { flex-wrap: wrap; padding: 6px 8px; }
+  /* 搜索框可缩：390 宽下 240 + 标签 34 + 更多 34 会超，缩到 190 左右刚好一行 */
+  .ssd-dp-toolbar.is-selecting > input[type="search"] { flex: 1 1 auto; min-width: 0; }
+  .ssd-dp-toolbar.is-selecting .ssd-dp-more { display: inline-flex; }
   .ssd-dp-toolbar.is-selecting .ssd-dp-selbar {
     flex: 1 1 100%;
+    order: 9;
     justify-content: center;
     gap: 6px;
   }
   .ssd-dp-toolbar.is-selecting .ssd-dp-tools { display: none; }
+  /* 点开「更多」：工具组按收起态原有规则落成一行（order:3 在搜索行下方） */
+  .ssd-dp-toolbar.is-selecting.is-open .ssd-dp-tools { display: flex; }
   .ssd-dp-selcount-lb,
   .ssd-dp-selcount i { display: none; }
 }
+
+/* 多选态不翻页（用户 2026-11-29 再确认）：顶部翻页在 headrow 里、已被
+   `.ssd-dp-headrow` 那条收掉；底部这条是独立 append 的 .ssd-dp-pagerow，
+   漏了会一直挂在列表末尾（用户实测看到过）。 */
+.ssd-dp-page.is-selecting .ssd-dp-pagerow { display: none; }
 
 /* 勾选圈：叠在封面左上角。pointer-events:none —— 点它等于点卡片，选中与否
    由卡片上的拦截统一处理，否则两个热点会互相打架。 */

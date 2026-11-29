@@ -12404,6 +12404,16 @@
       if (unread < 0) return null; // disabled mid-session
       var muted = notifyMuted();
       var showBadge = unread > 0 && !muted;
+      // 角标定位让位：Stash 自己导航栏没有角标，我们贴左上角；
+      // 主题如果自带角标规则（会补 right），就清掉我们的 left，完全按主题的位置摆
+      var badgeRef = React.useRef(null);
+      React.useEffect(function () {
+        var b = badgeRef.current;
+        if (!b) return;
+        var right = "";
+        try { right = getComputedStyle(b).right; } catch (_) {}
+        b.style.left = right && right !== "auto" ? "auto" : "";
+      });
       var to = "/plugins/stashDiscover" + (showBadge ? "?view=follow" : "");
       return React.createElement(
         Nav.Link,
@@ -12419,7 +12429,7 @@
           navIcon("fa-icon nav-menu-icon d-block d-xl-inline mb-2 mb-xl-0"),
           React.createElement("span", null, tc("发现", "Discover")),
           showBadge
-            ? React.createElement("span", { className: "ssd-nav-badge" }, unread > 99 ? "99+" : String(unread))
+            ? React.createElement("span", { className: "ssd-nav-badge", ref: badgeRef }, unread > 99 ? "99+" : String(unread))
             : null
         )
       );

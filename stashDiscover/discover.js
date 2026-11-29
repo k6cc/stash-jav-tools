@@ -6948,11 +6948,16 @@
     // 位置用户 2026-10-30 定：紧跟「24 / 页」右侧 —— 两者都是「这一屏怎么展示」，
     // 而右边那颗视图切换是同一语义的延续。原先排在排序下拉之前，离得远且和
     // 排序/分页两种语义混在一起。进多选后它自己也被隐藏 —— 退出走工具栏里的 ×
+    // 多选入口兼开关（用户 2026-11-29）：窄屏多选态下点开「更多」还能再点它
+    // 退出 —— 桌面多选态这颗按钮不显示，退出走多选栏里的 ×
     refs.selBtn = el("button", "ssd-dp-selbtn", I.selToggle);
     refs.selBtn.type = "button";
     refs.selBtn.title = tc("多选", "Select");
     refs.selBtn.setAttribute("aria-label", tc("多选", "Select"));
-    refs.selBtn.addEventListener("click", function () { enterSel(); });
+    refs.selBtn.setAttribute("aria-pressed", "false");
+    refs.selBtn.addEventListener("click", function () {
+      if (_dp.sel.on) exitSel(); else enterSel();
+    });
     tools.appendChild(refs.selBtn);
 
     var vt = el("div", "ssd-dp-viewtoggle");
@@ -7489,13 +7494,29 @@
       // 多选态：同一行原地变身（§13.3）。选择模式里没有「收进更多」的概念，
       // 一律摊平，否则窄屏会连多选按钮组一起收进面板
       refs.bar.classList.toggle("is-selecting", !!_dp.sel.on);
+      // 多选态停用「会换掉这一屏装的是哪些片」的控件（用户 2026-11-29）：
+      // 选中集跨页累积，这时改排序/每页/卡片大小会让「已选 N 项」指向另一批
+      // 条目。窄屏点开「更多」看得见它们，所以除了 CSS 置灰还要真 disabled，
+      // 免得键盘 Tab 进去把值改了。
+      if (refs.sort) refs.sort.disabled = !!_dp.sel.on;
+      if (refs.perPage) refs.perPage.disabled = !!_dp.sel.on;
+      if (refs.csize) refs.csize.disabled = !!_dp.sel.on;
+      if (refs.srcSel) refs.srcSel.disabled = !!_dp.sel.on;
+      if (refs.selBtn) {
+        refs.selBtn.classList.toggle("on", !!_dp.sel.on);
+        refs.selBtn.setAttribute("aria-pressed", _dp.sel.on ? "true" : "false");
+        refs.selBtn.title = _dp.sel.on ? tc("退出多选（Esc）", "Exit selection (Esc)") : tc("多选", "Select");
+        refs.selBtn.setAttribute("aria-label", refs.selBtn.title);
+      }
       if (_dp.sel.on) {
         // 多选态保留搜索行（用户 2026-11-29）：窄屏沿用收起态 —— 搜索框 + 标签 +
         // 更多按钮还是那一行，其它控件收在「更多」里，多选栏落到下一行（CSS order）；
         // 宽屏摊平，tools 只剩视图切换、绝对定位在右侧。
         var narrowTB = (refs.bar.clientWidth || window.innerWidth) <= 560;
         refs.bar.classList.toggle("is-collapsed", narrowTB);
-        if (!narrowTB) setToolsOpen(false);
+        // 进多选一律把「更多」面板收起（用户 2026-11-29）：不收起的话一进来
+        // 先看到半排被置灰的控件，还要手动关一次
+        setToolsOpen(false);
         syncSelBar();
       }
     }

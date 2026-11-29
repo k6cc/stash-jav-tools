@@ -7711,6 +7711,24 @@
     _modalNav = { list: [], idx: -1 };
   }
 
+  // 弹窗挂在 body 上，不在 .ssd-dp-page 的作用域里，CSS 那份 --sx-* 是 flexoki
+  // 兜底值（实测拿到 #282726 / #DA702C，跟当前主题无关）。打开时把主题值从
+  // 发现页、退而求其次从导航项内联进来 —— 底色、文字、按钮就都跟着主题了
+  // （用户 2026-11-30）。内联优先级最高，不受样式表注入顺序影响。
+  var MODAL_TOKENS = ["--sx-bg", "--sx-ui", "--sx-ui2", "--sx-ui3", "--sx-edge", "--sx-line2",
+    "--sx-tx", "--sx-tx2", "--sx-hi", "--sx-acc", "--sx-acc-d", "--sx-acc-tx",
+    "--sx-re", "--sx-re-d", "--sx-re-tx", "--sx-k"];
+  function syncModalTheme(el) {
+    if (!el) return;
+    var src = document.querySelector(".ssd-dp-page") || document.querySelector(".ssd-nav-item");
+    if (!src) return;
+    var cs = getComputedStyle(src);
+    MODAL_TOKENS.forEach(function (k) {
+      var v = cs.getPropertyValue(k);
+      if (v && v.trim()) el.style.setProperty(k, v.trim());
+    });
+  }
+
   function buildModal(item) {
     // 翻到隔壁场景时只拆旧 DOM：history 垫层留着复用（见 destroyModalDom 注释）
     if (_modalEl) destroyModalDom();
@@ -7721,6 +7739,7 @@
 
     var modal = document.createElement("div");
     modal.className = "ssd-modal";
+    syncModalTheme(modal);
     // F2：读屏与键盘用户要能识别这是一个对话框（C5 无鼠标回归里发现的缺口）
     modal.setAttribute("role", "dialog");
     modal.setAttribute("aria-modal", "true");

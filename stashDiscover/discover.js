@@ -5795,8 +5795,14 @@
       var cb = document.createElement("input");
       cb.type = "checkbox";
       cb.checked = locked ? true : bag.code !== false;
-      cb.disabled = locked;
-      if (!locked) cb.addEventListener("change", function () { setPatch({ code: cb.checked }); });
+      if (locked) {
+        // 同入库预览：不用 disabled（会被画成灰框、丢掉主题勾色），改成挡交互
+        cb.setAttribute("aria-disabled", "true");
+        cb.tabIndex = -1;
+        cb.addEventListener("click", function (e) { e.preventDefault(); });
+      } else {
+        cb.addEventListener("change", function () { setPatch({ code: cb.checked }); });
+      }
       row.appendChild(cb);
       row.appendChild(el("span", "ssd-dp-fieldname", name));
       if (locked) row.appendChild(el("span", "ssd-dp-fieldtag", tc("必需", "required")));

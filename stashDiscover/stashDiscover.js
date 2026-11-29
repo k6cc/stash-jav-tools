@@ -8947,10 +8947,13 @@
       };
       synGroup.appendChild(synToggle);
       container.appendChild(synGroup);
-      // 简介本来就不满 5 行：按钮点了也没反应，量完直接摘掉
+      // 简介本来就不满 5 行：按钮点了也没反应，量完直接摘掉，同时撤掉底部渐变
       requestAnimationFrame(function () {
         if (!synToggle.isConnected) return;
-        if (synClip.scrollHeight <= synClip.clientHeight + 2) synToggle.remove();
+        if (synClip.scrollHeight <= synClip.clientHeight + 2) {
+          synClip.classList.add("is-fit");
+          synToggle.remove();
+        }
       });
     }
 
@@ -9395,7 +9398,14 @@
     cb.type = "checkbox";
     cb.className = "ssd-imp-cb";
     cb.checked = opts.checked !== false;
-    cb.disabled = !!opts.locked;
+    if (opts.locked) {
+      // 不用 disabled：原生 disabled 勾选框会被浏览器画成灰框，跟主题色脱钩，
+      // 看着像"没勾"。保留正常勾选态、只挡交互和键盘（用户 2026-11-30 定的
+      // 「选中态降暗一档」：暗度交给 CSS，勾本身仍是主题色）
+      cb.setAttribute("aria-disabled", "true");
+      cb.tabIndex = -1;
+      cb.addEventListener("click", function (e) { e.preventDefault(); });
+    }
     if (opts.locked) cb.title = tc("必要字段，不可取消", "Required field");
     row.appendChild(cb);
     var nm = document.createElement("span");

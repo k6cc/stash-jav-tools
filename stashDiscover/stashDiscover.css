@@ -1511,6 +1511,9 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 6px;
+  /* 字段格不再是 .ssd-dg，接不上「.ssd-dg + .ssd-dg」那条间距，自己补一份，
+     否则和下面的演员组贴在一起（用户 2026-11-30 反馈） */
+  margin-bottom: 8px;
 }
 /* 每个字段自己一个小框（用户 2026-11-30）：底色比弹窗再深一档（--sx-bg2），
    字段之间靠框分界，不再套一层大包围。 */
@@ -1647,7 +1650,9 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   overflow: hidden;
 }
 .ssd-syn-clip.is-open { max-height: none; }
-.ssd-syn-clip:not(.is-open)::after {
+/* 内容本来就不满 5 行时，JS 会给它加 is-fit 并摘掉按钮 —— 渐变也必须一起撤，
+   否则正文末尾白挨一道压暗（用户 2026-11-30 反馈） */
+.ssd-syn-clip:not(.is-open):not(.is-fit)::after {
   content: "";
   position: absolute;
   left: 0;
@@ -4825,42 +4830,27 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 .ssd-imp-row:not(.is-locked) { cursor: pointer; }
 .ssd-imp-row:hover { background: var(--sx-ui2, rgba(255, 255, 255, 0.05)); }
 .ssd-imp-row.is-off { opacity: 0.5; }
-.ssd-imp-row.is-locked { opacity: 0.8; }
 /* 行内控件自己处理点击：光标别显示成「整行可点」误导 */
 .ssd-imp-row .ssd-imp-input,
 .ssd-imp-row .ssd-imp-select { cursor: auto; }
 .ssd-imp-cb { margin: 0; cursor: pointer; accent-color: var(--sx-acc, auto); }
 .ssd-imp-cb:disabled { cursor: default; }
-/* 必填行的勾选框提亮一档（用户 2026-11-28）：disabled 的原生勾选框在暗色主题下
-   只有 30% 左右的白，看着像"没勾"。这里自绘，让"已勾且必填"一眼能看出来。 */
-/* 必填行提亮一档（用户 2026-11-28）：原来整行 opacity .8，把勾选框一起压成
-   一团灰。原生 disabled 勾选框在暗色主题下是"白底白勾"，只调亮反而更看不见，
-   所以自绘；勾用 base64 背景图（input 是替换元素，Chrome 不渲染它的 ::after）。
-   入库预览弹窗（.ssd-imp-row.is-locked）与设置页（.ssd-dp-field.is-req）共用。 */
+/* 锁定行整体不压暗（上面那条 .is-locked 的 0.8 会叠乘），只把文字和勾选框各压
+   一档 —— 再叠一层就成灰糊了 */
 .ssd-imp-row.is-locked { opacity: 1; }
 .ssd-imp-row.is-locked .ssd-imp-name,
 .ssd-imp-row.is-locked .ssd-imp-val { opacity: 0.72; }
+/* 必填/锁定行：勾选框就画成「已勾」的原生样子（accent-color 跟主题走，勾的深浅
+   由浏览器按对比度自己配），整体降暗一档表示不可改。
+   2026-11-30 用户否掉了自绘那版 —— sticky 的 accent 是近白，自绘的「白底白勾」
+   看着像坏的。这里不再碰 appearance，只压亮度。
+   入库预览弹窗（.ssd-imp-row.is-locked）与设置页（.ssd-dp-field.is-req）共用。 */
 .ssd-imp-row.is-locked .ssd-imp-cb,
 .ssd-dp-field.is-req input[type="checkbox"] {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 13px;
-  height: 13px;
-  margin: 0;
-  border: 0;
-  border-radius: 3px;
-  background-color: color-mix(in srgb, var(--sx-tx, #e0e0e0) 26%, transparent);
-  flex: 0 0 auto;
-}
-/* 勾底色改成主色、勾描边为白（原先是白色底 + 深色勾：浅色主题下白底白勾看不见，
-   深色主题下又和「没勾」的 26% 白只差一档）。白勾在主色上两种主题都成立。 */
-.ssd-imp-row.is-locked .ssd-imp-cb:checked,
-.ssd-dp-field.is-req input[type="checkbox"]:checked {
-  background-color: var(--sx-acc, #ffffff);
-  background-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAxMiAxMic+PHBhdGggZD0nTTIuMiA2LjMgNC43IDguOCA5LjggMy4zJyBmaWxsPSdub25lJyBzdHJva2U9JyUyM2ZmZicgc3Ryb2tlLXdpZHRoPScyJyBzdHJva2UtbGluZWNhcD0ncm91bmQnIHN0cm9rZS1saW5lam9pbj0ncm91bmQnLz48L3N2Zz4=");
-  background-repeat: no-repeat;
-  background-position: center;
-  background-size: 10px 10px;
+  opacity: 0.7;
+  filter: saturate(0.85);
+  pointer-events: none;
+  cursor: default;
 }
 
 /* 源站链接：主网址名去重后全列，容器压两行，再长由省略号收尾 */

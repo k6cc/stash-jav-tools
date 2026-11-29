@@ -197,42 +197,25 @@
       const box = document.createElement("div");
       box.setAttribute("aria-hidden", "true");
       box.style.cssText = "position:absolute;left:-9999px;top:0;width:10px;height:10px;visibility:hidden;pointer-events:none";
-      box.innerHTML = '<div class="card"><span class="text-muted">x</span><button type="button" class="btn btn-primary">x</button><a class="link" href="#">x</a></div>';
+      box.innerHTML = '<div class="card"><span class="text-muted">x</span><button type="button" class="btn btn-primary">x</button></div>';
       b.appendChild(box);
       try {
         const card = box.firstChild, c = cs(card);
         out.surface = c.backgroundColor;
         if (parseFloat(c.borderTopWidth) > 0) out.border = c.borderTopColor;
         out.muted = cs(card.firstChild).color;
-        out.primary = cs(card.querySelector(".btn-primary")).backgroundColor;
-        out.link = cs(card.querySelector(".link")).color;
+        out.primary = cs(card.lastChild).backgroundColor;
         if (c.color) out.text = c.color;
       } finally { box.remove(); }
-      // 主色取「主题真正画出来的强调色」，变量只作参考。
-      // 有的主题在自己 :root 里留着别人的 --accent（sticky: --accent #f97316、
-      // --accent-rgb 249,115,22，而它 CSS 里 var(--accent) 一次都没用），
-      // 无条件优先会拿到主题自己都不用的橘红（用户 2026-11-30）。
-      // 顺序：主按钮有色相 → 主按钮；主按钮是白/黑/灰（主题不用彩色主按钮，
-      // 如 sticky 的白底按钮）→ 链接色；最后才轮到 --accent，且要与实际色同色相。
-      // 纯采主按钮仍躲不开 Refract 的半透明 --accent-tint（2026-11-29 的发灰问题）：
-      // tint over 后彩度低，自然落到链接色，再由 --accent 校正成不透明主色。
-      const sat = (v) => { const c = parse(v); if (!c) return 0; const mx = Math.max(c[0], c[1], c[2]), mn = Math.min(c[0], c[1], c[2]); return mx ? (mx - mn) / mx : 0; };
-      const hue = (v) => { const c = parse(v); if (!c) return null; const mx = Math.max(c[0], c[1], c[2]), mn = Math.min(c[0], c[1], c[2]), d = mx - mn; if (!d) return null;
-        let x = mx === c[0] ? ((c[1] - c[2]) / d) % 6 : mx === c[1] ? (c[2] - c[0]) / d + 2 : (c[0] - c[1]) / d + 4;
-        x *= 60; return x < 0 ? x + 360 : x; };
-      const near = (a, b2) => { const x = hue(a), y = hue(b2); if (x === null || y === null) return false; const d = Math.abs(x - y); return Math.min(d, 360 - d) <= 40; };
+      // 主题自带强调色变量时优先用它（Refract: --accent #f97316 / --accent-rgb）。
+      // 只看 .btn-primary 的背景会拿到主题的半透明 --accent-tint，over 到卡片底
+      // 上又淡又灰，整个发现页的主色跟着发灰（用户 2026-11-29）。
+      // 变量取不到时才退回刚才采到的按钮底色。
       try {
-        const bgRef = out.surface || out.bg || STASH.bg;
-        const btnC = hex(over(out.primary, bgRef));
-        const linkC = out.link ? hex(over(out.link, bgRef)) : null;
-        let pick = btnC;
-        if (sat(pick) < 0.18 && linkC && sat(linkC) >= 0.18) pick = linkC;
         const accent = (cs(b).getPropertyValue("--accent") || cs(h).getPropertyValue("--accent") || "").trim();
         const accentRgb = (cs(b).getPropertyValue("--accent-rgb") || cs(h).getPropertyValue("--accent-rgb") || "").trim();
-        const accentC = parse(accent) ? hex(accent)
-          : /^\d{1,3}[\s,]+\d{1,3}[\s,]+\d{1,3}$/.test(accentRgb) ? hex("rgb(" + accentRgb + ")") : null;
-        if (accentC && sat(accentC) >= 0.18 && (!pick || near(accentC, pick))) pick = accentC;
-        out.primary = pick || accentC || out.primary;
+        if (parse(accent)) out.primary = accent;
+        else if (/^\d{1,3}[\s,]+\d{1,3}[\s,]+\d{1,3}$/.test(accentRgb)) out.primary = "rgb(" + accentRgb + ")";
       } catch (_) {}
       return out;
     }

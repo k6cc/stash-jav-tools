@@ -117,6 +117,8 @@ return max(LO, min(HI, v))
 - **改带 UI 的插件 `.js` 前**：读 `docs/reference/ui-guidelines.md`（按钮语义/状态切换/搜索框/幂等守卫/窄屏/i18n）。纯后台 Python 插件不适用。
 - **写/改插件 README、论坛帖、或 yml 里 `displayName`/`description` 前**：读 `docs/reference/docs-writing.md`（README 结构与取舍 + 论坛帖规则 + 设置文案规则 + 写完必做的「逐句三问」；论坛草稿在 `docs/forum/`，已 gitignore）。
 - **新插件首次发布前**：读 `docs/reference/new-plugin-release.md`（release.yml 白名单 + stash-plugins 占位符）。
+- **做主题适配 / 排查「这个色不跟主题」前**：读 `docs/reference/theme-follow.md`（`--sx-*` 三层结构、采样与派生规则、与主题 `!important` 抢样式的做法）。
+- **动导航栏入口、未读角标或未读口径前**：读 `docs/reference/nav-badge.md`（两条数据路、缓存键与口径版本、跨树事件、`<b>` + `data-n` 与 `data-nav` 的成因）。
 
 ## 测试工具集（stash-testkit/）
 

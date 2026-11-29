@@ -2047,8 +2047,8 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
 
 /* ══════════════════════════════════════════════════════════════════════════
  * discover.js — "发现"导航页（.ssd-dp-* 前缀）
- * 主题跟随：颜色一律走 --sx-* token（discover.js 的 suiteTheme() 运行时从
- * 页面采样派生并写入 .ssd-dp-page/.ssd-nav-item scope），换主题自动重算；
+ * 主题跟随：颜色一律走 --sx-* token，由主模块（stashDiscover.js 的 suiteTheme()）
+ * 采样派生后统一挂在 :root，全站一处生产、处处继承，换主题自动重算；
  * 阴影 alpha 用 --sx-k、方案用 --sx-scheme。卡片类复用 Stash 原生
  * .scene-card/.grid-card/.performer-card/.studio-card（设计文档 §7，硬性要求）。
  * 自绘布局遵守 §7.2：窄屏无冲突/截断/重叠，flex-wrap 自动换行。

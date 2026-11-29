@@ -351,6 +351,49 @@
     return isNaN(n) ? dflt : n;
   }
 
+  // ── 性别偏好（2026-11-28）────────────────────────────────────────────────
+  // 一份偏好管六处：近期热门 / 累计热门 / 共同出演 / 热门演员榜 / 工作室场景
+  // 的可见性，以及入库时写入哪些演员。默认「女 + 跨女」—— 必须和 v2.9.0 之前
+  // 热门演员榜里硬编码的那两个值一致，否则老用户升级后榜单会突然换一批人。
+  var GENDERS_DEFAULT = ["FEMALE", "TRANSGENDER_FEMALE"];
+  // 图标参考 binge 的 GenderIcon：手绘 24×24、1.8 描边、currentColor —— 字符版
+  // 「⚧♀」在设置页会挤成两个字形（用户 2026-11-28：「不好看」），所以换 SVG。
+  var GENDER_SVG = {
+    FEMALE: '<g><circle cx="12" cy="9" r="4.5"/><path d="M12 13.5v7"/><path d="M9 17.5h6"/></g>',
+    MALE: '<g><circle cx="10" cy="14" r="4.5"/><path d="M13.2 10.8L20 4"/><path d="M14 4h6v6"/></g>',
+    TRANSGENDER_FEMALE: '<g><circle cx="12" cy="11" r="4"/><path d="M12 15v6"/><path d="M9.5 18.5h5"/>' +
+      '<path d="M9.1 8.1L5 4"/><path d="M5 4h3.5M5 4v3.5"/></g>',
+    TRANSGENDER_MALE: '<g><circle cx="10" cy="14" r="4"/><path d="M12.8 11.2L20 4"/><path d="M14 4h6v6"/>' +
+      '<path d="M14.5 9.5l3 3"/></g>',
+    NON_BINARY: '<g><circle cx="12" cy="12" r="4"/><path d="M12 3v5"/><path d="M12 16v5"/></g>',
+  };
+  function genderIconSvg(g) {
+    return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" ' +
+      'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      (GENDER_SVG[g] || "") + "</svg>";
+  }
+  var GENDER_OPTS = [
+    { value: "FEMALE", zh: "女性", en: "Female" },
+    { value: "MALE", zh: "男性", en: "Male" },
+    { value: "TRANSGENDER_FEMALE", zh: "跨性别女性", en: "Trans female" },
+    { value: "TRANSGENDER_MALE", zh: "跨性别男性", en: "Trans male" },
+    { value: "NON_BINARY", zh: "非二元", en: "Non-binary" },
+  ];
+  function isValidGender(g) {
+    for (var i = 0; i < GENDER_OPTS.length; i++) if (GENDER_OPTS[i].value === g) return true;
+    return false;
+  }
+  // 解析顺序：缺省 / 空数组 / 全是脏值 → 回默认（不能让一次坏写入把功能永久关死）
+  function genderFilterPrefs(p) {
+    var a = (p || dpPrefs()).genderFilter;
+    if (!Array.isArray(a)) return GENDERS_DEFAULT.slice();
+    var ok = a.filter(isValidGender);
+    return ok.length ? ok : GENDERS_DEFAULT.slice();
+  }
+  function genderAllowed(g) {
+    return genderFilterPrefs().indexOf(String(g || "").toUpperCase()) >= 0;
+  }
+
   // 发现页回看窗口（用户 2026-10-26）：总览短窗、演员 tab 长窗，两者独立。
   // 发现页窗口持久化在 localStorage（发现页「设置」）；演员 tab 仍用插件设置。
   var DP_LOOKBACK_DEFAULT = 30;
@@ -429,7 +472,8 @@
   function loadLinkedPerformers(endpoint) {
     if (_memo.linked[endpoint]) return _memo.linked[endpoint];
     var p = SSD.callGQL(
-      "query{findPerformers(filter:{per_page:-1}){performers{id name favorite image_path stash_ids{endpoint stash_id}}}}"
+      // gender（2026-11-28）：性别偏好要「不符的演员干脆不查」，得先知道本地演员的性别
+      "query{findPerformers(filter:{per_page:-1}){performers{id name favorite image_path gender stash_ids{endpoint stash_id}}}}"
     ).then(function (data) {
       var out = [];
       var perfs = (((data || {}).findPerformers || {}).performers) || [];
@@ -440,6 +484,7 @@
             out.push({
               localId: String(p2.id), stashId: String(ids[i].stash_id),
               name: p2.name || "", image: p2.image_path || null, favorite: !!p2.favorite,
+              gender: p2.gender || "",
             });
             break;
           }
@@ -517,7 +562,7 @@
       endpoint: box.endpoint,
       boxName: box.name,
       // 主 JS openModal/handleSaveScene/handleSearchResources 需要 box
-      // （api_key 供 fetchBoxSceneDetail 与演员年龄查询），_dp 标记让
+      // （api_key 供演员年龄查询等按需请求），_dp 标记让
       // handleSaveScene 走"发现页条目"分支（不回退到当前演员页上下文）。
       box: { name: box.name, endpoint: box.endpoint, api_key: box.apiKey || "" },
       _dp: true,
@@ -664,7 +709,7 @@
   function fetchTrendingPerformers(box, perPage, genders, prio) {
     perPage = perPage || 24;
     var allowed = {};
-    (genders && genders.length ? genders : ["FEMALE"]).forEach(function (g) { allowed[g] = true; });
+    (genders && genders.length ? genders : GENDERS_DEFAULT).forEach(function (g) { allowed[g] = true; });
     function shape(rows) {
       return rows.map(function (r) {
         return {
@@ -718,9 +763,30 @@
   }
 
   // ── 2.3 SWR 缓存（localStorage，按源 host + 窗口参数分键）────────────────
+  // 键版本与 payload 版本是两件事，别混用（2026-11-28 踩过）：
+  // 键版本决定「这份缓存还算不算数」，payload 版本决定「存进去的结构怎么还原」。
+  // sweepOrphanCaches 一度拿 CACHE_FMT(3) 去比对键尾 .vN，升到 .v4 后每次启动都
+  // 把刚落盘的 v4 当孤儿删掉 —— 表现是刷新一次全量重拉、缓存永远写不进。
+  var CACHE_KEY_VER = 6;
+  // .v6（2026-11-28）：perfIndex 增 gender、场景增 production_date、条目记 genderFilter
+  // —— 缺 gender 的旧缓存会让性别偏好把整屏当「未知」剪空（见 cacheGenderCovers）
+  // .v5（2026-11-28）：perfIndex 增 gender（演员按 stashId 去重只存一次，见 slimSceneForCache）
+  // —— v4 的索引只有名字和首图，还原出来的演员没有性别，性别偏好会把整屏场景当「未知」剪掉
+  // .v4（2026-11-28）：场景增 gender（在 performers 上）/ director / production_date
+  // （弹窗不再单独打 findScene，全靠列表字段；旧缓存缺这些值）
   // .v3（2026-10-29）：工作室查询场景的 studio 归位到被查工作室，旧缓存里是子站点 id
   // .v2（2026-10-25）：场景数据 performers 增 images 字段，旧缓存无共同出演头像
-  function cacheKey(host, family) { return LS_PREFIX + host + ":" + family + ".v3"; }
+  function cacheKey(host, family) { return LS_PREFIX + host + ":" + family + ".v" + CACHE_KEY_VER; }
+
+  // 升版后旧 key 不会再被读，但会一直占着 localStorage（实测 12 个 .v3，几百 KB）。
+  // 配额被它们吃满时，用户的设置就存不进去（§F7 那个「本地存储已满」提示）。
+  // 判据直接复用 sweepOrphanCaches（只认 <host>:<family>.vN 四个家族，且只保留
+  // 当前键版本）—— 早先这里用 /\.v[123]$/ 图省事，会把 owned.v1 / linked.v1 /
+  // follow.v1 / unread.v1 / poll.v1 / trendingPerf.v1 这些用户数据一起删掉。
+  function purgeOldCacheVersions() {
+    var r = sweepOrphanCaches();
+    if (r.removed) console.info("[SSD] cache: dropped " + r.removed + " pre-v" + CACHE_KEY_VER + " key(s)");
+  }
 
   // 读时 shape 校验（§14.1 学 binge）：坏数据当缓存未命中，比抛异常炸整页好。
   // 逐条筛掉形状不对的场景（id 必须是能当键用的字符串），整份都坏才当 miss ——
@@ -743,7 +809,20 @@
     return e;
   }
 
-  function cacheRead(host, family, wantSince) {
+  // 性别偏好只在「按演员查」的 newScenes 上改变查询输入（不符的演员直接不查），
+  // 于是那份缓存天生只覆盖「当时勾的那几档」。放宽偏好时旧缓存里根本没有新档的片，
+  // 剪枝管线也变不出来 —— 必须当未命中重拉；收紧则旧缓存是超集，命中后照常再剪。
+  function cacheGenderCovers(entry, wantGenders) {
+    if (!wantGenders || !wantGenders.length) return true;
+    var had = entry && entry.genderFilter;
+    if (!Array.isArray(had)) return true;   // 没记来源偏好的老条目：当可用（顶层会再剪一遍）
+    for (var i = 0; i < wantGenders.length; i++) {
+      if (had.indexOf(wantGenders[i]) < 0) return false;
+    }
+    return true;
+  }
+
+  function cacheRead(host, family, wantSince, wantGenders) {
     var key = cacheKey(host, family), raw;
     try { raw = localStorage.getItem(key); } catch (_) { return null; }
     if (!raw) return null;
@@ -753,7 +832,10 @@
       if (wantSince && e.sinceIsoDate !== wantSince) return null;
       var age = Date.now() - (e.fetchedAt || 0);
       if (age < 0 || age > CACHE_TTL_MS) return null;
-      return hydrateCacheEntry(e);
+      if (!cacheGenderCovers(e, wantGenders)) return null;
+      var h = hydrateCacheEntry(e);
+      if (!h) { purgeBadKey(key, raw, "cache fmt"); return null; }
+      return h;
     } catch (err) {
       purgeBadKey(key, raw, "cache json");
       return null;
@@ -761,7 +843,7 @@
   }
 
   // SWR 陈旧读：忽略 since/TTL，只卡 7d 上限——给"先进缓存立刻可看"路径
-  function cacheReadStale(host, family) {
+  function cacheReadStale(host, family, wantGenders) {
     var key = cacheKey(host, family), raw;
     try { raw = localStorage.getItem(key); } catch (_) { return null; }
     if (!raw) return null;
@@ -770,7 +852,10 @@
       if (!e) { purgeBadKey(key, raw, "cache shape"); return null; }
       var age = Date.now() - (e.fetchedAt || 0);
       if (age < 0 || age > CACHE_STALE_MAX_MS) return null;
-      return hydrateCacheEntry(e);
+      if (!cacheGenderCovers(e, wantGenders)) return null;
+      var h = hydrateCacheEntry(e);
+      if (!h) { purgeBadKey(key, raw, "cache fmt"); return null; }
+      return h;
     } catch (err) {
       purgeBadKey(key, raw, "cache json");
       return null;
@@ -795,15 +880,23 @@
   // 「有没有 tagDict」区分，两代 payload 在同一 fmt 下共存（老条目 12h 内被覆盖）。
   var CACHE_FMT = 3;                // 3 = 演员走 perfIndex 去重、标签走 tagDict 下标
 
-  // 读取时把 perfIndex / tagDict 还原成上层熟悉的结构，与旧格式一致
+  // 读取时把 perfIndex / tagDict 还原成上层熟悉的结构，与旧格式一致。
+  // fmt 不认识时返回 null（上层当 miss 重拉）：这时 scenes[].performers 还是
+  // stashId 字符串数组、tags 还是数字下标，硬交给上层会读成「未命名演员 +
+  // 无标签」，比一次重拉糟得多。
   function hydrateCacheEntry(e) {
-    if (!e || e.fmt !== CACHE_FMT) return e;
+    if (!e) return null;
+    if (e.fmt !== CACHE_FMT) {
+      console.warn("[SSD] cache: fmt " + e.fmt + " != " + CACHE_FMT + ", treating as miss");
+      return null;
+    }
     var idx = e.perfIndex || {};
     (e.scenes || []).forEach(function (sc) {
       if (!sc || !sc.performers) return;
       sc.performers = sc.performers.map(function (pid) {
         var p = idx[String(pid)] || {};
         var o = { performer: { id: pid, name: p.n || "" } };
+        if (p.g) o.performer.gender = p.g;
         if (p.i) o.performer.images = [{ url: p.i }];
         return o;
       });
@@ -834,6 +927,7 @@
       var id = String(pf.id);
       if (!perfIndex[id]) {
         perfIndex[id] = { n: pf.name || "" };
+        if (pf.gender) perfIndex[id].g = pf.gender;
         if (pf.images && pf.images[0] && pf.images[0].url) perfIndex[id].i = pf.images[0].url;
       }
       perf.push(id);
@@ -850,7 +944,8 @@
     });
     return {
       id: sc.id, title: sc.title, code: sc.code,
-      release_date: sc.release_date, duration: sc.duration, director: sc.director,
+      release_date: sc.release_date, production_date: sc.production_date,
+      duration: sc.duration, director: sc.director,
       details: sc.details ? String(sc.details).slice(0, CACHE_DETAILS_CHARS) : sc.details,
       studio: sc.studio ? { id: sc.studio.id, name: sc.studio.name } : sc.studio,
       performers: perf, tags: tags, images: imgs,
@@ -858,7 +953,7 @@
     };
   }
 
-  function cacheWrite(host, family, sinceIsoDate, scenes) {
+  function cacheWrite(host, family, sinceIsoDate, scenes, genders) {
     var key = cacheKey(host, family);
     try {
       var perfIndex = {}, tagDict = [], tagIdx = Object.create(null), store = [];
@@ -884,6 +979,9 @@
         // 而 build() 会被预算循环调用多次，改 store 得多存一份快照才不出错 —— 不值。
         return JSON.stringify({
           fmt: CACHE_FMT, sinceIsoDate: sinceIsoDate || null, fetchedAt: Date.now(),
+          // 这份数据是按哪几档性别偏好查出来的（只有 newScenes 传；其余家族是源站
+          // 原榜，不受偏好影响）。读取端用它判断「放宽偏好后还够不够用」。
+          genderFilter: Array.isArray(genders) ? genders.slice().sort() : undefined,
           // 裁剪前条数：读的时候跟 scenes.length 比一下就知道被裁了多少（UI 要标）
           totalSeen: seen,
           perfIndex: idx, tagDict: tagDict, scenes: store,
@@ -942,7 +1040,7 @@
         var k = localStorage.key(i);
         if (!k || k.indexOf(LS_PREFIX) !== 0) continue;
         var m = CACHE_KEY_TAIL_RE.exec(k.slice(LS_PREFIX.length));
-        if (!m || Number(m[3]) === CACHE_FMT) continue;
+        if (!m || Number(m[3]) === CACHE_KEY_VER) continue;
         stale.push(k);
       }
       stale.forEach(function (k) {
@@ -963,6 +1061,7 @@
     linked.forEach(function (p) { linkedByStashId[p.stashId] = p; });
     var today = SSD.localDateStr(new Date());
     var seenCode = {}, latest = [], preview = [];
+    var hiddenG = 0;   // 性别偏好剪掉的条数（口径提示条用）
     var byActor = {}; // localId → {performer, items, newest}
     var codeDedupe = codeDedupeOn();   // 番号算不算「已拥有」，见 yml codeDedupe
 
@@ -999,6 +1098,11 @@
         if (igPerfs[epPrefix + String(pf0.id).toLowerCase()]) ignN++;
       }
       if (libN && ignN === libN) return;
+
+      // 性别偏好（2026-11-28）：至少一个演员符合才进管线 —— 放在这里，最新 /
+      // 关注 / 总览计数 / 未读角标 / 演员分组全部一次生效（口径统一）。它在
+      // shapeBoxItem 之前，所以 byActor 的「匹配 N 个」也是过滤后的数。
+      if (SSD.scenePassesGender && !SSD.scenePassesGender(sc, box.endpoint)) { hiddenG++; return; }
 
       var item = shapeBoxItem(box, sc);
       var isFuture = sc.release_date && sc.release_date > today;
@@ -1062,7 +1166,8 @@
       return String(b.newest).localeCompare(String(a.newest));
     });
 
-    return { latest: capByActor(latest), preview: capByActor(preview), actorsWithNew: actorsWithNew };
+    return { latest: capByActor(latest), preview: capByActor(preview), actorsWithNew: actorsWithNew,
+             hiddenByGender: hiddenG };
   }
 
   // ── 聚合入口（P3/P4 消费；暴露到 SSD.dp 供控制台验证）────────────────────
@@ -1162,6 +1267,9 @@
     var le = lsReadFresh(localKey(host, "linked.v1"), LOCAL_LINKED_TTL_MS);
     var ownedKeys = oe && oe.keys && typeof oe.keys === "object" ? oe.keys : null;
     var linked = le && Array.isArray(le.performers) ? le.performers : null;
+    // 旧快照（1h TTL）里没有 gender 字段：留着会让「共同出演」和性别剪枝把库内
+    // 演员当未知。缺这个字段就当作过期，重新查一次。
+    if (linked && linked.length && !("gender" in linked[0])) linked = null;
     if (ownedKeys && linked) return Promise.resolve({ linked: linked, ownedKeys: ownedKeys });
     return Promise.all([
       linked ? Promise.resolve(linked) : loadLinkedPerformers(endpoint),
@@ -1190,8 +1298,11 @@
     opts = opts || {};
     return resolveBase().then(function (base) {
       var host = base.source.host;
+      // 缓存是按「某几档性别偏好」查出来的，读的时候得带上当前偏好做覆盖判断
+      var wantG = null;
+      try { if (SSD.dpGenderFilter) wantG = SSD.dpGenderFilter(); } catch (_) {}
       if (!opts.force) {
-        var fresh = cacheRead(host, "newScenes", base.since);
+        var fresh = cacheRead(host, "newScenes", base.since, wantG);
         if (fresh) {
           return loadLinkedOwned(host, base.source.endpoint).then(function (lo) {
             return buildResult(base, { scenes: fresh.scenes, totalSeen: fresh.totalSeen, fetchedAt: fresh.fetchedAt, linked: lo.linked, ownedKeys: lo.ownedKeys }, "fresh");
@@ -1201,7 +1312,7 @@
       // SWR：陈旧缓存立刻出，后台静默刷新（不等待）。刷新结果挂在 res.refresh
       // 上由编排层回填界面 —— 只在后台写缓存的话，当前页要重进才更新。
       if (!opts.force) {
-        var stale = cacheReadStale(host, "newScenes");
+        var stale = cacheReadStale(host, "newScenes", wantG);
         if (stale) {
           return loadLinkedOwned(host, base.source.endpoint).then(function (lo) {
             var res = buildResult(base, { scenes: stale.scenes, totalSeen: stale.totalSeen, fetchedAt: stale.fetchedAt, linked: lo.linked, ownedKeys: lo.ownedKeys }, "stale");
@@ -1248,6 +1359,21 @@
     // 先取库内演员（分批查询的输入依赖它），再并行取 owned keys + box 场景
     return loadLinkedPerformers(base.source.endpoint).then(function (linked) {
       var ids = linked.map(function (p) { return p.stashId; });
+      // 性别偏好（2026-11-28，用户要求「不符的演员不查询、不进发现页」）：直接把
+      // 这些演员从查询输入里摘掉，省掉整批请求。未知性别照查 —— 他的片里可能有
+      // 符合偏好的其他演员，跳过会连那些一起漏掉。
+      // usedGenders 要跟着这份结果一起落盘：这份缓存只覆盖这几档，放宽偏好时不能复用。
+      var usedGenders = null;
+      try {
+        if (SSD.dpGenderFilter) {
+          var allowedG = SSD.dpGenderFilter();
+          if (allowedG && allowedG.length) usedGenders = allowedG;
+          ids = linked.filter(function (p) {
+            var g = String(p.gender || "").toUpperCase();
+            return !g || allowedG.indexOf(g) >= 0;
+          }).map(function (p) { return p.stashId; });
+        }
+      } catch (_) {}
       // 忽略演员（§6.1 主生效点）：直接从查询输入里摘掉 —— 真不查、省流量。
       // 缓存路径由 filterPipeline 的「库内演员全部被忽略才跳过」兜底（§6.2）
       try {
@@ -1260,7 +1386,7 @@
       return Promise.all([loadOwnedKeys(), fetchNewScenesForPerformers(box, ids, base.since, opts && opts.onProgress, opts && opts.prio)]).then(function (r) {
         var ownedKeys = r[0], scenes = r[1];
         if (scenes == null) throw { ssdKind: "box", message: "partial fetch failure" };
-        cacheWrite(host, "newScenes", base.since, scenes);
+        cacheWrite(host, "newScenes", base.since, scenes, usedGenders);
         cacheWriteLinked(host, linked);
         cacheWriteOwned(host, ownedKeys);
         return buildResult(base, { sinceIsoDate: base.since, fetchedAt: Date.now(), scenes: scenes, linked: linked, ownedKeys: ownedKeys }, "network");
@@ -1309,9 +1435,12 @@
       var codeDedupe = codeDedupeOn();
       linked.forEach(function (p) { linkedSet[p.stashId] = true; });
       var epPrefix = String(base.source.endpoint).toLowerCase() + ":", seenCode = {};
-      var items = [];
+      var items = [], hiddenG = 0;
       (entry.scenes || []).forEach(function (sc) {
         if (!sc) return;
+        // 性别偏好（2026-11-28）：至少一个演员符合才留。缓存里存的是原始榜单，
+        // 换偏好只重算这里，不重查源站；一页变稀是预期结果（用户已确认）。
+        if (SSD.scenePassesGender && !SSD.scenePassesGender(sc, base.source.endpoint)) { hiddenG++; return; }
         // 同一番号在榜上重复出现只留前一条（保留去重，但不看是否已拥有）
         var ck = sc.code ? "code:" + String(sc.code).trim().toLowerCase() : "";
         if (ck) {
@@ -1331,6 +1460,7 @@
         items.push(item);
       });
       return { source: base.source, fetchedAt: entry.fetchedAt, fromCache: fromCache, items: items,
+               hiddenByGender: hiddenG,
                cacheTrim: fromCache === "network" ? null : cacheTrimOf(entry) };
     });
   }
@@ -1550,9 +1680,13 @@
       studios.forEach(function (s) { studioByStashId[String(s.stashId).toLowerCase()] = s; });
       var today = SSD.localDateStr(new Date());
       var seenCode = {}, items = [], byStudio = {};
+      var hiddenG = 0;   // 性别偏好剪掉的条数（口径提示条用）
       var codeDedupe = codeDedupeOn();
       (entry.scenes || []).forEach(function (sc) {
         if (!sc || !sc.studio) return;
+        // 性别偏好（2026-11-28）：勾掉的性别先剪，再算「已拥有 / 番号去重」——
+        // 否则被剪的场景会占住 seenCode，把同番号里符合偏好那条也一起吃掉。
+        if (SSD.scenePassesGender && !SSD.scenePassesGender(sc, box.endpoint)) { hiddenG++; return; }
         var epKey = box.endpoint.toLowerCase() + ":" + String(sc.id).toLowerCase();
         if (ownedKeys[epKey]) return;
         if (sc.code) {
@@ -1592,6 +1726,7 @@
       return {
         source: base.source, fetchedAt: entry.fetchedAt, fromCache: fromCache,
         studioCount: studios.length, items: capped, groups: groups,
+        hiddenByGender: hiddenG,
         cacheTrim: fromCache === "network" ? null : cacheTrimOf(entry),
       };
     });
@@ -1603,9 +1738,15 @@
     return resolveBase().then(function (base) {
       var host = base.source.host;
       var prefs = dpPrefs();
-      var genders = prefs.genderFilter && prefs.genderFilter.length ? prefs.genderFilter : ["FEMALE", "TRANSGENDER_FEMALE"];
+      var genders = genderFilterPrefs(prefs);
+      // 缓存存的是「已按偏好筛过」的榜单，所以性别集合必须进 key（用户 2026-11-28）：
+      // 换偏好 → 换 key → 自然 miss 重取，切回来还能命中各自那份。
+      var gSig = genders.slice().sort().join(",");
+      var tpKey = LS_PREFIX + host + ":trendingPerf.g:" + gSig;
       if (!opts.force) {
-        var tpKey = LS_PREFIX + host + ":trendingPerf.v1", tpRaw = null;
+        // 旧版固定 key（没有性别集合）：留着会一直占配额，且有读错偏好的风险
+        try { localStorage.removeItem(LS_PREFIX + host + ":trendingPerf.v1"); } catch (_) {}
+        var tpRaw = null;
         try {
           tpRaw = localStorage.getItem(tpKey);
           if (tpRaw) {
@@ -1624,7 +1765,7 @@
       var box = { name: base.source.name, endpoint: base.source.endpoint, apiKey: base.source.apiKey, host: host };
       return fetchTrendingPerformers(box, opts.perPage || 30, genders, opts.prio).then(function (r) {
         try {
-          localStorage.setItem(LS_PREFIX + host + ":trendingPerf.v1", JSON.stringify({ v: 2, fetchedAt: Date.now(), performers: r.performers, degraded: r.degraded }));
+          localStorage.setItem(tpKey, JSON.stringify({ v: 2, fetchedAt: Date.now(), performers: r.performers, degraded: r.degraded }));
         } catch (_) {}
         return { source: base.source, fromCache: "network", performers: r.performers, degraded: r.degraded };
       });
@@ -3832,10 +3973,21 @@
         c.appendChild(stateBox("empty",
           tc("这个源没有热度数据。在筛选行把数据源换成 StashDB 等 stash-box 即可。",
              "This source has no popularity data. Switch the source in the toolbar to a stash-box such as StashDB.")));
+      } else if (ds.hiddenByGender) {
+        // 全被性别偏好剪掉：和「源里本来就没有」区分开（用户 2026-11-28）
+        c.appendChild(stateBox("empty",
+          tc("已按性别偏好隐藏全部 " + ds.hiddenByGender + " 部场景。可在「设置 › 性别偏好」里放宽。",
+             "All " + ds.hiddenByGender + " scenes are hidden by your gender preference. Widen it in Settings › Gender preference.")));
       } else {
         c.appendChild(stateBox("empty", (_dp.search || tagFiltering()) ? tc("没有匹配的场景", "No matching scenes") : tc("暂无内容", "Nothing here yet")));
       }
     } else {
+      // 只剩一部分：说明「变稀」是过滤造成的（用户 2026-11-28 要求加这条）
+      if (ds.hiddenByGender) {
+        c.appendChild(el("div", "ssd-dp-genderhint",
+          tc("已按性别偏好隐藏 " + ds.hiddenByGender + " 部",
+             ds.hiddenByGender + " hidden by gender preference")));
+      }
       c.appendChild(sceneGrid(pageItems, { days: cfg.days, allowList: true, inlib: cfg.inlib, owned: cfg.owned }));
     }
     var bottomPager = pagerBar(view, all.length, totalPages, perPage, { plain: true });
@@ -5510,6 +5662,10 @@
     body.appendChild(el("h3", "ssd-dp-set-h", isScene
       ? tc("场景入库字段", "Scene import fields")
       : tc("演员入库字段", "Performer import fields")));
+    // 副标题（2026-11-28 重排版）：先一句话说清这张表是干嘛的，下面再分三块
+    body.appendChild(el("div", "ssd-dp-fields-sub", tc(
+      "勾选要写进库里的字段。灰色的是必填项，入库时总会带上。",
+      "Tick the fields to write. Greyed ones are required and always included.")));
 
     var warn = el("div", "ssd-dp-setwarn");
     warn.style.display = "none";
@@ -5529,6 +5685,8 @@
     // codeDedupe 打开时必需 —— 判重按它比对。关着时它就是个普通字段，
     // 勾选状态与其余字段一样存在 bag 里。
     var codeNeeded = isScene && codeDedupeOn();
+    var reqWrap = el("div", "ssd-dp-fieldgroup");
+    reqWrap.appendChild(el("div", "ssd-dp-fieldgroup-h", tc("必填", "Required")));
     var req = el("div", "ssd-dp-fields ssd-dp-fields-req");
     function reqRow(name, locked) {
       var row = el("label", "ssd-dp-field" + (locked ? " is-req" : ""));
@@ -5545,9 +5703,23 @@
     if (!isScene) reqRow(tc("名字", "Name"), true);
     if (isScene) reqRow(tc("番号", "Code"), codeNeeded);
     reqRow(tc("源编号", "Source ID"), true);
-    body.appendChild(req);
+    reqWrap.appendChild(req);
+    body.appendChild(reqWrap);
 
+    // 其他字段：右上角实时显示「已选 8 / 12」，一眼看出这次会带多少东西过去
+    var optWrap = el("div", "ssd-dp-fieldgroup");
+    var optHead = el("div", "ssd-dp-fieldgroup-h");
+    optHead.appendChild(el("span", "", tc("其他字段", "Other fields")));
+    var cnt = el("span", "ssd-dp-fieldcount", "");
+    optHead.appendChild(cnt);
+    optWrap.appendChild(optHead);
     var list = el("div", "ssd-dp-fields");
+    function refreshCount() {
+      var boxes = list.querySelectorAll('input[type="checkbox"]');
+      var on = 0;
+      for (var i = 0; i < boxes.length; i++) if (boxes[i].checked) on++;
+      cnt.textContent = on + " / " + boxes.length;
+    }
     keys.forEach(function (k) {
       if (isScene && k === "code") return;   // 已在置顶组渲染
       var row = el("label", "ssd-dp-field");
@@ -5558,18 +5730,22 @@
         var p = {};
         p[k] = cb.checked;
         setPatch(p);
+        refreshCount();
       });
       row.appendChild(cb);
       row.appendChild(el("span", "ssd-dp-fieldname", tc(labels[k][0], labels[k][1])));
       list.appendChild(row);
     });
-    body.appendChild(list);
+    optWrap.appendChild(list);
+    body.appendChild(optWrap);
+    refreshCount();
 
     // 演员 / 标签 / 工作室三态（C7，默认全写）。演员这一项原来是勾选框，
     // 「只关联库里已有的、别新建」没法表达 —— 而重名误建恰恰是最常被抱怨的
     // 那点（用户 2026-10-29）。
     if (isScene) {
-      body.appendChild(el("h3", "ssd-dp-set-h", tc("演员 / 标签 / 工作室", "Performers / Tags / Studio")));
+      var relWrap = el("div", "ssd-dp-fieldgroup");
+      relWrap.appendChild(el("div", "ssd-dp-fieldgroup-h", tc("关联处理", "Relations")));
       [["performers", tc("演员", "Performers")], ["tags", tc("标签", "Tags")], ["studio", tc("工作室", "Studio")]].forEach(function (p) {
         var row = el("div", "ssd-dp-setrow");
         row.appendChild(el("span", "ssd-dp-setname", p[1]));
@@ -5594,11 +5770,20 @@
           setPatch(patch);
         });
         row.appendChild(sel);
-        body.appendChild(row);
+        relWrap.appendChild(row);
       });
+      // 一张卡里三行下拉，不写一句就只剩三个看不懂的「全写」
+      // → 与上面三行隔一条淡线、行高压一档，跟「只影响发现页和演员弹层…」同一种处理（用户 2026-11-29）
+      relWrap.appendChild(el("div", "ssd-dp-sethint sep", tc(
+        "「只关联已有」不会新建档案；「不写」这一整块都不带。",
+        "Link existing only never creates records; Skip drops the whole group.")));
+      body.appendChild(relWrap);
     }
 
+    // 底部：左侧三个辅助动作、右侧「完成」（2026-11-28 重排版）——
+    // 原来四个按钮全挤在右边，「完成」和「恢复默认」只差一个字重，容易误点
     var foot = el("div", "ssd-dp-fieldsfoot");
+    var footL = el("div", "ssd-dp-fieldsfoot-l");
     [["all", tc("全选", "Select all")], ["none", tc("全不选", "Select none")],
      ["reset", tc("恢复默认", "Reset")]].forEach(function (b) {
       var btn = el("button", "ssd-dp-btn ghost sm", b[1]);
@@ -5620,8 +5805,9 @@
         // 重建弹窗内容：勾选状态散在各 checkbox 上，就地改要全走一遍
         rebuild();
       });
-      foot.appendChild(btn);
+      footL.appendChild(btn);
     });
+    foot.appendChild(footL);
     var doneBtn = el("button", "ssd-dp-btn primary sm", tc("完成", "Done"));
     doneBtn.type = "button";
     doneBtn.addEventListener("click", close);
@@ -5938,6 +6124,63 @@
     ignRow.appendChild(ignBtn);
     ignBox.appendChild(ignRow);
     wrap.appendChild(ignBox);
+
+    // 性别偏好（2026-11-28）：单独一行、单独一张卡。它不只管入库，还管五个
+    // 列表的可见性，塞进「入库默认字段」里会被读成只管落库（用户要求单独成行）。
+    var gBox = el("div", "ssd-dp-set-box");
+    var gRow = el("div", "ssd-dp-setrow ssd-dp-grow");
+    gRow.appendChild(el("span", "ssd-dp-setname", tc("性别偏好", "Gender preference")));
+    var gCtl = el("div", "ssd-dp-setctl ssd-dp-gset");
+    var gBtns = {};
+    function curGenders() { return genderFilterPrefs(dpPrefs()); }
+    function syncGBtns() {
+      var cur = curGenders();
+      GENDER_OPTS.forEach(function (o) {
+        var b = gBtns[o.value];
+        if (!b) return;
+        var on = cur.indexOf(o.value) >= 0;
+        b.classList.toggle("is-on", on);
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+        // 只剩这一项时不能取消：按钮 disabled 点不动，title 说清为什么
+        var last = on && cur.length === 1;
+        b.disabled = last;
+        b.title = last
+          ? tc(o.zh + "：至少保留一项", o.en + ": keep at least one")
+          : tc(o.zh, o.en);
+      });
+    }
+    GENDER_OPTS.forEach(function (o) {
+      var b = el("button", "ssd-dp-gbtn");
+      b.type = "button";
+      b.dataset.g = o.value;
+      b.innerHTML = genderIconSvg(o.value);
+      b.setAttribute("aria-label", tc(o.zh, o.en));
+      b.addEventListener("click", function () {
+        if (b.disabled) return;
+        var cur = curGenders();
+        var next = cur.indexOf(o.value) >= 0
+          ? cur.filter(function (x) { return x !== o.value; })
+          : cur.concat([o.value]);
+        if (!next.length) return;                 // 兜一层，正常由 disabled 挡住
+        if (!dpSetPrefs({ genderFilter: next })) return;
+        syncGBtns();
+        // 纯本地重算：场景数据还在 SWR 缓存里（只重跑过滤管线，不重查源站）。
+        // 热门演员榜的缓存 key 里带性别集合，会按新偏好自己取一份。
+        _dp.d = {}; _dp.err = {}; _dp.fetchedAt = 0; _dp.page = 1;
+        if (SSD.pollFollowed) SSD.pollFollowed(true);
+        ensureData(viewDataKeys(_dp.view));
+        render();
+      });
+      gCtl.appendChild(b);
+      gBtns[o.value] = b;
+    });
+    syncGBtns();
+    gRow.appendChild(gCtl);
+    gBox.appendChild(gRow);
+    gBox.appendChild(el("div", "ssd-dp-sethint",
+      tc("同时控制近期热门、累计热门、共同出演、热门演员榜、工作室场景，以及场景入库时写入哪些演员。",
+         "Also controls Trending, All-time, Co-starred, Trending performers and Studio scenes, plus which performers get written when adding a scene.")));
+    wrap.appendChild(gBox);
 
     // 入库字段卡片（§C6）：左边说明、右边 场景/演员 两个按钮 → 弹窗。
     // 与已忽略卡片并排在前，因为入库和忽略是同一件事的两面 —— 都是"点一下就
@@ -7315,6 +7558,7 @@
     console.log("[SSD] discover.js v" + (SSD.version || "?") + " loaded");
     migratePreviewPref(); // 旧「预告不提醒」开关 → 新「预告也计入提醒」（用户 2026-10-27）
     sweepBadDpKeys();     // 坏键兜底清理（用户 2026-11-27 回归 F6）
+    purgeOldCacheVersions(); // 升 v4 后旧的 .v1/.v2/.v3 缓存（只占配额、不再被读）
     THEME.start();
     // follow tab 红点跟随导航角标同一事件流（§10；P5 轮询驱动）
     // 初值先取主 JS 写入的 unread.v1（硬刷新后事件可能早于本页挂载）

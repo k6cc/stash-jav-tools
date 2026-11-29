@@ -1556,15 +1556,21 @@
 /* 演员名按性别上色（论坛建议②，用户 2026-11-05 决定原样采纳他给的三个色值，
    不再加深）：女 #ff69b4、男 #4169E1、跨性别 #dda0dd（跨女/跨男共用，他的方案
    只有一档）。白字对比度 2.65 / 4.85 / 2.07，靠 .ssd-btn 的 text-shadow 撑可读性
-   —— 用户已确认截图中观感可接受。没拿到 gender 时落回 --ssd-info 的蓝。 */
+   —— 用户已确认截图中观感可接受。
+   2026-11-28：未知不再回落 --ssd-info 蓝（和「男」撞色），改灰 #6c757d；
+   同时补非二元一档 #20c997（stash-box 有 NON_BINARY 枚举，原先也落蓝）。 */
 .ssd-pill-performer.pf-f { background: #ff69b4; }
 .ssd-pill-performer.pf-m { background: #4169e1; }
 .ssd-pill-performer.pf-tf,
 .ssd-pill-performer.pf-tm { background: #dda0dd; }
+.ssd-pill-performer.pf-nb { background: #20c997; }
+.ssd-pill-performer.pf-u { background: #6c757d; }
 .ssd-pill-performer.pf-f:hover:not(:disabled) { background: #e05c9e; }
 .ssd-pill-performer.pf-m:hover:not(:disabled) { background: #3454be; }
 .ssd-pill-performer.pf-tf:hover:not(:disabled),
 .ssd-pill-performer.pf-tm:hover:not(:disabled) { background: #c28dc2; }
+.ssd-pill-performer.pf-nb:hover:not(:disabled) { background: #17a589; }
+.ssd-pill-performer.pf-u:hover:not(:disabled) { background: #5a6268; }
 .ssd-pill-text {
   min-width: 0;
   overflow: hidden;
@@ -3099,6 +3105,15 @@
   min-width: 0;
 }
 
+/* 「已按性别偏好隐藏 N 部」（2026-11-28 起）。一行小字，压在列表上方 ——
+   不占控件位、不抢子 tab，只解释「这页为什么比平时稀」。 */
+.ssd-dp-genderhint {
+  margin: -4px 0 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--sx-tx2);
+}
+
 /* 工作室分组入口条（§8.2 进入点）。
    上方间距交给 headrow 的 margin-bottom（12px），这里不再叠 12px；下方留 12px
    与卡片分开（原来 4px 贴着卡片，用户 2026-11-07） */
@@ -4103,6 +4118,41 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 }
 /* 整行只有一个按钮、左侧没有标题时贴右，与其他行的下拉/开关对齐 */
 .ssd-dp-setrow.is-end { justify-content: flex-end; }
+/* 性别偏好的图标按钮组（2026-11-28，用户要求「选项按不同性别上色」）：
+   选中态直接用演员名 pill 的同一套色值（女粉 #ff69b4 / 男蓝 #4169e1 /
+   跨性别紫 #dda0dd / 非二元青绿 #20c997），设置页和列表里的颜色能对上。
+   未选是透明底细边，跟同排的下拉、实心按钮区分开。 */
+.ssd-dp-gset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ssd-dp-gbtn {
+  min-width: 34px;
+  height: 32px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--sx-tx2);
+  background: transparent;
+  border: 1px solid var(--sx-line);
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.ssd-dp-gbtn:hover:not(:disabled) { border-color: var(--sx-tx2); color: var(--sx-tx); }
+.ssd-dp-gbtn:focus-visible { outline: 2px solid var(--sx-acc, #2196f3); outline-offset: 1px; }
+/* 只剩这一项时禁用（至少保留一项），但它是「选中」状态，别淡到看不清 */
+.ssd-dp-gbtn:disabled { cursor: default; opacity: 0.8; }
+.ssd-dp-gbtn.is-on { color: #fff; border-color: transparent; }
+.ssd-dp-gbtn.is-on[data-g="FEMALE"] { background: #ff69b4; }
+.ssd-dp-gbtn.is-on[data-g="MALE"] { background: #4169e1; }
+.ssd-dp-gbtn.is-on[data-g="TRANSGENDER_FEMALE"],
+.ssd-dp-gbtn.is-on[data-g="TRANSGENDER_MALE"] { background: #dda0dd; }
+.ssd-dp-gbtn.is-on[data-g="NON_BINARY"] { background: #20c997; }
 /* 设置写入失败（localStorage 配额满）的就地提示 */
 .ssd-dp-setwarn {
   font-size: 12px;
@@ -4335,9 +4385,8 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
    发现页是自有设计，不追求 1:1 还原原生卡片；仅覆盖字号/行数/间距，
    不改类名与颜色，主题映射照常生效（用户 2026-10-27）。 */
 
-/* 481–576 段原先固定两列（minmax(230px) 会塌成单列）。改为档位变量驱动后
-   160/210 自然给 2 列、大档 300 才是 1 列，滑块在该区间也能生效，固定规则已删
-   （用户 2026-10-28）。 */
+/* 481–720 段不要固定列数：档位变量驱动时 160/210 自然给 2 列、300 才是 1 列，
+   写死 minmax 会让滑块在该区间失效（用户 2026-10-28）。 */
 
 @media (min-width: 481px) and (max-width: 720px) {
   .ssd-dp-page { padding-left: 10px; padding-right: 10px; }
@@ -4601,6 +4650,45 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 .ssd-imp-row .ssd-imp-select { cursor: auto; }
 .ssd-imp-cb { margin: 0; cursor: pointer; }
 .ssd-imp-cb:disabled { cursor: default; }
+/* 必填行的勾选框提亮一档（用户 2026-11-28）：disabled 的原生勾选框在暗色主题下
+   只有 30% 左右的白，看着像"没勾"。这里自绘，让"已勾且必填"一眼能看出来。 */
+/* 必填行提亮一档（用户 2026-11-28）：原来整行 opacity .8，把勾选框一起压成
+   一团灰。原生 disabled 勾选框在暗色主题下是"白底白勾"，只调亮反而更看不见，
+   所以自绘；勾用 base64 背景图（input 是替换元素，Chrome 不渲染它的 ::after）。
+   入库预览弹窗（.ssd-imp-row.is-locked）与设置页（.ssd-dp-field.is-req）共用。 */
+.ssd-imp-row.is-locked { opacity: 1; }
+.ssd-imp-row.is-locked .ssd-imp-name,
+.ssd-imp-row.is-locked .ssd-imp-val { opacity: 0.72; }
+.ssd-imp-row.is-locked .ssd-imp-cb,
+.ssd-dp-field.is-req input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  border: 0;
+  border-radius: 3px;
+  background-color: rgba(255, 255, 255, 0.26);
+  flex: 0 0 auto;
+}
+.ssd-imp-row.is-locked .ssd-imp-cb:checked,
+.ssd-dp-field.is-req input[type="checkbox"]:checked {
+  background-color: rgba(255, 255, 255, 0.86);
+  background-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCAxMiAxMic+PHBhdGggZD0nTTIuMiA2LjMgNC43IDguOCA5LjggMy4zJyBmaWxsPSdub25lJyBzdHJva2U9JyMxYzFjMWMnIHN0cm9rZS13aWR0aD0nMicgc3Ryb2tlLWxpbmVjYXA9J3JvdW5kJyBzdHJva2UtbGluZWpvaW49J3JvdW5kJy8+PC9zdmc+");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 10px 10px;
+}
+
+/* 源站链接：主网址名去重后全列，容器压两行，再长由省略号收尾 */
+.ssd-imp-srcs {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-all;
+  line-height: 1.5;
+}
 .ssd-imp-name { font-size: 12.5px; }
 .ssd-imp-val {
   min-width: 0;
@@ -4649,6 +4737,34 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   line-height: 1.5;
 }
 .ssd-imp-state.is-ok { background: rgba(55, 178, 77, 0.16); color: #8ce99a; }
+/* 演员弹窗顶部：名字做主页、源编号做次行（原来两段用 " ; " 拼一行） */
+.ssd-imp-nameid { min-width: 0; }
+.ssd-imp-nameid-main {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--sx-text, inherit);
+  overflow-wrap: anywhere;
+}
+.ssd-imp-nameid-sub {
+  margin-top: 1px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--sx-text2, #888);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* 场景弹窗副标题（品牌 · 标题）最多两行：番号标题动辄五六十字，三行会把弹窗
+   顶成一整屏，主标题反而不显眼 */
+.ssd-imp-sub {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow: hidden;
+  word-break: break-word;
+}
+
 .ssd-imp-state.is-link { background: rgba(245, 159, 0, 0.16); color: #ffd43b; }
 
 .ssd-imp-foot {
@@ -4682,6 +4798,53 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 
 .ssd-dp-fields-modal { width: min(520px, 100%); }
 
+/* 入库字段弹窗的排版（2026-11-28 重做）：原来标题下面直接铺一长串复选框，
+   「必填」和「可选」只在浅灰底上分了一下，再往下三个下拉没有容器，整页读起来
+   像一张没分段的清单。现在分三张卡：必填 / 其他字段 / 关联处理。 */
+.ssd-dp-fields-sub {
+  margin: 6px 0 14px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--sx-tx2);
+}
+.ssd-dp-fieldgroup {
+  margin-bottom: 12px;
+  padding: 10px 12px 8px;
+  border: 1px solid var(--sx-ui3);
+  border-radius: 8px;
+  background: var(--sx-bg2);
+}
+.ssd-dp-fieldgroup-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sx-tx2);
+}
+.ssd-dp-fieldcount {
+  font-size: 11px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--sx-tx2);
+}
+/* 卡里不再叠第二层底色/内边距（必填组自己本来有一层） */
+.ssd-dp-fieldgroup .ssd-dp-fields-req {
+  margin: 0;
+  padding: 0;
+  background: none;
+  border-radius: 0;
+}
+/* 关联处理卡里的三行下拉：卡内自带分隔线，去掉首行的上边距 */
+.ssd-dp-fieldgroup .ssd-dp-setrow { padding: 7px 0; }
+.ssd-dp-fieldgroup .ssd-dp-setrow + .ssd-dp-setrow { border-top: 1px solid var(--sx-line); }
+.ssd-dp-fieldgroup .ssd-dp-sethint { padding: 4px 0 2px; }
+/* 关联处理卡里的这句走 .sep（上一条淡线 + 行高 1.32）：卡内上下留白比通用 sep 再紧一档，
+   但上面要多留 7px 才不贴住最后一行下拉（用户 2026-11-29） */
+.ssd-dp-fieldgroup .ssd-dp-sethint.sep { padding: 7px 0 2px; }
+
 .ssd-dp-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -4702,9 +4865,10 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   font-size: 13px;
   cursor: pointer;
 }
-.ssd-dp-field.is-req { cursor: default; opacity: 0.75; }
 .ssd-dp-field input { margin: 0; cursor: pointer; }
-.ssd-dp-field.is-req input { cursor: default; }
+.ssd-dp-field.is-req { cursor: default; }
+.ssd-dp-field.is-req .ssd-dp-fieldname { opacity: 0.72; }
+.ssd-dp-field.is-req input[type="checkbox"] { cursor: default; }
 .ssd-dp-fieldname { min-width: 0; }
 .ssd-dp-fieldtag {
   margin-left: auto;
@@ -4715,13 +4879,19 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   background: rgba(128, 128, 128, 0.16);
 }
 
+/* 底部动作行不再画分隔线（用户 2026-11-28：按钮上面多一道横线），
+   靠上方卡片的间距分开就够 */
 .ssd-dp-fieldsfoot {
   display: flex;
   gap: 8px;
+  align-items: center;
   justify-content: flex-end;
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--sx-ui3, rgba(128, 128, 128, 0.2));
+  margin-top: 4px;
+}
+.ssd-dp-fieldsfoot-l {
+  display: flex;
+  gap: 8px;
+  margin-right: auto;
 }
 
 @media (max-width: 520px) {
@@ -5224,8 +5394,8 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   max-width: calc(100vw - 16px);
   box-sizing: border-box;
   padding: 8px;
-  /* 手机底部工具条/安全区的高度，JS 读到后从可用高度里扣掉 */
-  --ssd-sab: env(safe-area-inset-bottom, 0px);
+  /* 底部安全区不再靠这个变量传：env() 经 getComputedStyle 读出来是原始 token，
+     parseFloat 得 NaN，place() 里已改用隐藏探针量真实像素 */
   flex-direction: column;
   gap: 8px;
   text-align: left;
@@ -5302,6 +5472,9 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   flex-direction: column;
   gap: 1px;
   max-height: min(320px, 50vh);
+  /* flex 子项默认 min-height:auto 会拒绝收缩：面板按可用高度限高时，列表保持内容
+     高度、把底部「清除」挤出可视区（实测手机底部按钮只剩半颗）。给 0 才能让出空间 */
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;

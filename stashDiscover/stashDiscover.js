@@ -464,6 +464,61 @@
     return !!box && TPDB_RE.test(String(box.endpoint || ""));
   }
 
+  // ── 性别偏好（2026-11-28）──────────────────────────────────────────────────
+  // 偏好存在「发现页 › 设置」那份 SSD:dp:prefs 里（与 discover.js 共用同一个 key，
+  // 主 JS 不能反向依赖 discover.js，所以这里直接读 localStorage，参照
+  // tagButtonEnabled() 的既有做法）。默认「女 + 跨女」＝ 升级前的硬编码口径。
+  var GENDER_FILTER_DEFAULT = ["FEMALE", "TRANSGENDER_FEMALE"];
+  var KNOWN_GENDERS = ["FEMALE", "MALE", "TRANSGENDER_FEMALE", "TRANSGENDER_MALE", "NON_BINARY"];
+
+  function dpGenderFilter() {
+    try {
+      var p = JSON.parse(localStorage.getItem("SSD:dp:prefs") || "{}");
+      var a = p && p.genderFilter;
+      if (Array.isArray(a)) {
+        var ok = a.map(function (g) { return String(g).toUpperCase(); })
+          .filter(function (g) { return KNOWN_GENDERS.indexOf(g) >= 0; });
+        if (ok.length) return ok;
+      }
+    } catch (_) {}
+    return GENDER_FILTER_DEFAULT.slice();
+  }
+
+  function genderAllowed(g) {
+    return dpGenderFilter().indexOf(String(g || "").toUpperCase()) >= 0;
+  }
+
+  // 场景判据（用户 2026-11-28）：至少一个演员符合就保留；未知性别默认隐藏。
+  // TPDB 例外：实测 100 条场景 281 个演员实例里只有 10.7% 带性别（含女性的场景
+  // 仅 12%），按「未知隐藏」会把整个源筛空 —— 改成「未知放行、己知的照筛」。
+  function scenePassesGender(sc, endpoint) {
+    var perfs = (sc && sc.performers) || [];
+    if (!perfs.length) return true;                  // 连演员都没有：不因性别丢掉整条
+    var lenient = isTPDBBox({ endpoint: endpoint });
+    for (var i = 0; i < perfs.length; i++) {
+      var g = perfs[i] && perfs[i].performer && perfs[i].performer.gender;
+      if (!g) {
+        if (lenient) return true;
+        continue;
+      }
+      if (genderAllowed(g)) return true;
+    }
+    return false;
+  }
+
+  // TPDB 的 gender 是自由文本、混语言：实测出现过 WEIBLICH（德语「女性」）。
+  // 归一成 stash-box 的枚举名，认不出的返回空串（当未知处理）。
+  function tpdbGender(raw) {
+    var s = String(raw || "").trim().toUpperCase();
+    if (!s) return "";
+    if (s === "WEIBLICH" || s === "FEMALE" || s === "F" || s === "WOMAN") return "FEMALE";
+    if (s === "MALE" || s === "M" || s === "MANN" || s === "MÄNNLICH") return "MALE";
+    if (s === "TRANSGENDER_FEMALE" || s === "TRANS_FEMALE" || s === "TRANSFEMALE") return "TRANSGENDER_FEMALE";
+    if (s === "TRANSGENDER_MALE" || s === "TRANS_MALE" || s === "TRANSMALE") return "TRANSGENDER_MALE";
+    if (s === "NON_BINARY" || s === "NONBINARY" || s === "NB") return "NON_BINARY";
+    return "";
+  }
+
   // The discover page builds its own source object with camelCase apiKey,
   // while configuration.general.stashBoxes exposes api_key — accept both.
   function boxKey(box) {
@@ -741,11 +796,14 @@
         var par = p.parent || null;
         var img = p.image || p.thumbnail || p.face ||
           (par && (par.image || par.thumbnail || par.face)) || "";
+        // TPDB 的性别只在 performers[].extra.gender（顶层与 parent 都没有，实测
+        // 100 条场景 281 个实例确认），且值会混语言，走 tpdbGender 归一。
         return {
           as: p.name || (par && par.name) || "",
           performer: {
             id: (par && par.id) || p.id || "",
             name: p.name || (par && par.name) || "",
+            gender: tpdbGender(p.extra && p.extra.gender),
             images: img ? [{ url: img }] : [],
           },
         };
@@ -1743,7 +1801,6 @@
     editWatchMissing: false,   // native edit button not found — guidance only
     _editTimer: null,
     modal: null,
-    modalDetail: null,
     modalLoading: false,
     // pagination
     perPage: 40,
@@ -1916,11 +1973,14 @@
   }
 
   // stash-box scene fields — flat images[] array
+  // 2026-11-28：列表把 gender / director / production_date 一起带回，弹窗不再单独
+  // 打 findScene（每页 +1.7% 体积，实测 416.6→423.8 KB / 100 条）。之前弹窗要等
+  // 详情回来才给演员名上色，就是这个字段差造成的。
   var BOX_SCENE_FIELDS =
-    "id title code details release_date duration " +
+    "id title code details release_date production_date duration director " +
     "urls { url site { name } } " +
     "studio { id name } " +
-    "performers { as performer { id name images { url } } } " +
+    "performers { as performer { id name gender images { url } } } " +
     "tags { id name } " +
     "images { url }";
 
@@ -2281,43 +2341,9 @@
     });
   }
 
-  // Full scene detail for modal (findScene)
-  var BOX_SCENE_DETAIL_FIELDS =
-    "id title details release_date production_date code director duration " +
-    "urls { url site { name } } " +
-    "studio { id name } " +
-    "performers { as performer { id name gender images { url } } } " +
-    "tags { id name } " +
-    "images { url }";
-
-  // 弹窗详情缓存（用户 2026-11-01 加翻页后必需）：来回翻同一条不该反复打源站。
-  // 场景元数据基本不变，只做会话级 LRU，不落盘；条数小，因为用户翻过就忘。
-  var _detailCache = {};
-  var _detailCacheKeys = [];
-  var DETAIL_CACHE_MAX = 60;
-
-  function fetchBoxSceneDetail(box, sceneId) {
-    var ck = String(box.endpoint || "").toLowerCase() + "|" + String(sceneId);
-    if (Object.prototype.hasOwnProperty.call(_detailCache, ck)) return Promise.resolve(_detailCache[ck]);
-    return _boxRateLimiter.submit(function () {
-      return callBoxGQL(
-        box.endpoint, boxKey(box),
-        "query($id:ID!){findScene(id:$id){" + BOX_SCENE_DETAIL_FIELDS + "}}",
-        { id: sceneId }
-      );
-    }).then(function (data) {
-      var sc = data && data.findScene;
-      if (!sc) return null;
-      var out = {
-        scene: sc,
-        images: (sc.images || []).map(function (img) { return { url: img.url, type: "image" }; }),
-      };
-      _detailCache[ck] = out;
-      _detailCacheKeys.push(ck);
-      if (_detailCacheKeys.length > DETAIL_CACHE_MAX) delete _detailCache[_detailCacheKeys.shift()];
-      return out;
-    });
-  }
+  // 2026-11-28：弹窗原先靠这条 findScene 补 director / production_date / gender，
+  // 所以要「等几秒演员名才变色」。列表字段补齐后（BOX_SCENE_FIELDS）这条整块删掉，
+  // 弹窗只吃列表数据，也就没有详情缓存这一层了。
 
   // ── 「在库中」判定（K7 升级）────────────────────────────────────────────
   // 编号（stash_ids / 番号）对不上但片子其实已经在库里的情况：本地那份是从别处
@@ -4552,11 +4578,9 @@
   }
 
   // ─── 两处「忽略」按钮共用的外观（用户 2026-10-30）───────────────────────
-  // 场景详情弹窗一直用旧版 .ssd-ban-btn（描边 + 图文字同色），与演员详情弹层
-  // 的实心按钮不是一套；改成一个工厂：
-  //   实心底 + 深红禁止图标 → 二次点击整颗转红、图标与文字转白（.danger）
-  // 视觉定义只此一份（.ssd-dp-btn solid ssd-dp-banbtn），两处都走这里，
-  // 不会再各自漂色。onConfirm 在第二次点击时触发，4 秒无操作自动复位。
+  // 场景弹窗与演员弹层必须是同一套：实心底 + 深红禁止图标 → 二次点击整颗转红、
+  // 图标与文字转白（.danger）。视觉定义只此一份（.ssd-dp-btn solid ssd-dp-banbtn），
+  // 两处都走这里，不会再各自漂色。onConfirm 在第二次点击时触发，4 秒无操作自动复位。
   var BAN_SVG = '<svg viewBox="0 0 512 512" fill="currentColor" aria-hidden="true">' +
     '<path d="M367.2 412.5L99.5 144.8C77.1 176.1 64 214.5 64 256c0 106 86 192 192 192c41.5 0 79.9-13.1 111.2-35.5zm45.3-45.3C434.9 335.9 448 297.5 448 256c0-106-86-192-192-192c-41.5 0-79.9 13.1-111.2 35.5L412.5 367.2zM0 256a256 256 0 1 1 512 0A256 256 0 1 1 0 256z"/>' +
     "</svg>";
@@ -4592,8 +4616,7 @@
   }
 
   // ─── 场景详情弹窗的动作按钮（用户 2026-10-30）────────────────────────────
-  // 原来这三颗用旧版 .ssd-btn 三件套（4px 圆角 + text-shadow + 写死的 --ssd-*
-  // 色），跟「演员详情弹层」「已忽略管理」不是一套。现在统一走 .ssd-dp-btn：
+  // 三颗统一走 .ssd-dp-btn（与「演员详情弹层」「已忽略管理」同一套）：
   // primary 实心（加入库）/ 描边（在源站打开）/ tonal 淡底（搜索、Whisparr），
   // 忽略仍是 solid 中性实心（见上方 ssdBanButton）——各自可分辨，
   // 又都是同一套圆角、字号、间距与主题 token。
@@ -5123,6 +5146,7 @@
     _tabSel.busy = true;
     tabSelProg(tc("准备中…", "Preparing…"));
     var total = items.length, at = 0, ok = 0, skip = 0, lastErr = "";
+    var perfSkipped = 0;   // 本批被性别偏好剪掉的演员人次
     var failed = [], codeSet = {};
 
     callGQL("query{findScenes(filter:{per_page:-1}){scenes{code}}}").then(function (d) {
@@ -5139,6 +5163,7 @@
       var ck = sc.code ? String(sc.code).trim().toLowerCase() : "";
       if (ck && codeSet[ck]) { skip++; return tick(); }
       planSceneImport(item, sc).then(function (draft) {
+        perfSkipped += (draft && draft.perf && draft.perf.skippedGender) || 0;
         return submitSceneImport(draft, pickFromPrefs(draft));
       }).then(function (created) {
         if (created && created.existed) skip++; else ok++;
@@ -5163,7 +5188,7 @@
       failed.forEach(function (it) { _tabSel.keys[tabSelKey(it)] = 1; });
       renderTabContent();
       SSD.toast("", {
-        html: importSummaryHtml(ok, skip, failed.length),
+        html: importSummaryHtml(ok, skip, failed.length, perfSkipped),
         title: failed.length && lastErr ? lastErr : "",
         duration: 6000,
       });
@@ -6428,6 +6453,23 @@
     //   2) 横向还有溢出就整体平移，最后贴左边界；
     //   3) 竖向量一次：下方装不下、上方更宽裕 → 翻到上面，并把列表高度按剩下的
     //      空间重算（面板本体不滚动，滚的是标签列表）
+
+    // 安全区：env() 用 getComputedStyle 读出来是原始 token（"env(safe-area-inset-bottom, 0px)"），
+    // parseFloat 得 NaN，直接读会静默按 0 算。用一个隐藏探针量真实像素，结果缓存。
+    var _sabPx = null;
+    function safeAreaBottom() {
+      if (_sabPx != null) return _sabPx;
+      var d = document.createElement("div");
+      d.style.cssText = "position:absolute;left:-9999px;top:0;width:0;height:0;" +
+        "height:env(safe-area-inset-bottom, 0px);visibility:hidden;pointer-events:none";
+      document.body.appendChild(d);
+      var h = 0;
+      try { h = d.getBoundingClientRect().height || 0; } catch (e) { /* 老浏览器 */ }
+      d.parentNode.removeChild(d);
+      _sabPx = Math.round(h);
+      return _sabPx;
+    }
+
     function place() {
       if (!panel) return;
       panel.style.position = "";
@@ -6439,6 +6481,21 @@
       panel.classList.remove("is-above");
       if (list) list.style.maxHeight = "";
       var v = vpBox();
+      // Stash 移动端的底部导航是页面内的 fixed 条（z-index 1030），不减视口高度：
+      // 面板按 visualViewport 算出的底边正好压在它背后，底部「清除」只剩上半截
+      // （用户 2026-11-29 真机）。把它量出来从可用高度里扣掉。
+      var barH = 0;
+      try {
+        var bars = document.querySelectorAll("nav, .navbar");
+        for (var bi = 0; bi < bars.length; bi++) {
+          if (bars[bi].contains(panel)) continue;
+          if (getComputedStyle(bars[bi]).position !== "fixed") continue;
+          var brc = bars[bi].getBoundingClientRect();
+          if (brc.height < 20 || brc.bottom < window.innerHeight - 2) continue;
+          if (brc.height > barH) barH = brc.height;
+        }
+      } catch (e) { /* 老浏览器 */ }
+      barH = Math.round(barH);
       var gutter = 8;
       var host = wrap.getBoundingClientRect();
       var availW = v.w - gutter * 2;
@@ -6451,13 +6508,14 @@
       if (r.left + dx < v.left + gutter) dx = (v.left + gutter) - r.left;
       if (dx) panel.style.left = (panel.offsetLeft + dx) + "px";
       var r2 = panel.getBoundingClientRect();
-      // 真机上「可视区」量到的底边仍可能被浏览器底部工具条/安全区盖住：
-      // 再让出 safe-area-inset-bottom，触屏再加一点余量
+      // 真机上「可视区」量到的底边仍可能被底部工具条/安全区盖住：
+      // 安全区按探针实测扣，纯触屏且没有底部导航条时再加 20px 粗估余量
       var sab = 0;
-      try { sab = parseFloat(getComputedStyle(panel).getPropertyValue("--ssd-sab")) || 0; } catch (e) { /* 老浏览器 */ }
+      try { sab = safeAreaBottom(); } catch (e) { /* 老浏览器 */ }
       var coarse = false;
       try { coarse = !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches); } catch (e) { /* 不支持 matchMedia */ }
-      var bottomEdge = v.top + v.h - gutter - sab - (coarse ? 20 : 0);
+      // 底部固定导航条已经精确扣过，就不再叠触屏那 20px 的粗估余量
+      var bottomEdge = v.top + v.h - gutter - sab - (barH ? barH + 4 : (coarse ? 20 : 0));
       var below = bottomEdge - r2.top;
       var above = host.top - v.top - gutter - 6;
       // 上下都装不下（矮窗口、键盘顶起、按钮本来就在屏幕下半截）：
@@ -6504,11 +6562,17 @@
       // 列表已经到头还装不下（极矮的窗口）：面板自身限高兜底，绝不越过可视底边；
       // 兜底限高之后底栏/提示若仍被挤掉，就让面板整体可滚（至少能划到「清除」）
       panel.style.maxHeight = room + "px";
-      if (fixed) {
-        // 定高之后高度还会变一次，再按真实高度收一次
-        var r3 = panel.getBoundingClientRect();
-        if (r3.bottom > bottomEdge) {
-          panel.style.maxHeight = (bottomEdge - (v.top + gutter)) + "px";
+      // 估算式（visualViewport / 安全区 / 工具条余量）在真机上总会有几像素到几十像素误差，
+      // 表现为面板底边压在工具栏后面、最后一行按钮只剩半颗。这里用实测 rect 再收一次：
+      // 收到面板底边真正落在 bottomEdge 之内，列表同步让出这段高度（列表是唯一可压缩项）。
+      var r3 = panel.getBoundingClientRect();
+      var over = Math.round(r3.bottom - bottomEdge);
+      if (over > 0) {
+        var capH = Math.max(96, Math.round(r3.height - over));
+        panel.style.maxHeight = capH + "px";
+        if (list) {
+          var lh = list.offsetHeight;
+          list.style.maxHeight = Math.max(48, lh - over) + "px";
         }
       }
       try {
@@ -7504,7 +7568,6 @@
   function openModal(item, anchor) {
     var seq = ++_modalSeq;
     _state.modal = item;
-    _state.modalDetail = null;
     _state.modalLoading = true;
     hidePerformerCard();
     collectModalNav(anchor);
@@ -7554,24 +7617,11 @@
       new Promise(function (r) { setTimeout(r, 4000); }),
     ]);
 
-    // Fetch full detail in background
-    fetchBoxSceneDetail(item.box, item.scene.id).then(function (detail) {
-      // 连翻时旧场景的详情会晚到：不拦的话它会画到现在这条的弹窗上
-      if (seq !== _modalSeq) return;
-      if (detail) {
-        _state.modalDetail = detail;
-        _state.modalLoading = false;
-        updateModalDetail(detail);
-        // Then probe DMM for screenshots (box images only carry the cover)
-        probeModalGallery(detail, item);
-      } else {
-        _state.modalLoading = false;
-      }
-    }).catch(function (e) {
-      if (seq !== _modalSeq) return;
-      console.warn("[SSD] scene detail fetch failed:", e);
-      _state.modalLoading = false;
-    });
+    // 2026-11-28：原先这里打一次 findScene 拿完整详情，导演/发行日/演员性别都要
+    // 等它回来才画（表现就是演员名徽章过几秒才变色）。列表字段已补齐，弹窗首帧
+    // 就是全的，这只剩「DMM 截图探测」还需要跑一次。
+    _state.modalLoading = false;
+    probeModalGallery(item);
   }
 
   // 只拆 DOM，不动 history 垫层也不清 _state —— 翻到隔壁场景时垫层要复用，
@@ -7586,7 +7636,6 @@
     // 把自己压的那条 history 记录退掉（返回键关的这次会跳过，见 modalBack）
     if (_modalBackId) { modalBack.release(_modalBackId); _modalBackId = 0; }
     _state.modal = null;
-    _state.modalDetail = null;
     _state.modalLoading = false;
     _modalNav = { list: [], idx: -1 };
   }
@@ -7750,7 +7799,7 @@
     actionSection.appendChild(btnRow);
     body.appendChild(actionSection);
 
-    // Section 3: Details (placeholder — filled by updateModalDetail)
+    // Section 3: Details —— 列表数据已含全部字段，首帧一次画完（2026-11-28）
     var details = document.createElement("div");
     details.className = "ssd-modal-section";
     details.setAttribute("data-ssd-details", "");
@@ -8444,7 +8493,7 @@
     remountCarousel();
   }
 
-  function probeModalGallery(detail, item) {
+  function probeModalGallery(item) {
     if (_modalGalleryDone) return;
     _modalGalleryDone = true;
     // DMM 探测是异步的，翻到别的场景后它的回调还会回来（往 _modalExtra 里塞
@@ -8452,11 +8501,11 @@
     var mySeq = _gallerySeq;
 
     // 已确认加载失败的外站图不进轮播，避免左右切换时出现空白（用户 2026-10-26）
-    var boxUrls = (detail.images || []).map(function (i) { return i.url; })
+    var boxUrls = (item.images || []).map(function (i) { return i.url; })
       .filter(function (u) { return u && !imgFailed(u); });
     _modalExtra = dedupeUrls(_modalExtra.concat(boxUrls));
 
-    var sc = detail.scene || {};
+    var sc = item.scene || {};
     var contentId = null;
     (sc.urls || []).forEach(function (u) {
       if (!contentId && u.url) contentId = contentIdFromR18Url(u.url);
@@ -8515,22 +8564,17 @@
     return out;
   }
 
-  function updateModalDetail(detail) {
-    var details = document.querySelector("[data-ssd-details]");
-    if (!details || !_state.modal) return;
-    renderDetailsInto(details, detail.scene, _state.modal);
-    // Carousel (cover + DMM screenshots) is handled by probeModalGallery().
-  }
-
-  // 演员名 pill 的性别底色（论坛建议②，用户 2026-11-05 采纳）：
-  // 没拿到 gender（部分 western 源缺）时返回空串，落回 --ssd-info 的蓝。
+  // 演员名 pill 的性别底色（论坛建议②，用户 2026-11-05 采纳）。
+  // 2026-11-28：没拿到 gender 从「落回 --ssd-info 蓝」改成灰（pf-u）—— 蓝和「男」
+  // 撞色，用户分不清是男性还是未知；灰色一眼看出「这个源没给性别」。
   function perfGenderClass(g) {
     var v = String(g || "").toUpperCase();
     if (v === "FEMALE") return "pf-f";
     if (v === "MALE") return "pf-m";
     if (v === "TRANSGENDER_FEMALE") return "pf-tf";
     if (v === "TRANSGENDER_MALE") return "pf-tm";
-    return "";
+    if (v === "NON_BINARY") return "pf-nb";
+    return "pf-u";
   }
 
   function renderDetailsInto(container, sc, item) {
@@ -8654,14 +8698,23 @@
       urlRow.appendChild(urlLabel);
       var urlWrap = document.createElement("div");
       urlWrap.style.marginTop = "4px";
+      var seenHost = {};
       sc.urls.forEach(function (u) {
         if (!u.url) return;
+        // 源站的 site.name 最准确；缓存投影不存 site（省体积），这时退回域名缩写 ——
+        // 之前没回退，缓存命中的弹窗会把整条 URL 铺出来（用户 2026-11-28 发现）
+        var label = (u.site && u.site.name) ? u.site.name : urlHost(u.url);
+        if (!label) return;
+        // 同一个主网址名只列一次：一部片常带两条同站链接（r18.dev 两条），
+        // 铺出来就是「r18.dev r18.dev」，读着像坏了
+        if (seenHost[label]) return;
+        seenHost[label] = 1;
         var a = document.createElement("a");
         a.href = u.url;
         a.target = "_blank";
         a.rel = "noopener noreferrer";
         a.className = "ssd-detail-link";
-        a.textContent = (u.site && u.site.name) ? u.site.name : u.url;
+        a.textContent = label;
         a.title = u.url;
         urlWrap.appendChild(a);
       });
@@ -8895,13 +8948,42 @@
 
   var _perfCreateMemo = {};   // "endpoint:stashId" → 本地 id（同一演员不重复建档）
 
-  function scenePerfList(sc) {
-    var out = [];
+  // 性别偏好（2026-11-28）：「不在偏好里的演员不写库」。未知性别照写 —— 用户在
+  // 2026-11-28 定的口径，理由是「不知道就别替用户决定」；TPDB 更是 89% 的演员没有
+  // 性别，按未知丢弃等于把演员全丢了。
+  // on=false 时只统计、不剪枝（演员页发现 tab 的性别豁免，见 genderFilterActiveForItem）。
+  function scenePerfList(sc, on) {
+    var out = [], skipped = 0;
     (sc.performers || []).forEach(function (p) {
       var pf = p && p.performer;
-      if (pf && pf.id) out.push({ id: pf.id, name: pf.name || "", images: pf.images || [] });
+      if (!pf || !pf.id) return;
+      var g = String(pf.gender || "").toUpperCase();
+      if (on !== false && g && !genderAllowed(g)) { skipped++; return; }
+      out.push({ id: pf.id, name: pf.name || "", images: pf.images || [], gender: g });
     });
-    return out;
+    return { list: out, skipped: skipped };
+  }
+
+  // 演员页的「发现」tab 是「给这个人补片」。当他本身的性别不在偏好里（含未知），
+  // 性别偏好在这一个 tab 里整体失效（用户 2026-11-28）—— 否则进去必是空列表，
+  // 而且没有别的入口能看到这些片。发现页条目（item._dp）不受此影响，一律过滤。
+  var _perfGenderMemo = { id: "", at: 0, g: "" };
+  function genderFilterActiveForItem(item) {
+    if (item && item._dp) return Promise.resolve(true);
+    if (!isPerformerPage() || !_state.performerId) return Promise.resolve(true);
+    var pid = String(_state.performerId);
+    function decide() {
+      var g = _perfGenderMemo.g;
+      if (!g) return false;             // 该演员性别未知 → 同样失效
+      return genderAllowed(g);
+    }
+    if (_perfGenderMemo.id === pid && Date.now() - _perfGenderMemo.at < 60000) {
+      return Promise.resolve(decide());
+    }
+    return loadLocalPerformer(pid).then(function (p) {
+      _perfGenderMemo = { id: pid, at: Date.now(), g: String((p && p.gender) || "").toUpperCase() };
+      return decide();
+    }).catch(function () { return true; });   // 查不到就按正常过滤，保守
   }
 
   function sceneUrlParts(item, sc) {
@@ -8923,52 +9005,57 @@
   // 只算、不写：演员走四步判定的「判定」半边，标签/工作室查本地索引
   function planSceneImport(item, sc) {
     var endpoint = item.endpoint;
-    var list = scenePerfList(sc);
-    return Promise.all([
-      list.length ? planPerformers(endpoint, list) : Promise.resolve({ idx: null, plan: [] }),
-      loadTagIndex(),
-      loadStudioIndex(),
-    ]).then(function (res) {
-      var perf = res[0] || { idx: null, plan: [] };
-      var tagIdx = res[1] || {};
-      var studioIdx = res[2] || { byStashId: {}, byName: {} };
+    // 先定「这一条要不要按性别偏好剪」（演员页 tab 有豁免），再算演员。
+    return genderFilterActiveForItem(item).then(function (genderOn) {
+      var perfList = scenePerfList(sc, genderOn);
+      var list = perfList.list;
+      return Promise.all([
+        list.length ? planPerformers(endpoint, list) : Promise.resolve({ idx: null, plan: [] }),
+        loadTagIndex(),
+        loadStudioIndex(),
+      ]).then(function (res) {
+        var perf = res[0] || { idx: null, plan: [] };
+        var tagIdx = res[1] || {};
+        var studioIdx = res[2] || { byStashId: {}, byName: {} };
 
-      var linked = 0, toCreate = 0, ambiguous = 0;
-      (perf.plan || []).forEach(function (p) {
-        if (p.how === "id" || p.how === "name" || p.how === "alias") linked++;
-        else { toCreate++; if (p.how === "ambiguous") ambiguous++; }
+        var linked = 0, toCreate = 0, ambiguous = 0;
+        (perf.plan || []).forEach(function (p) {
+          if (p.how === "id" || p.how === "name" || p.how === "alias") linked++;
+          else { toCreate++; if (p.how === "ambiguous") ambiguous++; }
+        });
+
+        var tHit = [], tNew = [];
+        (sc.tags || []).forEach(function (t) {
+          var nm = String((t && t.name) || "").trim();
+          if (!nm) return;
+          var id = tagIdx[nm.toLowerCase()];
+          if (id) {
+            if (!tHit.some(function (x) { return x.id === id; })) tHit.push({ name: nm, id: id });
+          } else if (tNew.indexOf(nm) < 0) tNew.push(nm);
+        });
+
+        var studio = null;
+        var sn = String((sc.studio && sc.studio.name) || "").trim();
+        if (sc.studio && (sc.studio.id || sn)) {
+          var sid = sc.studio.id
+            ? studioIdx.byStashId[String(endpoint).toLowerCase() + ":" +
+                String(sc.studio.id).toLowerCase()]
+            : null;
+          var bid = sid || (sn ? studioIdx.byName[sn.toLowerCase()] : null) || null;
+          studio = { id: bid, name: sn, stashId: sc.studio.id || "", create: !bid };
+        }
+
+        return {
+          item: item, endpoint: endpoint, scene: sc,
+          perf: { idx: perf.idx, plan: perf.plan || [], linked: linked,
+                  create: toCreate, ambiguous: ambiguous,
+                  skippedGender: perfList.skipped, genderFilterOn: genderOn },
+          tags: { hit: tHit, create: tNew },
+          studio: studio,
+          urls: sceneUrlParts(item, sc),
+          covers: sceneCoverCandidates(item, sc),
+        };
       });
-
-      var tHit = [], tNew = [];
-      (sc.tags || []).forEach(function (t) {
-        var nm = String((t && t.name) || "").trim();
-        if (!nm) return;
-        var id = tagIdx[nm.toLowerCase()];
-        if (id) {
-          if (!tHit.some(function (x) { return x.id === id; })) tHit.push({ name: nm, id: id });
-        } else if (tNew.indexOf(nm) < 0) tNew.push(nm);
-      });
-
-      var studio = null;
-      var sn = String((sc.studio && sc.studio.name) || "").trim();
-      if (sc.studio && (sc.studio.id || sn)) {
-        var sid = sc.studio.id
-          ? studioIdx.byStashId[String(endpoint).toLowerCase() + ":" +
-              String(sc.studio.id).toLowerCase()]
-          : null;
-        var bid = sid || (sn ? studioIdx.byName[sn.toLowerCase()] : null) || null;
-        studio = { id: bid, name: sn, stashId: sc.studio.id || "", create: !bid };
-      }
-
-      return {
-        item: item, endpoint: endpoint, scene: sc,
-        perf: { idx: perf.idx, plan: perf.plan || [], linked: linked,
-                create: toCreate, ambiguous: ambiguous },
-        tags: { hit: tHit, create: tNew },
-        studio: studio,
-        urls: sceneUrlParts(item, sc),
-        covers: sceneCoverCandidates(item, sc),
-      };
     });
   }
 
@@ -8999,7 +9086,7 @@
   }
 
   function handleSaveScene(item, btn) {
-    var sc = _state.modalDetail ? _state.modalDetail.scene : item.scene;
+    var sc = item.scene;
     // 只记住文案层，图标留着（按钮已换成 ssd-dp-btn：图标 + 文案两层）
     var lbl = btn.querySelector("[data-ssd-lbl]");
     var label = lbl ? lbl.textContent : btn.textContent;
@@ -9185,13 +9272,26 @@
       value: draft.urls.web || "",
     });
     list.appendChild(webRow.row);
+    // 源站链接原来只报「N 条 · 第一个域名」，另外几条是什么源完全看不见
+    // （用户 2026-11-28）。改成把所有主网址名去重后铺开，容器压两行，
+    // 再多由省略号收尾；完整 URL 挂 title 上，鼠标停一下能看到。
+    var srcVal;
+    if (draft.urls.src.length) {
+      var hosts = [];
+      draft.urls.src.forEach(function (u) {
+        var h = urlHost(u);
+        if (h && hosts.indexOf(h) < 0) hosts.push(h);
+      });
+      srcVal = document.createElement("div");
+      srcVal.className = "ssd-imp-srcs";
+      srcVal.textContent = hosts.join(" · ");
+      srcVal.title = draft.urls.src.join("\n");
+    }
     var srcRow = impRow({
       label: tc("源站链接", "Source links"),
       checked: prefs.urlsSrc,
-      value: draft.urls.src.length
-        ? tc(draft.urls.src.length + " 条 · " + urlHost(draft.urls.src[0]),
-             draft.urls.src.length + " link(s) · " + urlHost(draft.urls.src[0]))
-        : tc("源里没有", "none on source"),
+      node: srcVal,
+      value: draft.urls.src.length ? "" : tc("源里没有", "none on source"),
     });
     list.appendChild(srcRow.row);
 
@@ -9202,19 +9302,26 @@
     perfHint.className = "ssd-imp-hint";
     function refreshPerfHint() {
       var v = perfSel.value;
+      // 性别偏好剪掉的位数（用户 2026-11-28：文案「跳过 N 位」，不加括号）
+      var sk = draft.perf.skippedGender || 0;
+      var skZh = sk ? " · 跳过 " + sk + " 位" : "";
+      var skEn = sk ? " · " + sk + " gender-skipped" : "";
       if (!draft.perf.plan.length) {
-        perfHint.textContent = tc("源里没有", "none on source");
+        // 全被性别剪掉时说「源里没有」会误导 —— 那是「源上真没有」的意思
+        perfHint.textContent = sk
+          ? tc("已按性别偏好跳过 " + sk + " 位", sk + " skipped by gender preference")
+          : tc("源里没有", "none on source");
       } else if (v === "none") {
         perfHint.textContent = tc("全部不写", "none written");
       } else if (v === "existing") {
         perfHint.textContent = tc("关联 " + draft.perf.linked + " 位已有" +
-          (draft.perf.create ? " · 新建的 " + draft.perf.create + " 位不写" : ""),
+          (draft.perf.create ? " · 新建的 " + draft.perf.create + " 位不写" : "") + skZh,
           draft.perf.linked + " linked" +
-          (draft.perf.create ? " · " + draft.perf.create + " skipped" : ""));
+          (draft.perf.create ? " · " + draft.perf.create + " skipped" : "") + skEn);
       } else {
         perfHint.textContent = tc("关联 " + draft.perf.linked + " 位已有" +
-          (draft.perf.create ? " · 新建 " + draft.perf.create + " 位" : ""),
-          draft.perf.linked + " linked" + (draft.perf.create ? " · " + draft.perf.create + " new" : ""));
+          (draft.perf.create ? " · 新建 " + draft.perf.create + " 位" : "") + skZh,
+          draft.perf.linked + " linked" + (draft.perf.create ? " · " + draft.perf.create + " new" : "") + skEn);
       }
       // 三态选「不写」时同步勾选框，两个控件不能各说一套（同标签行）
       if (perfRow) {
@@ -9993,23 +10100,27 @@
       var state = document.createElement("div");
       state.className = "ssd-imp-state";
       var mode = plan.how;
+      var stateText = "";
       if (mode === "id") {
-        state.textContent = tc("已在库中：「" + (plan.rec && plan.rec.name || p.name) + "」，无需重复入库",
-                              "Already in library: " + (plan.rec && plan.rec.name || p.name));
+        stateText = tc("已在库中：「" + (plan.rec && plan.rec.name || p.name) + "」，无需重复入库",
+                       "Already in library: " + (plan.rec && plan.rec.name || p.name));
         state.classList.add("is-ok");
       } else if (mode === "name" || mode === "alias") {
-        state.textContent = tc(
+        stateText = tc(
           "将关联到本地已有档案「" + (plan.rec && plan.rec.name || "") + "」：只补源编号与空字段，本地已有值不覆盖",
           "Will link to the existing record “" + (plan.rec && plan.rec.name || "") +
             "”: adds the source ID and fills blank fields only");
         state.classList.add("is-link");
-      } else {
-        state.textContent = plan.how === "ambiguous"
-          ? tc("库里有重名，无法确认是否同一人，将新建一条（可事后合并）",
-              "Same-name records exist but cannot be confirmed — a new record will be created")
-          : tc("将新建一条演员档案", "A new performer record will be created");
+      } else if (plan.how === "ambiguous") {
+        stateText = tc("库里有重名，无法确认是否同一人，将新建一条（可事后合并）",
+                       "Same-name records exist but cannot be confirmed — a new record will be created");
       }
-      body.appendChild(state);
+      // 「将新建一条演员档案」这行去掉了（用户 2026-11-28）：新建是绝大多数情况，
+      // 说了等于没说，反而顶掉一个字段行的高度。只有会改变行为的三种情况才提示。
+      if (stateText) {
+        state.textContent = stateText;
+        body.appendChild(state);
+      }
 
       if (mode === "id") {
         if (opts.onDone) opts.onDone(plan.rec.id, "exists");
@@ -10018,13 +10129,23 @@
         return;
       }
 
-      // 必要字段置顶（与场景弹窗同构）
+      // 必要字段置顶（与场景弹窗同构）。名字和源编号原来用 " ; " 拼成一行，
+      // 长名字会把源编号挤到第二行且失去对齐 —— 拆成主次两行（2026-11-28）。
       var req = document.createElement("div");
       req.className = "ssd-imp-req";
+      var idNode = document.createElement("div");
+      idNode.className = "ssd-imp-nameid";
+      var idMain = document.createElement("div");
+      idMain.className = "ssd-imp-nameid-main";
+      idMain.textContent = p.name || opts.name || "";
+      var idSub = document.createElement("div");
+      idSub.className = "ssd-imp-nameid-sub";
+      idSub.textContent = brandNameForEndpoint(endpoint) + " : " + stashId;
+      idNode.appendChild(idMain);
+      idNode.appendChild(idSub);
       req.appendChild(impRow({
-        label: tc("名字 / 源编号", "Name / Source ID"),
-        value: (p.name || opts.name || "") + " ; " +
-          brandNameForEndpoint(endpoint) + " : " + stashId,
+        label: tc("名字", "Name"),
+        node: idNode,
         locked: true,
       }).row);
       body.appendChild(req);
@@ -10329,7 +10450,7 @@
   }
 
   function handleSearchResources(item, btn) {
-    var sc = _state.modalDetail ? _state.modalDetail.scene : item.scene;
+    var sc = item.scene;
     var pick = searchQueryFor(sc);
     if (!pick) {
       // 这一步还没建搜索栏，提示条没有可落的位置（搜索区是空的、还在弹窗最下面）
@@ -11592,12 +11713,18 @@
   // 「成功 10 · 跳过 1 · 失败 1 · 新建演员 8 位」，一句话四个数字，读完还得
   // 自己判断要不要重试；现在一眼看颜色就知道，失败项本来就留在选择集里。
   // 三项都显示（含 0）：固定宽度，绝不因为「这次没有失败」而变短变长。
-  function importSummaryHtml(ok, skip, failed) {
-    function cell(cls, mark, n) {
-      return '<span class="ssd-sum ' + cls + '"><i>' + mark + "</i>" + (n || 0) + "</span>";
+  function importSummaryHtml(ok, skip, failed, perfSkipped) {
+    function cell(cls, mark, n, title) {
+      return '<span class="ssd-sum ' + cls + '"' + (title ? ' title="' + title + '"' : "") + '><i>' +
+        mark + "</i>" + (n || 0) + "</span>";
     }
     return '<span class="ssd-sums">' +
       cell("ok", "✓", ok) + cell("skip", "!", skip) + cell("err", "✕", failed) +
+      // 性别偏好剪掉的演员数（用户 2026-11-28）：多选批量入库不弹预览，
+      // 只能靠这条 toast 说明「为什么入库后少了几个人」
+      (perfSkipped ? cell("skip", "⚲", perfSkipped,
+        tc("已按性别偏好跳过 " + perfSkipped + " 位演员",
+           perfSkipped + " performer(s) skipped by gender preference")) : "") +
       "</span>";
   }
 
@@ -11683,6 +11810,11 @@
     callBoxSceneList: callBoxSceneList,
     callBoxPerformerList: callBoxPerformerList,
     isTPDBBox: isTPDBBox,
+    // 性别偏好（2026-11-28）：发现页与入库流程共用同一份判断
+    dpGenderFilter: dpGenderFilter,
+    genderAllowed: genderAllowed,
+    scenePassesGender: scenePassesGender,
+    tpdbGender: tpdbGender,
     TPDB_MAX_PAGES_BATCH: TPDB_MAX_PAGES_BATCH,
     boxRateLimiter: _boxRateLimiter,
     // config

@@ -5050,7 +5050,10 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
    2026-11-29 改：第一行保留「搜索框 + 标签 + 更多」，多选组整体落到第二行
    —— 搜索是多选态里找不在当前页条目的唯一入口，不能一起收掉。 */
 @media (max-width: 560px) {
-  .ssd-dp-toolbar.is-selecting { flex-wrap: wrap; padding: 6px 8px; }
+  /* 左右内边距跟常态行保持一致（6px 10px）：原先写 8px，一进多选整行可用宽
+     多 4px，搜索框变宽、标签与「更多」各外移 2px，看起来像整体放大了一点
+     （用户 2026-11-29 观察）。10px 下 390 屏第一行仍装得下（search 223 + 两个 34） */
+  .ssd-dp-toolbar.is-selecting { flex-wrap: wrap; padding: 6px 10px; }
   /* 搜索框可缩：390 宽下 240 + 标签 34 + 更多 34 会超，缩到 190 左右刚好一行 */
   .ssd-dp-toolbar.is-selecting > input[type="search"] { flex: 1 1 auto; min-width: 0; }
   .ssd-dp-toolbar.is-selecting .ssd-dp-more { display: inline-flex; }

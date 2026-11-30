@@ -16,7 +16,7 @@
   window.__sbLoaded = true;
 
   var PLUGIN_ID = "SceneBackfill";
-  var PLUGIN_VERSION = "1.2.0";
+  var PLUGIN_VERSION = "1.2.1";
   var Api = window.PluginApi;
 
   // The nav entry and the page logo are the same magnet. Resolved lazily so a
@@ -139,17 +139,53 @@
   // fetch made the plugin look like it reloads from zero every time. The last
   // answer is kept here and painted immediately on the way back, then
   // refreshed in the background.
-  var CACHE = { self: null, cap: null, prog: [], conn: null, ctrl: null, at: 0 };
+  // 光放内存还不够：F5 / 直接从别的页面进来时内存是空的，而每次 op 都要 Stash
+  // 新起一个 Python 子进程（实测 0.4~1.1 秒），所以首屏必然先看到「加载中」。
+  // 这里顺手把答案落一份到 localStorage，下次开机先用旧值画，再后台刷新。
+  var CACHE_KEY = "sb.cache.v1";
+  var CACHE_MAX = 380 * 1024;
+  var CACHE = { self: null, cap: null, prog: [], conn: null, ctrl: null, rules: null, at: 0 };
+  (function hydrateCache() {
+    try {
+      var raw = window.localStorage.getItem(CACHE_KEY);
+      if (!raw) return;
+      var o = JSON.parse(raw);
+      if (!o || typeof o !== "object") return;
+      ["self", "cap", "prog", "conn", "ctrl", "rules"].forEach(function (k) {
+        if (o[k] !== undefined && o[k] !== null) CACHE[k] = o[k];
+      });
+      CACHE.at = Number(o.at) || 0;
+    } catch (e) { /* 坏数据 / 隐私模式：当没缓存 */ }
+  })();
   function remember(key, value) {
     CACHE[key] = value;
     CACHE.at = Date.now();
+    try {
+      var raw = JSON.stringify({
+        self: CACHE.self, cap: CACHE.cap, prog: CACHE.prog,
+        conn: CACHE.conn, ctrl: CACHE.ctrl, rules: CACHE.rules, at: CACHE.at,
+      });
+      if (raw && raw.length <= CACHE_MAX) window.localStorage.setItem(CACHE_KEY, raw);
+    } catch (e) { /* 超配额或隐私模式：静默放弃，下一次还是走网络 */ }
   }
 
   // 导航角标：优先级 有结果 → 下载中 → 已完成(增量) → 待处理，颜色跟着选中
   // 的那一组走。导航在任何页面都渲染，所以先画上一次的答案，再由页面（数据
   // 到手时）或一次只读 state 的请求更新。
+  var NAV_C_KEY = "sb.navCnt.v1";
   var NAV = {
-    c: { found: 0, active: 0, done: 0, pending: 0 },
+    c: (function () {
+      var zero = { found: 0, active: 0, done: 0, pending: 0 };
+      try {
+        var o = JSON.parse(window.localStorage.getItem(NAV_C_KEY) || "null");
+        if (!o || typeof o !== "object") return zero;
+        var c = {};
+        ["found", "ready", "active", "done", "pending"].forEach(function (k) {
+          c[k] = Math.max(0, Number(o[k]) || 0);
+        });
+        return c;
+      } catch (e) { return zero; }
+    })(),
     evt: "sb:nav-count", badgeEvt: "sb:nav-badge", asked: false,
   };
   function navCount(c) {
@@ -161,6 +197,10 @@
       done: Math.max(0, Number(c && c.done) || 0),
       pending: Math.max(0, Number(c && c.pending) || 0),
     };
+    // 落一份旧值：整页重开时导航条首帧就能画出数字，不用等 badge 那个子进程
+    try {
+      window.localStorage.setItem(NAV_C_KEY, JSON.stringify(NAV.c));
+    } catch (e) { /* 隐私模式 */ }
     try {
       window.dispatchEvent(new CustomEvent(NAV.evt, { detail: NAV.c }));
     } catch (e) { /* 老浏览器没有 CustomEvent，下一次渲染照样能拿到 NAV.c */ }
@@ -293,6 +333,251 @@
       return (0.299 * r + 0.587 * g + 0.114 * b) < 128;
     } catch (e) { return true; }
   }
+
+  // 主题跟随：橙（强调色）、绿（确定语态）、弹窗与多选条的实底，四处改为采样。
+  //
+  // 不能读主题变量：Sticky 的 --accent: #f97316 自己标着 "not used yet"，
+  // 页面上真正的强调色是它那颗「白底深字」的主按钮（components.css）。
+  // 所以塞一颗探针照原生结构画一遍，读回来的是页面此刻真实生效的颜色；
+  // 换主题、换配色，采样值跟着变。同 stashDiscover 的 suiteTheme()，只是
+  // 这里只产四个东西，其余色（红黄青蓝紫品红、中性面）仍是我们的设计。
+  var sbTheme = (function () {
+    var DARK_BG = "#202b33";       // 没主题时的 Stash 默认底
+
+    function parse(s) {
+      if (!s) return null;
+      s = String(s).trim();
+      var m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
+      if (m) {
+        var hx = m[1].length === 3 ? m[1].replace(/./g, "$&$&") : m[1];
+        return {
+          r: parseInt(hx.slice(0, 2), 16), g: parseInt(hx.slice(2, 4), 16),
+          b: parseInt(hx.slice(4, 6), 16), a: 1,
+        };
+      }
+      m = /^rgba?\(([^)]+)\)$/i.exec(s);
+      if (!m) return null;
+      var p = m[1].split(",").map(function (x) { return parseFloat(x); });
+      if (p.length < 3 || isNaN(p[0]) || isNaN(p[1]) || isNaN(p[2])) return null;
+      return { r: p[0], g: p[1], b: p[2], a: p.length > 3 && !isNaN(p[3]) ? p[3] : 1 };
+    }
+    // 半透明色叠到不透明底上。主题的卡片底常是 rgba(255,255,255,.04)，
+    // 不叠就当成纯白算，对比度与反相判定全错
+    function over(fg, bg) {
+      if (!fg) return bg || parse(DARK_BG);
+      if (!bg) bg = parse(DARK_BG);
+      var a = fg.a == null ? 1 : fg.a;
+      return {
+        r: fg.r * a + bg.r * (1 - a), g: fg.g * a + bg.g * (1 - a),
+        b: fg.b * a + bg.b * (1 - a), a: 1,
+      };
+    }
+    function chan(v) { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
+    function lum(c) { return 0.2126 * chan(c.r) + 0.7152 * chan(c.g) + 0.0722 * chan(c.b); }
+    // 彩度：灰阶主题与「带色」主题的判别用，0 是纯灰
+    function chroma(c) {
+      var mx = Math.max(c.r, c.g, c.b), mn = Math.min(c.r, c.g, c.b);
+      return (mx - mn) / 255;
+    }
+    // 饱和度（0–1，相对最大值）：判「白纸片」用，和 chroma 不是一回事——
+    // 淡粉 #f4c2c2 饱和度不低但彩度也低，只看彩度会把纸片当成带色块
+    function sat(c) {
+      var mx = Math.max(c.r, c.g, c.b), mn = Math.min(c.r, c.g, c.b);
+      return mx ? (mx - mn) / mx : 0;
+    }
+    function contrast(x, y) {
+      var a = lum(x), b = lum(y);
+      if (b > a) { var t = a; a = b; b = t; }
+      return (a + 0.05) / (b + 0.05);
+    }
+    function mix(x, y, t) {
+      return { r: x.r + (y.r - x.r) * t, g: x.g + (y.g - x.g) * t, b: x.b + (y.b - x.b) * t, a: 1 };
+    }
+    function hex(c) {
+      function q(v) {
+        v = Math.max(0, Math.min(255, Math.round(v)));
+        return (v < 16 ? "0" : "") + v.toString(16);
+      }
+      return "#" + q(c.r) + q(c.g) + q(c.b);
+    }
+    function triple(c) { return Math.round(c.r) + ", " + Math.round(c.g) + ", " + Math.round(c.b); }
+    // 朝白（暗页面）/ 朝黑（亮页面）挪，直到对每个底都够对比度
+    function fit(c, against, ratio, dark) {
+      var target = parse(dark ? "#ffffff" : "#000000"), out = c, i = 0;
+      while (i++ < 25 && against.some(function (x) { return contrast(out, x) < ratio; })) {
+        out = mix(out, target, 0.04);
+      }
+      return out;
+    }
+    // 实底上的字：白/深二者取对比高的那个
+    function onColour(fill) {
+      var white = parse("#ffffff"), ink = parse("#16150f");
+      return contrast(white, fill) >= contrast(ink, fill) ? white : ink;
+    }
+
+    // 采样：探针照原生结构（卡片 / 主按钮 / 成功按钮 / 成功文字）画一遍，
+    // 主题的规则只认这些类名，探针不进布局、不抢焦点，读完即拆
+    function sample() {
+      var doc = document.documentElement;
+      var cs = getComputedStyle(doc);
+      var bg = parse(cs.backgroundColor);
+      if (!bg || bg.a < 0.999) bg = over(bg, parse(getComputedStyle(document.body).backgroundColor));
+      bg = over(bg, parse(DARK_BG));
+      var dark = lum(bg) < 0.22;
+
+      var host = document.createElement("div");
+      host.setAttribute("aria-hidden", "true");
+      host.style.cssText = "position:fixed;left:-9999px;top:0;width:20px;height:20px;" +
+        "opacity:0;pointer-events:none;z-index:-1;overflow:hidden";
+      host.innerHTML =
+        '<div class="scene-card card"><div class="card"><span class="text-muted">x</span>' +
+        '<span class="text-success">x</span></div></div>' +
+        '<button type="button" class="btn btn-primary">x</button>' +
+        '<button type="button" class="btn btn-success">x</button>';
+      document.body.appendChild(host);
+
+      var out = {
+        "--sb-or": dark ? "#ec8b49" : "#bc5215",
+        "--sb-or-rgb": dark ? "236, 139, 73" : "188, 82, 21",
+        "--sb-or-d": dark ? "#bd6f3a" : "#a04010",
+        "--sb-on": dark ? "#16150f" : "#fffcf0",
+        "--sb-gr": dark ? "#a9ba5a" : "#66800b",
+        "--sb-gr-rgb": dark ? "169, 186, 90" : "102, 128, 11",
+        "--sb-gr-on": dark ? "#16150f" : "#fffcf0",
+        "--sb-opt-bg": dark ? "#1e1d1b" : "#fffdf7",
+        "--sb-opt-fg": dark ? "#e6e4d9" : "#100f0f",
+        "--sb-well": dark ? "#100809" : "#f4f2ea",
+      };
+      try {
+        var sceneBg = parse(getComputedStyle(host.querySelector(".scene-card")).backgroundColor);
+        var cardBg = parse(getComputedStyle(host.querySelector(".card")).backgroundColor);
+        var pBgRaw = parse(getComputedStyle(host.querySelector(".btn-primary")).backgroundColor);
+        var pBd = parse(getComputedStyle(host.querySelector(".btn-primary")).borderTopColor);
+        var pBg = over(pBgRaw, bg);
+        var pFg = parse(getComputedStyle(host.querySelector(".btn-primary")).color);
+        var sBg = parse(getComputedStyle(host.querySelector(".btn-success")).backgroundColor);
+        var sFg = parse(getComputedStyle(host.querySelector(".text-success")).color);
+        // 自定义属性从探针上读：继承链会一路上溯到 body 与 html，主题把 --accent
+        // 这类令牌挂在 body 上（Refract）也是读得到的，直接读 html 会读空
+        var tcs = getComputedStyle(host);
+        function tok(name) { var v = tcs.getPropertyValue(name); return v && v.trim() ? parse(v) : null; }
+        var solid = tok("--surface-solid");
+        var txt = tok("--text") || parse(getComputedStyle(document.body).color) || null;
+
+        // 面：主题的卡片是「半透明白铺在页面上」，先叠到底色；没有主题时
+        // .scene-card 透明，退回 .card 的实色
+        var surface = sceneBg && sceneBg.a > 0.001 ? over(sceneBg, bg) : over(cardBg, bg);
+
+        // 强调色：三条取法，按「这条主题到底画出了什么」排优先级。
+        //  1) 反相按钮：暗页面上的白纸片（lum ≥ .62、饱和度 < .3）——底色本身就是
+        //     强调色，字是页面色。判据与 stashDiscover 一致：只看纸片，彩色实心按钮
+        //     不算反相（否则一只浅黄按钮会被当成「白纸」，字色跟着错）。
+        //  2) 玻璃主题：主按钮是「淡色块 + 亮色字」（Refract 的 rgba(accent,.12)），
+        //     底叠到页面上只剩灰，改从令牌 / 描边 / 字色里取第一个带彩的。
+        //  3) 其余实心按钮：--accent 若带彩且读得清就用它，否则就是按钮底色。
+        var acc, on = null;
+        var tinted = !!(pBgRaw && pBgRaw.a < 0.6);
+        if (lum(bg) < 0.4 && lum(pBg) >= 0.62 && sat(pBg) < 0.3) {
+          acc = pBg; on = pFg;
+        } else if (tinted) {
+          var cands = [tok("--accent"), tok("--accent-bright"), tok("--accent-ink"), pBd, pFg];
+          for (var ci = 0; ci < cands.length; ci++) {
+            var cand = cands[ci];
+            if (cand && cand.a > 0.5 && chroma(cand) >= 0.15 && contrast(cand, bg) >= 1.8) {
+              acc = cand; break;
+            }
+          }
+          if (!acc) acc = pBg;
+        } else {
+          var v = tok("--accent");
+          acc = v && v.a > 0.5 && chroma(v) >= 0.15 && contrast(v, bg) >= 1.6 ? v : pBg;
+        }
+        acc = fit(acc, [surface, bg], 3, dark);
+        // 黑色系主题会把主按钮做成黑块，亮度太低就保留原来的橙
+        if (lum(acc) < 0.09) acc = parse(dark ? "#ec8b49" : "#bc5215");
+        if (!on || contrast(on, acc) < 3) {
+          // 原生 .btn-primary 就是白字；白字掉到 3:1 以下（浅黄 / 浅青这类强调色）
+          // 才换深墨，且要真比白字更清楚才换（stashDiscover 的 acc-tx 口径）
+          var white = parse("#ffffff"), inkC = onColour(acc);
+          on = contrast(white, acc) >= 3 ? white
+            : (contrast(inkC, acc) >= contrast(white, acc) ? inkC : white);
+        }
+        var accD = mix(acc, parse("#000000"), dark ? 0.2 : 0.14);
+
+        // 确定绿：主题若定义了成功色就跟它（Sticky 没定义，取到的是页面
+        // 自己用的 Bootstrap 绿），没得取才用原来的橄榄绿
+        var gr = sBg && sBg.a > 0.5 ? sBg : (sFg || parse(dark ? "#a9ba5a" : "#66800b"));
+        gr = fit(gr, [surface, bg], 3, dark);
+
+        // 弹窗 / 多选条的实底：按 stashDiscover 的取值位置——就用采到的卡片面
+        // （`.scene-card.card` 的半透明底先叠到页面底上，拿不到再退回 `.card`）。
+        // 但面比页面亮出半档就不用了，直接吃页面底色：Stash 默认主题的面是
+        // #30404d、页面底 #202b33，拿面当弹窗底会明显发亮，用底更干净。
+        // 面与底几乎同色（带色调的主题，比 1.35 以内）才继续用面。
+        var optBg = surface;
+        var optRatio = contrast(optBg, bg);
+        if (optRatio > 1.35) optBg = bg;
+        else if (optRatio < 1.04 || optRatio > 3) optBg = mix(bg, txt || onColour(bg), 0.07);
+        // 「种子块」这类凹进去的块：同一个面再压深一档（暗色混 30% 黑，亮色 5%）
+        var well = mix(surface, parse("#000000"), dark ? 0.3 : 0.05);
+        var optFg = txt || onColour(optBg);
+        if (contrast(optFg, optBg) < 4.5) optFg = onColour(optBg);
+
+        out = {
+          "--sb-or": hex(acc), "--sb-or-rgb": triple(acc), "--sb-or-d": hex(accD),
+          "--sb-on": hex(on),
+          "--sb-gr": hex(gr), "--sb-gr-rgb": triple(gr), "--sb-gr-on": hex(onColour(gr)),
+          "--sb-opt-bg": hex(optBg), "--sb-opt-fg": hex(optFg),
+          "--sb-well": hex(well),
+        };
+      } catch (e) {
+        // 采样失败就保留上面那套静态值：没主题的页面上观感与改造前一致
+      } finally {
+        host.remove();
+      }
+      return out;
+    }
+
+    var last = "", started = false, timer = 0;
+    function apply() {
+      if (!document.body) return;
+      var t = sample();
+      var key = JSON.stringify(t);
+      if (key === last) return;
+      last = key;
+      var st = document.documentElement.style;
+      Object.keys(t).forEach(function (k) { st.setProperty(k, t[k]); });
+    }
+    function soon() { clearTimeout(timer); timer = setTimeout(apply, 120); }
+    function start() {
+      if (started || !document.body) return;
+      started = true;
+      apply();
+      var mo = new MutationObserver(soon);
+      // 主题靠 class 切配色，靠后塞 <style> 生效：两头都要看
+      mo.observe(document.documentElement, {
+        attributes: true, attributeFilter: ["class", "style", "data-theme", "data-bs-theme"],
+      });
+      mo.observe(document.body, {
+        attributes: true, attributeFilter: ["class", "style", "data-theme", "data-bs-theme"],
+      });
+      if (document.head) {
+        mo.observe(document.head, {
+          childList: true, subtree: true, attributes: true,
+          attributeFilter: ["href", "media", "disabled"],
+        });
+      }
+      try {
+        var mq = window.matchMedia("(prefers-color-scheme: dark)");
+        if (mq.addEventListener) mq.addEventListener("change", soon);
+        else if (mq.addListener) mq.addListener(soon);
+      } catch (e) { /* 老引擎没有 matchMedia */ }
+      // 主题常在页面挂载后才把样式塞进 head，补两次采样
+      setTimeout(apply, 800);
+      setTimeout(apply, 2000);
+    }
+    return { start: start, apply: apply, sample: sample };
+  })();
 
   // ─── helpers ────────────────────────────────────────────────────────────
   function humanSize(n) {
@@ -478,6 +763,8 @@
     var h = React.createElement;
     var useState = React.useState, useEffect = React.useEffect, useCallback = React.useCallback;
     useLocale();
+    // 强调色 / 确定绿 / 弹窗实底由采样得到，挂到 :root；只有本页需要
+    useEffect(function () { sbTheme.start(); }, []);
 
     var tabState = useState(function () {
       try {
@@ -618,6 +905,9 @@
     var defaults = defaultsState[0], setDefaults = defaultsState[1];
     var errState = useState(CACHE.rules ? (CACHE.rules.errors || []) : []);
     var ruleErrors = errState[0], setRuleErrors = errState[1];
+    // 「保存规则」按不按得动看有没有改动：留一份后端原值来比（draft 会被就地改）
+    var rulesSavedState = useState(CACHE.rules ? CACHE.rules.rules : null);
+    var rulesSaved = rulesSavedState[0], setRulesSaved = rulesSavedState[1];
     var evalState = useState(null);
     var evalResult = evalState[0], setEvalResult = evalState[1];
     var evalBusyState = useState("");
@@ -632,8 +922,41 @@
 
     var ctrlState = useState(CACHE.ctrl);
     var ctrl = ctrlState[0], setCtrl = ctrlState[1];
-    var ctrlDraftState = useState(null);
+    // 草稿也要用旧值起手：否则设置页一进来自动化就是「加载中」，等 control 回来才画
+    var ctrlDraftState = useState(CACHE.ctrl ? CACHE.ctrl.control : null);
     var ctrlDraft = ctrlDraftState[0], setCtrlDraft = ctrlDraftState[1];
+    // 设置页的推送配置：yml 里那两项（Whisparr 质量档案 / 推送标签）从后端读，
+    // 不走本机 localStorage —— Whisparr 是在后端加的片，档案必须后端也看得到
+    var pushCfgState = useState(null);
+    var pushCfg = pushCfgState[0], setPushCfg = pushCfgState[1];
+    // bootstrap 只带本地那份设置（Whisparr 档案、qB 标签要连网）：这个标记
+    // 记住「进设置页时还要补哪一口」，补完置 true，避免每次渲染重复请求
+    var pushWarmState = useState(false);
+    var pushWarm = pushWarmState[0], setPushWarm = pushWarmState[1];
+    // bootstrap 还没回来时不要抢跑 settings / rules，否则挂载时会多发一次同样的读
+    var bootState = useState(false);
+    var booted = bootState[0], setBooted = bootState[1];
+    // 「推送」面板和「自动化」一样走草稿 + 保存按钮：改分类、拨开关、点标签都只动草稿，
+    // 不逐项落盘（原来 blur / 点一下就存，误点一次就已经写进 settings.json 了）
+    var pushDraftState = useState(null);
+    var pushDraft = pushDraftState[0], setPushDraft = pushDraftState[1];
+    var pushBusyState = useState(false);
+    var pushBusy = pushBusyState[0], setPushBusy = pushBusyState[1];
+    // 推送标签的下拉数据来自 qB 自己（/api/v2/torrents/tags），不本机缓存：
+    // 别处（autobrr / qbit_manage）可能随时加标签，读一次缓存只会让人以为少标签
+    var tagPoolState = useState(null);
+    var tagPool = tagPoolState[0], setTagPool = tagPoolState[1];
+    var tagPoolErrState = useState("");
+    var tagPoolErr = tagPoolErrState[0], setTagPoolErr = tagPoolErrState[1];
+    var tagQState = useState("");
+    var tagQ = tagQState[0], setTagQ = tagQState[1];
+    // 标签下拉是悬浮层：开关状态、量出来的落点、键盘高亮行
+    var tagOpenState = useState(false);
+    var tagOpen = tagOpenState[0], setTagOpen = tagOpenState[1];
+    var tagRectState = useState(null);
+    var tagRect = tagRectState[0], setTagRect = tagRectState[1];
+    var tagActState = useState(null);
+    var tagAct = tagActState[0], setTagAct = tagActState[1];
 
     var toast = useCallback(function (text, bad) {
       setMsg({ text: text, bad: !!bad });
@@ -697,10 +1020,178 @@
       }).catch(function (e) { toast(String(e.message || e), true); });
     }, []);
 
+    // 悬浮层落点（照 stashDiscover 标签浮层的避让口径）：
+    //   1) 宽度取输入框宽但不超过 420，横向夹进可视区两侧各留 8；
+    //   2) 先量下方剩余高度，装不下 200 且上方更宽裕就翻到上面，
+    //      高度上限按最终那一侧的空间算（列表内部滚，面板不越界）。
+    var placeTags = useCallback(function () {
+      var inp = document.querySelector(".sb-tagpick-qwrap .sb-input");
+      if (!inp) return;
+      var r = inp.getBoundingClientRect();
+      var vv = window.visualViewport;
+      var vw = Math.round((vv && vv.width) || document.documentElement.clientWidth || window.innerWidth);
+      var vh = Math.round((vv && vv.height) || window.innerHeight || document.documentElement.clientHeight);
+      var vt = Math.round((vv && vv.offsetTop) || 0);
+      var vleft = Math.round((vv && vv.offsetLeft) || 0);
+      var gutter = 8;
+      var width = Math.max(240, Math.min(560, r.width, vw - gutter * 2));
+      var left = Math.min(Math.max(vleft + gutter, r.left), vleft + vw - gutter - width);
+      var below = vt + vh - gutter - (r.bottom + 6);
+      var above = r.top - 6 - (vt + gutter);
+      // 输入框整个滚出可视区（页面很长时很常见）：浮层跟着跑到屏幕外没意义，直接收
+      if (r.bottom < vt + 4 || r.top > vt + vh - 4) { setTagOpen(false); return; }
+      var flip = below < 200 && above > below;
+      setTagRect({
+        left: left, width: width, above: flip,
+        top: Math.round(r.bottom + 6),
+        bottom: Math.round(window.innerHeight - r.top + 6),
+        maxH: Math.round(Math.max(120, Math.min(300, flip ? above : below))),
+      });
+    }, []);
+
+    useEffect(function () {
+      if (!tagOpen) return undefined;
+      var onDoc = function (e) {
+        var t = e.target;
+        if (!t || !t.closest) { setTagOpen(false); return; }
+        if (t.closest(".sb-tagpop") || t.closest(".sb-tagpick-qwrap")) return;
+        setTagOpen(false);
+      };
+      var onKey = function (e) {
+        if (e.key !== "Escape" && e.key !== "Esc") return;
+        e.stopPropagation();
+        setTagOpen(false);
+      };
+      var place = function () { placeTags(); };
+      document.addEventListener("pointerdown", onDoc, true);
+      document.addEventListener("keydown", onKey, true);
+      window.addEventListener("resize", place);
+      window.addEventListener("scroll", place, true);
+      var vv = window.visualViewport;
+      if (vv) { vv.addEventListener("resize", place); vv.addEventListener("scroll", place); }
+      return function () {
+        document.removeEventListener("pointerdown", onDoc, true);
+        document.removeEventListener("keydown", onKey, true);
+        window.removeEventListener("resize", place);
+        window.removeEventListener("scroll", place, true);
+        if (vv) { vv.removeEventListener("resize", place); vv.removeEventListener("scroll", place); }
+      };
+    }, [tagOpen, placeTags]);
+
+    var loadQbTags = useCallback(function () {
+      return op({ mode: "qb_tags" }).then(function (d) {
+        if (!d || d.supported === false) { setTagPool([]); setTagPoolErr(""); return; }
+        setTagPool(d.tags || []);
+        setTagPoolErr(d.error || "");
+      }).catch(function (e) {
+        setTagPool([]);
+        setTagPoolErr(String(e.message || e));
+      });
+    }, []);
+
+    var loadPushCfg = useCallback(function () {
+      return op({ mode: "settings" }).then(function (d) {
+        setPushCfg(d || null);
+        setPushDraft(pushDraftFrom(d));
+        setPushWarm(true);
+        if (d && d.downloader === "qb") loadQbTags();
+      }).catch(function (e) {
+        setPushCfg({ error: String(e.message || e) });
+        setPushDraft(null);
+        setPushWarm(true);
+      });
+    }, [loadQbTags]);
+
+    // 挂载时一次拿回控制项 + 规则 + 推送设置（后端 bootstrap：三份纯本地读）。
+    // Whisparr 档案、qB 标签都要连网，仍留到进设置页时再取，避免首屏被网络拖住。
+    var loadBootstrap = useCallback(function () {
+      return op({ mode: "bootstrap" }).then(function (d) {
+        if (!d) return null;
+        if (d.control) {
+          remember("ctrl", d.control);
+          setCtrl(d.control);
+          setCtrlDraft(d.control.control);
+        }
+        if (d.rules) {
+          remember("rules", d.rules);
+          setDraft(d.rules.rules);
+          setRulesSaved(d.rules.rules);
+          setRuleForm(parseForm(d.rules.rules && d.rules.rules.text));
+          setDefaults(d.rules.defaults);
+          setRuleErrors(d.rules.errors || []);
+        }
+        if (d.settings) {
+          setPushCfg(d.settings);
+          setPushDraft(pushDraftFrom(d.settings));
+          setPushWarm(!!d.settingsProfiles && d.settings.downloader !== "qb");
+        }
+        setBooted(true);
+        return d;
+      }).catch(function () {
+        // 后端还没这个 op（旧版本）或整包失败：退回三次单独取数
+        setBooted(true);
+        return Promise.all([loadControl(true), loadRules(), loadPushCfg()]);
+      });
+    }, [loadControl, loadRules, loadPushCfg]);
+
+    // 服务端的推送设置 → 草稿。pushTags 落盘是逗号串，草稿里用数组（qB 视 4K/4k 为两个标签，
+    // 全程按原样比较，不做大小写折叠）
+    function pushDraftFrom(st) {
+      if (!st || st.error) return null;
+      return {
+        whisparrProfile: String(st.whisparrProfile || ""),
+        pushCategory: String(st.pushCategory || ""),
+        pushTagsOn: !!st.pushTagsOn,
+        pushTags: String(st.pushTags || "").split(",")
+          .map(function (x) { return x.trim(); }).filter(function (x) { return !!x; }),
+      };
+    }
+
+    function pushIsDirty() {
+      var d = pushDraft, s = pushDraftFrom(pushCfg);
+      if (!d || !s) return false;
+      return d.whisparrProfile !== s.whisparrProfile
+        || d.pushCategory !== s.pushCategory
+        || !!d.pushTagsOn !== !!s.pushTagsOn
+        || d.pushTags.join("\u0000") !== s.pushTags.join("\u0000");
+    }
+
+    // 三项一次写盘（settings_update 批量入参）：要么都生效，要么都不动。
+    // 也顺带保住「分类留空 = 回默认」——后端对空串回落 SceneBackfill
+    function savePushDraft() {
+      var d = pushDraft;
+      if (!d || pushBusy) return;
+      var beforeProfile = String((pushCfg && pushCfg.whisparrProfile) || "");
+      setPushBusy(true);
+      op({ mode: "settings_update", values: {
+        pushCategory: d.pushCategory,
+        pushTags: d.pushTags.join(", "),
+        pushTagsOn: !!d.pushTagsOn,
+        whisparrProfile: d.whisparrProfile,
+      } }).then(function (r) {
+        var st = (r && r.settings) || {};
+        setPushCfg(function (prev) {
+          var next = Object.assign({}, prev || {});
+          next.whisparrProfile = st.whisparrProfile || "";
+          next.pushTags = st.pushTags || "";
+          next.pushCategory = st.pushCategory || "";
+          next.pushTagsOn = !!st.pushTagsOn;
+          return next;
+        });
+        setPushDraft(pushDraftFrom(st));
+        toast(tc("推送设置已保存", "Push settings saved"));
+        // 档案变了才重取自检：Whisparr 档案缺失是自检里的一项
+        if (beforeProfile !== (st.whisparrProfile || "")) loadSelf();
+      }).catch(function (e) {
+        toast(String(e.message || e), true);
+      }).then(function () { setPushBusy(false); });
+    }
+
     var loadRules = useCallback(function () {
       return op({ mode: "rules" }).then(function (d) {
         remember("rules", d);
         setDraft(d.rules);
+        setRulesSaved(d.rules);
         setRuleForm(parseForm(d.rules && d.rules.text));
         setDefaults(d.defaults);
         setRuleErrors(d.errors || []);
@@ -708,8 +1199,8 @@
     }, []);
 
     var reload = useCallback(function () {
-      return Promise.all([loadSelf(), loadCapture(), loadProgress(), loadControl(true)]);
-    }, []);
+      return Promise.all([loadSelf(), loadCapture(), loadProgress(), loadBootstrap()]);
+    }, [loadBootstrap]);
 
     var refreshingState = useState(false);
     var refreshing = refreshingState[0], setRefreshing = refreshingState[1];
@@ -726,7 +1217,16 @@
     useEffect(function () { reload(); }, []);
     // 规则要在页面一打开就取回来：有结果页的分辨率徽章按规则里勾选的档位判定，
     // 等进设置页才加载的话，首屏徽章会先渲染成灰色，来回切一次才变绿。
-    useEffect(function () { if (!draft) loadRules(); }, [draft, loadRules]);
+    useEffect(function () { if (booted && !draft) loadRules(); }, [booted, draft, loadRules]);
+    // 设置页打开时补齐要连网的那一份：qB 标签 / Whisparr 档案。bootstrap 已经把
+    // 本地设置带回来了，这里不重复读盘，只在还没补过时补一次。
+    useEffect(function () {
+      if (tab !== "settings" || !booted) return;
+      if (!pushCfg) { loadPushCfg(); return; }
+      if (pushWarm) return;
+      if (pushCfg.downloader === "qb") { setPushWarm(true); loadQbTags(); return; }
+      loadPushCfg();
+    }, [tab, booted, pushCfg, pushWarm, loadPushCfg, loadQbTags]);
 
     useEffect(function () {
       if (busy !== "bulk:import") { setIjob(null); return undefined; }
@@ -1172,6 +1672,7 @@
       op(payload).then(function (d) {
         remember("rules", d);
         setDraft(d.rules);
+        setRulesSaved(d.rules);
         setRuleForm(parseForm(d.rules && d.rules.text));
         setRuleErrors(d.errors || []);
         var bad = (d.errors || []).length;
@@ -2749,6 +3250,48 @@
       setDraft(o);
     }
 
+    // 两个面板的「保存」都要跟「推送」一样：没改动就置灰。
+    // 自动化：草稿 vs 后端那份（数字输入框给的是字符串，按数值比）。
+    function ctrlIsDirty() {
+      if (!ctrlDraft || !ctrl) return false;
+      var base = ctrl.control || {};
+      var flags = ["autoSearch", "autoPush", "autoImport"];
+      for (var i = 0; i < flags.length; i++) {
+        if (!!ctrlDraft[flags[i]] !== !!base[flags[i]]) return true;
+      }
+      var nums = ["maxTotalGB", "maxPerDay", "searchGap", "searchPerHour"];
+      for (var j = 0; j < nums.length; j++) {
+        if ((Number(ctrlDraft[nums[j]]) || 0) !== (Number(base[nums[j]]) || 0)) return true;
+      }
+      return false;
+    }
+
+    // 筛选规则：表单里改的、以及直接改 draft 的那几个选择项，都要算进去
+    function sameForm(a, b) {
+      a = a || emptyForm(); b = b || emptyForm();
+      function num(v) { return Number(v) || 0; }
+      function list(v) {
+        return (v || []).map(function (x) { return String(x).toLowerCase(); }).sort().join(",");
+      }
+      function words(v) { return String(v || "").trim().replace(/\s+/g, " "); }
+      return num(a.minSeed) === num(b.minSeed) && num(a.maxFiles) === num(b.maxFiles)
+        && num(a.minMB) === num(b.minMB)
+        && list(a.res) === list(b.res) && list(a.fmt) === list(b.fmt)
+        && words(a.must) === words(b.must) && words(a.ban) === words(b.ban)
+        && words(a.banPack) === words(b.banPack) && words(a.extra) === words(b.extra);
+    }
+    function rulesIsDirty() {
+      if (!draft || !rulesSaved) return false;
+      if (!sameForm(ruleForm || emptyForm(), parseForm(rulesSaved.text))) return true;
+      if (String(draft.fileSelect || "") !== String(rulesSaved.fileSelect || "")) return true;
+      if (String(draft.fileExclude || "") !== String(rulesSaved.fileExclude || "")) return true;
+      if (String(draft.unknown || "ask") !== String(rulesSaved.unknown || "ask")) return true;
+      if (!!draft.preferSuffix !== !!rulesSaved.preferSuffix) return true;
+      if (!!draft.preferAdFile !== !!rulesSaved.preferAdFile) return true;
+      if (Math.abs(Number(draft.fileMinShare) - Number(rulesSaved.fileMinShare)) > 1e-6) return true;
+      return false;
+    }
+
     // 守护的 lastAction 是紧凑代码（search:166:captured、gate:4.3GB + … > 10GB），
     // 状态行只有一行宽，这里翻成人话：{ 正常, 失败 } 两套说法。
     var ACTION_TEXT = {
@@ -2866,7 +3409,7 @@
           // 两个按钮绑成一组：换行时一起下去，不要一个在上一行、一个在下一行
           h("div", { className: "sb-btn-row" },
             h("button", {
-              className: "sb-btn sb-btn-md", disabled: busy === "control",
+              className: "sb-btn sb-btn-md", disabled: busy === "control" || !ctrlIsDirty(),
               onClick: function () { saveControl(ctrlDraft); },
             }, tc("保存", "Save")),
             h("button", {
@@ -3081,7 +3624,7 @@
           : null,
         h("div", { className: "sb-actions" },
           h("button", {
-            className: "sb-btn sb-btn-md", disabled: busy === "rules",
+            className: "sb-btn sb-btn-md", disabled: busy === "rules" || !rulesIsDirty(),
             onClick: function () {
               saveRules(Object.assign({}, draft, { text: buildText(ruleForm || emptyForm()) }));
             },
@@ -3464,8 +4007,287 @@
         coverRatio(), function (v) { prefPut("sb.coverRatio", v); });
     }
 
+    // ─── 推送配置（质量档案 / 下载器分类 / 推送标签）──────────────────────
+    // 档案列表问 Whisparr 自己要，不硬编码 720p/1080p：Whisparr 的清晰度是档案
+    // 内容的一部分，写死档位就得猜「1080p 对应哪个档案」，猜不中只能静默回退；
+    // 列真档案则改啥名跟啥名（对齐 stashDiscover 的做法，用户 2026-11-30）。
+    function pushTagsField(d) {
+      var on = !!d.pushTagsOn;
+      var sel = (d.pushTags || []).slice();
+      var pool = tagPool || [];
+      var q = String(tagQ || "").trim();
+      var lower = q.toLowerCase();
+      var shown = q
+        ? pool.filter(function (t) { return t.toLowerCase().indexOf(lower) >= 0; })
+        : pool;
+      // qB 视 4K 与 4k 为两个标签，所以这里按原样比较，不做大小写折叠
+      var exact = pool.some(function (t) { return t === q; });
+
+      function isSel(name) { return sel.indexOf(name) >= 0; }
+      function putTags(list) {
+        setPushDraft(function (prev) {
+          var next = Object.assign({}, prev || {});
+          next.pushTags = list;
+          return next;
+        });
+      }
+      function toggleTag(name) {
+        var next = sel.slice();
+        var i = next.indexOf(name);
+        if (i >= 0) next.splice(i, 1); else next.push(name);
+        putTags(next);
+      }
+      function createTag() {
+        if (!q) return;
+        var name = q;
+        setTagQ("");
+        // 建标签是 qB 那边的对象，得当场建；选中与否仍留在草稿里等保存
+        op({ mode: "qb_tag_create", name: name }).then(function (r) {
+          if (r && r.tags) setTagPool(r.tags);
+          setTagPoolErr("");
+          if (!isSel(name)) putTags(sel.concat([name]));
+        }).catch(function (e) { toast(String(e.message || e), true); });
+      }
+      function openTags() {
+        if (!on) return;
+        setTagOpen(true);
+        placeTags();
+      }
+
+      var rows = [];
+      if (q && !exact) {
+        rows.push({ key: "__new", isNew: true, label: tc("＋ 新建 “" + q + "”", "+ Create “" + q + "”"), run: createTag });
+      }
+      shown.forEach(function (t) {
+        rows.push({ key: t, on: isSel(t), label: t, run: function () { toggleTag(t); } });
+      });
+      if (!rows.length) {
+        rows.push({ key: "__empty", empty: true, label: tagPool === null
+          ? tc("读取 qBittorrent 标签…", "Loading qBittorrent tags…")
+          : tc("这里还没有标签，输入名称回车即可新建。", "No tags yet — type a name and press Enter.") });
+      }
+
+      function onTagKey(e) {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          if (!tagOpen) { openTags(); return; }
+          var n = rows.length;
+          if (!n) return;
+          var step = e.key === "ArrowDown" ? 1 : -1;
+          var i = tagAct == null ? (step > 0 ? 0 : n - 1) : (tagAct + step + n) % n;
+          setTagAct(i);
+          return;
+        }
+        if (e.key === "Escape" || e.key === "Esc") {
+          e.stopPropagation();
+          setTagOpen(false);
+          return;
+        }
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        var hit = tagAct != null ? rows[tagAct] : null;
+        if (hit && !hit.empty) { hit.run(); setTagAct(null); return; }
+        if (!q) return;
+        if (exact) { toggleTag(q); setTagQ(""); } else { createTag(); }
+      }
+
+      var picked = sel.length
+        ? h("div", { className: "sb-chips sb-tagpick-picked" + (on ? "" : " is-off") }, sel.map(function (t) {
+            return h("button", {
+              className: "sb-chip is-on", type: "button", key: t,
+              title: tc("点击取消", "Click to remove"),
+              onClick: function () { toggleTag(t); },
+            }, t + " ×");
+          }))
+        : null;
+
+      // 列表渲染在悬浮层里：卡片只留输入框与已选胶囊，高度不随标签条数变
+      var pop = null;
+      if (on && tagOpen && tagRect) {
+        pop = h("div", {
+          className: "sb-tagpop" + (tagRect.above ? " is-above" : ""),
+          style: {
+            left: tagRect.left + "px", width: tagRect.width + "px",
+            top: tagRect.above ? "auto" : tagRect.top + "px",
+            bottom: tagRect.above ? tagRect.bottom + "px" : "auto",
+            maxHeight: tagRect.maxH + "px",
+          },
+          onMouseDown: function (e) { e.preventDefault(); },
+        }, h("div", { className: "sb-tagpop-list" }, rows.map(function (r, i) {
+          if (r.empty) {
+            return h("div", { className: "sb-tagpick-empty", key: r.key }, r.label);
+          }
+          return h("button", {
+            type: "button", key: r.key,
+            className: "sb-tagpick-row" + (r.on ? " is-on" : "") + (r.isNew ? " sb-tagpick-new" : "")
+              + (i === tagAct ? " is-act" : ""),
+            onMouseEnter: function () { setTagAct(i); },
+            onClick: r.run,
+          }, h("span", { className: "sb-tagpick-tick", "aria-hidden": "true" }, r.on ? "✓" : ""),
+             h("span", { className: "sb-tagpick-name" }, r.label));
+        })));
+      }
+
+      var hint = tagPoolErr
+        ? tc("读不到 qBittorrent 的标签列表：" + tagPoolErr + "（不影响已经保存的选择）",
+             "Could not read tags from qBittorrent: " + tagPoolErr)
+        : (on
+          ? (sel.length
+            ? tc("选中的标签每次推送都会带上；没有的名字回车新建，区分大小写。",
+                 "Picked tags ride along on every push; a missing name is created on Enter. Case sensitive.")
+            : tc("勾着但还没选标签，推送时不会额外打标签。",
+                 "Tick is on but nothing is picked — pushes get no extra tags."))
+          : tc("选好的标签会留着，勾上后才随推送打上。",
+               "Picks are kept; they apply once the box is ticked."));
+
+      return h("div", { className: "sb-field sb-push-tags" },
+        // 标题行只放标题：左侧与「下载器分类」同一条竖线，勾选框让到搜索框右端
+        h("div", { className: "sb-tagpick-head" },
+          h("span", { className: "sb-field-label" }, tc("推送标签", "Tags on pushes"))),
+        h("div", { className: "sb-tagpick-bar" },
+          h("div", { className: "sb-tagpick-qwrap" + (on ? "" : " is-off") },
+            h("input", {
+              className: "sb-input",
+              type: "text",
+              value: String(tagQ || ""),
+              placeholder: on
+                ? tc("点这里选标签，或输入名称新建", "Click to pick a tag, or type a new name")
+                : tc("勾上右边的勾选框才能选标签", "Tick the box to pick tags"),
+              disabled: pushBusy || !on,
+              onFocus: openTags,
+              onClick: openTags,
+              onChange: function (e) {
+                if (!on) return;
+                setTagQ(e.target.value);
+                if (!tagOpen) openTags();
+              },
+              onKeyDown: onTagKey,
+            }),
+            q && on ? h("button", {
+              type: "button", className: "sb-tagpick-clear", tabIndex: -1,
+              title: tc("清空", "Clear"), "aria-label": tc("清空", "Clear"),
+              onClick: function () {
+                setTagQ("");
+                var inp = document.querySelector(".sb-tagpick-qwrap .sb-input");
+                if (inp) inp.focus();
+              },
+            }, "×") : null),
+          h("label", {
+            className: "sb-tagpick-sw",
+            title: tc("勾上后每次推送都带上选中的标签", "Tags ride along on every push"),
+          }, h("input", {
+            className: "sb-box",
+            type: "checkbox", checked: on, disabled: pushBusy,
+            "aria-label": tc("推送时带上选中的标签", "Apply picked tags on push"),
+            onChange: function (e) {
+              var v = e.target.checked;
+              if (!v) setTagOpen(false);
+              setPushDraft(function (prev) {
+                var next = Object.assign({}, prev || {});
+                next.pushTagsOn = v;
+                return next;
+              });
+            },
+          }))),
+        picked,
+        pop,
+        h("span", { className: "sb-field-hint" }, hint));
+    }
+
+    function pushPanel() {
+      if (!pushCfg) return null;
+      if (pushCfg.error) {
+        return h("section", { className: "sb-panel sb-panel--checks" },
+          panelHead("download", "推送", "Pushes"),
+          h("div", { className: "sb-field" },
+            h("span", { className: "sb-field-label" }, tc("读不到设置", "Could not read the settings")),
+            h("span", { className: "sb-field-hint" }, pushCfg.error)));
+      }
+      var st = pushCfg;
+      var d = pushDraft || pushDraftFrom(st)
+        || { whisparrProfile: "", pushCategory: "", pushTagsOn: false, pushTags: [] };
+      var setD = function (key, value) {
+        setPushDraft(function (prev) {
+          var next = Object.assign({}, prev || {});
+          next[key] = value;
+          return next;
+        });
+      };
+      var motrix = !isWsp() && String(st.downloader || "") === "motrix";
+      var rows = [];
+
+      // 按模式只给用得上的项：Whisparr 自己管下载器（分类/标签打不上）；
+      // Motrix 既无分类也无标签，只留标题说明不支持；self + qB 才是全量。
+      if (isWsp()) {
+        var profiles = st.profiles || [];
+        var cur = String(d.whisparrProfile || "");
+        var known = profiles.some(function (p) { return String(p.id) === cur; });
+        var opts = [h("option", { value: "", key: "" }, tc("自动（Any）", "Automatic (Any)"))]
+          .concat(profiles.map(function (p) {
+            return h("option", { value: String(p.id), key: String(p.id) },
+              p.name || ("#" + p.id));
+          }));
+        if (cur && !known) {
+          opts.push(h("option", { value: cur, key: "__cur" },
+            tc("已保存的档案 #" + cur, "Saved profile #" + cur)));
+        }
+        rows.push(field(tc("推送质量档案", "Quality profile for pushes"),
+          h("select", {
+            className: "sb-input sb-select",
+            value: cur,
+            disabled: pushBusy,
+            onChange: function (e) { setD("whisparrProfile", e.target.value); },
+          }, opts),
+          st.profilesError
+            ? tc("档案列表读不到：" + st.profilesError, "Could not read Whisparr profiles: " + st.profilesError)
+            : tc("仅对 stashdb.org 源的场景生效，清晰度由 Whisparr 的档案决定。列表里没有想要的，先去 Whisparr 建。",
+                 "Only for stashdb.org scenes; quality comes from the Whisparr profile. Create a missing one in Whisparr first.")));
+      } else if (motrix) {
+        rows.push(field(tc("下载器分类", "Downloader category"),
+          h("div", { className: "sb-unsupported" }, tc("下载器不支持", "Not supported by this downloader")),
+          tc("Motrix（aria2）只有「写入路径」，任务不分组。换回 qBittorrent 后分类和标签照旧可用。",
+             "Motrix (aria2) only has Write Path and does not group torrents. Categories and tags come back with qBittorrent.")));
+      } else {
+        rows.push(field(tc("下载器分类", "Downloader category"),
+          h("input", {
+            className: "sb-input",
+            type: "text",
+            value: d.pushCategory || "",
+            placeholder: tc("SceneBackfill", "SceneBackfill"),
+            disabled: pushBusy,
+            onChange: function (e) { setD("pushCategory", e.target.value); },
+            onKeyDown: function (e) {
+              if (e.key === "Enter") { e.preventDefault(); savePushDraft(); }
+            },
+          }),
+          tc("留空 = SceneBackfill，不存在会自动建。分类里若绑了保存路径，以分类的为准。",
+             "Empty = SceneBackfill, created if missing. A category save path wins if set.")));
+        rows.push(pushTagsField(d));
+      }
+
+      var dirty = pushIsDirty();
+      var foot = motrix ? null : h("div", { className: "sb-actions sb-actions--foot" },
+        h("span", { className: "sb-meta" },
+          pushBusy ? tc("保存中…", "Saving…")
+            : dirty ? tc("有改动未保存", "Unsaved changes")
+              : tc("随插件设置保存", "Saved with the plugin settings")),
+        h("button", {
+          className: "sb-btn sb-btn-md", disabled: pushBusy || !dirty,
+          onClick: savePushDraft,
+        }, tc("保存", "Save")));
+
+      return h("section", { className: "sb-panel sb-panel--checks sb-panel--wide" },
+        // 保存状态与按钮统一放底部（同「自动化」），标题行不再重复一遍
+        panelHead("download", "推送", "Pushes"),
+        // 通栏一行，里面两个选项左右并排；容器不够宽（窄屏）自动上下换行；
+        // 只有一个选项时（Whisparr / Motrix）横向排满整行
+        h("div", { className: "sb-push-grid" }, rows),
+        foot);
+    }
+
     function settingsPanel() {
       return h("div", { className: "sb-settings" },
+        // 顺序即版面：自动化 / 界面并排占第一行，推送起单独通栏一行
         automationPanel(),
         h("section", { className: "sb-panel sb-panel--ui" },
           panelHead("grid", "界面", "Interface",
@@ -3488,20 +4310,24 @@
             coverFxChoice(),
             coverRatioChoice())),
         isWsp() ? null : rulesPanel(),
+        pushPanel(),
         isWsp() ? null : evalPanel(),
         h("section", { className: "sb-panel sb-panel--checks sb-panel--wide" },
           panelHead("info", "自检", "Checks",
             h("span", { className: "sb-meta" },
               tc("连接与路径在插件设置页配置", "Connection and paths live in the plugin settings"))),
           self ? h("div", { className: "sb-checks" }, (self.checks || []).map(function (c) {
-            return h("div", { className: "sb-check" + (c.ok ? " is-ok" : " is-bad"), key: c.key },
-              pill(c.ok ? "gr" : "re", c.ok ? "OK" : "!"),
+            // 三态：ok / bad / unknown（unknown = 这台机器判断不了，别画成通过）
+            var st = c.state || (c.ok ? "ok" : "bad");
+            return h("div", { className: "sb-check" + (st === "unknown" ? " is-unk" : (st === "ok" ? " is-ok" : " is-bad")), key: c.key },
+              pill(st === "unknown" ? "ye" : (st === "ok" ? "gr" : "re"),
+                st === "unknown" ? "?" : (st === "ok" ? "OK" : "!")),
               h("span", { className: "sb-check-name" }, nbLabel(c.label || c.key)),
               // 说明与建议拼成一段话：触边一起换行、整体从值那一列左对齐。
               // 分成两个块时 hint 会另起一行、把 detail 挤成两行（长英文更明显）
               h("span", { className: "sb-check-val" },
                 h("span", { className: "sb-meta" }, c.detail || ""),
-                c.hint && !c.ok ? h("span", { className: "sb-hint" }, " — " + c.hint) : null));
+                c.hint && st !== "ok" ? h("span", { className: "sb-hint" }, " — " + c.hint) : null));
           })) : h("div", { className: "sb-empty" }, tc("加载中…", "Loading…"))));
     }
 
@@ -3817,6 +4643,7 @@
         var zh = loc.indexOf("zh") === 0;
         var cnt = React.useState(NAV.c);
         var tick = React.useState(0);
+        var host = React.useState("");
         React.useEffect(function () {
           var alive = true;
           function apply(c) { if (alive) cnt[1](c || NAV.c); }
@@ -3843,6 +4670,36 @@
             window.removeEventListener(NAV.badgeEvt, bump);
           };
         }, []);
+        // 主题会把导航项搬进自己的容器（Sticky 底栏 / More 面板），那里自带角标
+        // 位置与字号。判据用结构而不是计算样式：读样式会被自身布局反推污染。
+        // 结果写进 data-nav，CSS 只做一件事——三个方向全放行交给主题。
+        React.useEffect(function () {
+          function detect() {
+            var el = document.querySelector(".sb-nav-item .sb-nav-n");
+            var h = !el ? ""
+              : el.closest(".sticky-tab") ? "tab"
+                : el.closest(".sticky-more") ? "more" : "";
+            host[1](function (v) { return v === h ? v : h; });
+          }
+          detect();
+          var nav = document.querySelector("nav.top-nav");
+          var mo = null;
+          if (nav && window.MutationObserver) {
+            mo = new window.MutationObserver(detect);
+            mo.observe(nav, {
+              childList: true, subtree: true,
+              attributes: true, attributeFilter: ["class"],
+            });
+          }
+          window.addEventListener("resize", detect);
+          // 主题常在首帧之后才重排导航，挂载后再补一次
+          var t = window.setTimeout(detect, 800);
+          return function () {
+            if (mo) mo.disconnect();
+            window.removeEventListener("resize", detect);
+            window.clearTimeout(t);
+          };
+        }, []);
         var b = navBadgeOn() ? pickBadge(cnt[0]) : null;
         return React.createElement(Nav.Link,
           { as: "div", eventKey: "/plugins/SceneBackfill", className: "col-4 col-sm-3 col-md-2 col-lg-auto" },
@@ -3859,9 +4716,17 @@
               fixedWidth: true,
             }),
             React.createElement("span", null, zh ? "补档" : "Backfill"),
-            b ? React.createElement("span", { className: "sb-nav-n is-" + b.tone, key: "n" },
-              b.plus ? (b.n > 99 ? "+99" : "+" + b.n)
-                : (b.n > 99 ? "99+" : String(b.n))) : null));
+            // 数字放 data-n、由 ::after 画出来：元素本身没有文本节点，主题算
+            // 导航页名时不会把数字混进去；用 <b> 而非 span，Sticky 的手机底栏
+            // 会把 .btn span 整段 clip 成 1px，角标会整个消失。
+            b ? React.createElement("b", {
+              className: "sb-nav-n is-" + b.tone,
+              "data-n": b.plus ? (b.n > 99 ? "+99" : "+" + b.n)
+                : (b.n > 99 ? "99+" : String(b.n)),
+              "data-nav": host[0] || undefined,
+              "aria-label": String(b.n),
+              key: "n",
+            }) : null));
       }
       // ─── 原生导航开关 ─────────────────────────────────────────────────
       // Stash 的导航只渲染 interface.menuItems 里列出的条目。要让插件入口和
@@ -3984,6 +4849,8 @@
 
     function TestDialog(props) {
       var st = props.state;
+      // 弹窗的实底与绿/红也走采样令牌；设置页没有 .sb-page 作用域，靠 :root
+      React.useEffect(function () { if (props.show) sbTheme.start(); }, [props.show]);
       // Backdrop and drag both need to be handled here (backdrop:"static"
       // turns off the built-in onHide):
       // 1) a light click on the backdrop closes the dialog;

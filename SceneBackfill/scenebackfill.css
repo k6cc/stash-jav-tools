@@ -1,8 +1,27 @@
 /* SceneBackfill — 独立页面样式。
-   两层令牌：
+   三层令牌：
    1) 中性面全部用半透明叠层，跟着 Stash 主题底色自动变（不采样、不写死）；
-   2) 语义色用 Flexoki 双值，is-dark / is-light 各一套。
+   2) 四个跟着主题走的：强调色（--sb-or，橙的那些用法全走它）、强调色上的字
+      （--sb-on）、确定绿（--sb-gr）、弹窗与多选条的实底（--sb-opt-*）。
+      这四个只在 :root 生产（scenebackfill.js 的 sbTheme 采样后写 html 行内
+      样式），元素上别再声明，否则换主题后那一块停在旧值；
+   3) 其余语义色用 Flexoki 双值，is-dark / is-light 各一套。
    组件只引用令牌，不再出现字面色值。 */
+
+/* 首帧兜底：脚本还没跑、或跑在主题样式之前时先按这两套值画 */
+:root {
+  --sb-or: light-dark(#bc5215, #ec8b49);
+  --sb-or-rgb: 236, 139, 73;
+  --sb-or-d: light-dark(#a04010, #bd6f3a);
+  --sb-on: light-dark(#fffcf0, #16150f);
+  --sb-gr: light-dark(#66800b, #a9ba5a);
+  --sb-gr-rgb: 169, 186, 90;
+  --sb-gr-on: light-dark(#fffcf0, #16150f);
+  --sb-opt-bg: light-dark(#fffdf7, #1e1d1b);
+  --sb-opt-fg: light-dark(#100f0f, #e6e4d9);
+  /* 凹进去的块（最佳候选的种子块）：卡片面再压深一档 */
+  --sb-well: light-dark(#f4f2ea, #100809);
+}
 
 .sb-page {
   /* ── 中性面 ── */
@@ -15,20 +34,15 @@
   --sb-hi: #eceae1;
   --sb-tx2: #97958d;
   --sb-tx3: #6d6b63;
-  --sb-on: #16150f;
   /* ── 语义色（Flexoki dark）── */
   --sb-re: #e8705f; --sb-re-rgb: 232, 112, 95;
-  --sb-or: #ec8b49; --sb-or-rgb: 236, 139, 73;
   --sb-ye: #dfb431; --sb-ye-rgb: 223, 180, 49;
-  --sb-gr: #a9ba5a; --sb-gr-rgb: 169, 186, 90;
   --sb-cy: #5abdac; --sb-cy-rgb: 90, 189, 172;
   --sb-bl: #66a0c8; --sb-bl-rgb: 102, 160, 200;
   --sb-pu: #a699d0; --sb-pu-rgb: 166, 153, 208;
   --sb-ma: #e47da8; --sb-ma-rgb: 228, 125, 168;
 
   color-scheme: dark;
-  --sb-opt-bg: #1e1d1b;
-  --sb-opt-fg: #e6e4d9;
 
   /* 1440 / 250px 卡片正好五列，第六列要 1560 */
   max-width: 1440px;
@@ -49,18 +63,13 @@
   --sb-hi: #100f0f;
   --sb-tx2: #78766f;
   --sb-tx3: #a3a199;
-  --sb-on: #fffcf0;
   --sb-re: #af3029; --sb-re-rgb: 175, 48, 41;
-  --sb-or: #bc5215; --sb-or-rgb: 188, 82, 21;
   --sb-ye: #ad8301; --sb-ye-rgb: 173, 131, 1;
-  --sb-gr: #66800b; --sb-gr-rgb: 102, 128, 11;
   --sb-cy: #24837b; --sb-cy-rgb: 36, 131, 123;
   --sb-bl: #205ea6; --sb-bl-rgb: 32, 94, 166;
   --sb-pu: #5e409d; --sb-pu-rgb: 94, 64, 157;
   --sb-ma: #a02f6f; --sb-ma-rgb: 160, 47, 111;
   color-scheme: light;
-  --sb-opt-bg: #fffdf7;
-  --sb-opt-fg: #100f0f;
 }
 
 /* 语义色工具类：设好 --c/--cr，组件只管取 */
@@ -89,7 +98,7 @@
   display: inline-flex; align-items: center; justify-content: center;
   font-size: 15px;
   color: var(--sb-on);
-  background: linear-gradient(180deg, var(--sb-or), rgba(var(--sb-or-rgb), .72));
+  background: var(--sb-or);
 }
 .sb-logo-ico { font-size: 15px; }
 .sb-name {
@@ -337,7 +346,7 @@
 .sb-icb:hover:not(:disabled) { color: var(--sb-hi); background: var(--sb-hover); }
 .sb-icb:disabled { opacity: .45; cursor: default; }
 .sb-icb.is-acc { color: var(--sb-on); background: var(--sb-or); border-color: transparent; }
-.sb-icb.is-acc:hover:not(:disabled) { background: var(--sb-or); filter: brightness(1.08); }
+.sb-icb.is-acc:hover:not(:disabled) { background: var(--sb-or-d); border-color: transparent; }
 .sb-icb.is-danger:hover:not(:disabled) { color: var(--sb-re); border-color: rgba(var(--sb-re-rgb), .5); }
 .sb-ico { width: 14px; height: 14px; flex-shrink: 0; display: inline-block; }
 /* 实心自带 viewBox 的图标（扫帚）：比描边图小一号，跟 14px 的垃圾桶摆一起不抢眼 */
@@ -345,11 +354,16 @@
 
 /* 导航条上的角标：数字是「有结果」里的场景数，压在按钮左上角。
    导航用的是 Stash 自己的配色（拿不到 --sb-*），这里写死哑绿 + 白字，
-   深浅两套主题下都读得清。 */
+   深浅两套主题下都读得清。
+   三处是有原因的，改之前先看 docs/reference/nav-badge.md：
+   元素是 <b>（Sticky 手机底栏把 .btn span clip 成 1px，span 角标会消失）、
+   数字走 data-n + ::after（元素没有文本节点，不会被主题当成导航页名或删纯数字）、
+   类名不带 badge（主题按 [class*="badge"] 补 right 定位，left+right 同时有值会把
+   15px 撑成横杠）；width: max-content 是第二道保险。 */
 .sb-nav-item { position: relative; }
 .sb-nav-n {
   position: absolute; top: 2px; left: 2px; z-index: 2;
-  min-width: 15px; height: 15px; padding: 0 4px;
+  width: max-content; min-width: 15px; height: 15px; padding: 0 4px;
   border-radius: 999px;
   background: #7d8c42; color: #fff;
   font-size: 10px; font-weight: 700; line-height: 15px; text-align: center;
@@ -357,9 +371,14 @@
   pointer-events: none;
   box-shadow: 0 0 5px rgba(0, 0, 0, .55);
 }
+.sb-nav-n::after { content: attr(data-n); }
+/* 主题接管（Sticky 会把项搬进 .sticky-tab / .sticky-more，自带角标定位）。
+   三个方向全放行：只放 left 不够，width: max-content 会把主题给的 right 压掉。 */
+.sb-nav-n[data-nav] { left: auto; right: auto; width: auto; }
 /* 角标底色跟着当前显示的那一组：有结果绿、下载中青、已完成蓝、待处理黄。
-   导航条在插件页面之外，拿不到 .sb-page 里的令牌，这里用固定值。 */
-.sb-nav-n.is-gr { background: #a9ba5a; color: #16150f; }
+   导航条在插件页面之外，拿不到 .sb-page 里的令牌——但 :root 的够得到，
+   所以「绿」这一档直接取采样值，和页面里的确定绿保持同一个色。 */
+.sb-nav-n.is-gr { background: var(--sb-gr); color: var(--sb-gr-on); }
 .sb-nav-n.is-cy { background: #5abdac; color: #16150f; }
 .sb-nav-n.is-bl { background: #66a0c8; color: #16150f; }
 .sb-nav-n.is-ye { background: #dfb431; color: #16150f; }
@@ -525,13 +544,13 @@
 .sb-score .sb-badge { font-size: 10.5px; padding: 0 6px; }
 .sb-score--row { margin-top: 0; justify-content: flex-start; }
 .sb-score .sb-meta { margin-top: 0; }
-/* 最佳候选：一块带左竖条的浅底。不再挂「最佳」字样——绿块本身就是标记，
-   窄屏的标题本来就只有一行可读，不能被标签挤掉。 */
+/* 最佳候选：一块凹进去的底 + 左竖条。底取 --sb-well（主题卡片面再压深一档），
+   不再用绿色半透明——绿只剩左边那道竖条当标记。 */
 .sb-best {
   position: relative;
   margin-top: 8px; padding: 8px 9px 7px; min-width: 0;
   border-radius: 8px;
-  background: rgba(var(--sb-gr-rgb), .09);
+  background: var(--sb-well);
   box-shadow: inset 2px 0 0 var(--sb-gr);
 }
 
@@ -718,7 +737,7 @@
   font-size: 12px;
   transition: filter .12s ease, background .12s ease;
 }
-.sb-btn:hover:not(:disabled) { filter: brightness(1.08); }
+.sb-btn:hover:not(:disabled) { background: var(--sb-or-d); filter: none; }
 .sb-btn:disabled { opacity: .5; cursor: default; }
 .sb-btn-md {
   padding: 4px 12px; font-size: 12px; height: 28px;
@@ -835,11 +854,11 @@
 
 /* ── 设置：分区 / 表单 ───────────────────────────────── */
 /* 设置项都是短值，页面满宽时输入框会被拉到三分之一屏宽 */
-/* 自动化 / 界面并排，规则与自检通栏；窄屏退回单列 */
+/* 版面顺序即「自动化 · 界面」并排第一行，「推送」起通栏；窄屏退回单列 */
 .sb-settings {
   display: grid;
   grid-template-columns: minmax(0, 1.08fr) minmax(0, .92fr);
-  gap: 12px; align-items: start;
+  gap: 12px; align-items: stretch;
   max-width: 960px; margin: 0 auto;
 }
 .sb-panel--wide { grid-column: 1 / -1; }
@@ -863,6 +882,7 @@
   background: linear-gradient(90deg, var(--sb-accent), transparent 78%);
   opacity: .75;
 }
+/* 面板强调色统一跟主题：图标块、状态胶囊、开关、顶边渐变都吃 --sb-accent */
 .sb-panel--auto { --sb-accent: var(--sb-or); --sb-accent-rgb: var(--sb-or-rgb); }
 .sb-panel--ui { --sb-accent: var(--sb-cy); --sb-accent-rgb: var(--sb-cy-rgb); }
 .sb-panel--rules { --sb-accent: var(--sb-bl); --sb-accent-rgb: var(--sb-bl-rgb); }
@@ -912,6 +932,13 @@ select.sb-input option {
 }
 .sb-select { width: auto; max-width: 240px; }
 .sb-grid2 { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* 推送：两个选项左右并排，容器放不下两列（窄屏）就自动上下换行；
+   只有一个选项时（Whisparr 质量档案 / Motrix 提示）独占整行横向排满 */
+.sb-push-grid {
+  display: grid; gap: 10px; align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+}
+.sb-push-grid > :only-child { grid-column: 1 / -1; }
 .sb-field {
   display: flex; flex-direction: column; gap: 5px; min-width: 0;
   padding: 9px 11px;
@@ -976,6 +1003,8 @@ select.sb-input option {
 }
 .sb-check.is-ok { border-left-color: rgba(var(--sb-gr-rgb), .6); }
 .sb-check.is-bad { border-left-color: rgba(var(--sb-re-rgb), .7); }
+/* 中间态：这台机器判断不了（目录不在本机、测不到容量），别画成通过 */
+.sb-check.is-unk { border-left-color: rgba(var(--sb-ye-rgb), .55); }
 .sb-check-name { font-size: 12px; font-weight: 600; min-width: 128px; color: var(--sb-tx); }
 /* 宽屏与平板固定标签列：英文最长那条 "Write path (downloader side)"
    约 193px，留一点余量后各行的值正好从同一条竖线开始 */
@@ -1055,7 +1084,9 @@ select.sb-input option {
   border-color: rgba(var(--sb-accent-rgb), .35);
   background: var(--sb-hover);
 }
-.sb-toggle--row input[type="checkbox"] {
+/* 勾选框：.sb-toggle--row 里的裸 checkbox 与独立使用的 .sb-box 共用一套皮肤。
+   注意别叫 .sb-check —— 那是自检面板的行容器（下方 997 行）。 */
+.sb-toggle--row input[type="checkbox"], .sb-box {
   appearance: none; -webkit-appearance: none;
   position: relative; margin: 0; flex: 0 0 auto;
   width: 17px; height: 17px; border-radius: 5px;
@@ -1063,18 +1094,18 @@ select.sb-input option {
   cursor: pointer;
   transition: background .15s ease, border-color .15s ease;
 }
-.sb-toggle--row input[type="checkbox"]:hover { border-color: rgba(var(--sb-accent-rgb), .55); }
-.sb-toggle--row input[type="checkbox"]:checked {
+.sb-toggle--row input[type="checkbox"]:hover, .sb-box:hover { border-color: rgba(var(--sb-accent-rgb), .55); }
+.sb-toggle--row input[type="checkbox"]:checked, .sb-box:checked {
   background: rgba(var(--sb-accent-rgb), .85);
   border-color: rgba(var(--sb-accent-rgb), .85);
 }
-.sb-toggle--row input[type="checkbox"]:checked::after {
+.sb-toggle--row input[type="checkbox"]:checked::after, .sb-box:checked::after {
   content: ""; position: absolute; left: 5px; top: 1.5px;
   width: 4px; height: 8px;
   border: solid var(--sb-on); border-width: 0 2px 2px 0;
   transform: rotate(45deg);
 }
-.sb-toggle--row input[type="checkbox"]:focus-visible {
+.sb-toggle--row input[type="checkbox"]:focus-visible, .sb-box:focus-visible {
   outline: 2px solid rgba(var(--sb-accent-rgb), .6); outline-offset: 2px;
 }
 .sb-toggle-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -1320,17 +1351,16 @@ select.sb-input option {
 .modal-content.sb-test-content {
   --sb-tx: #c9c7c0; --sb-tx2: #97958d;
   --sb-line: rgba(255, 255, 255, .13);
-  --sb-gr: #a9ba5a; --sb-re: #e8705f;
-  background: #1e1d1b;
-  color: var(--sb-tx);
+  --sb-re: #e8705f;
+  background: var(--sb-opt-bg);
+  color: var(--sb-opt-fg);
   border: 1px solid rgba(255, 255, 255, .16);
   border-radius: 12px;
 }
 .modal-content.sb-test-content.is-light {
   --sb-tx: #45433e; --sb-tx2: #78766f;
   --sb-line: rgba(0, 0, 0, .15);
-  --sb-gr: #66800b; --sb-re: #af3029;
-  background: #fffdf7;
+  --sb-re: #af3029;
   border-color: rgba(0, 0, 0, .18);
 }
 .sb-test-content .modal-header {
@@ -1578,3 +1608,65 @@ select.sb-input option {
   .sb-tile .sb-score { max-height: 40px; }
 }
 
+/* 下载器不支持的那一格：标题在，值的位置只放一句说明，不给可点的控件 */
+.sb-unsupported {
+  font-size: 12px; color: var(--sb-tx3);
+  padding: 7px 0 2px;
+}
+
+/* 设置页里的模块列：全宽单列，模块各占一行（半宽会留一大片空白，
+   标签选择又需要横向空间）。 */
+.sb-stack { display: grid; gap: 10px; grid-template-columns: 1fr; }
+
+/* 推送标签：开关 + 搜索框 + 悬浮下拉。
+   列表不进卡片——几十个标签会把设置页整块撑长、还得滚回去找输入框；
+   改成一个贴着输入框的固定浮层，落点按可视区算（见 placeTags）。 */
+.sb-tagpick-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px;
+}
+/* 标题独立一行，搜索框与勾选框同一行：标题/输入框分别对齐左卡，勾选框贴右端 */
+.sb-tagpick-bar { display: flex; align-items: center; gap: 10px; }
+.sb-tagpick-bar .sb-tagpick-qwrap { flex: 1 1 auto; min-width: 0; }
+.sb-tagpick-sw { flex: 0 0 auto; display: flex; align-items: center; cursor: pointer; }
+.sb-tagpick-qwrap.is-off .sb-input { opacity: .55; cursor: default; }
+.sb-tagpick-picked.is-off { opacity: .55; pointer-events: none; }
+.sb-tagpick { display: flex; flex-direction: column; gap: 7px; margin-top: 7px; }
+.sb-tagpick-picked { gap: 5px; }
+.sb-tagpick-qwrap { position: relative; display: flex; align-items: center; }
+.sb-tagpick-qwrap .sb-input { padding-right: 30px; }
+.sb-tagpick-clear {
+  position: absolute; right: 5px; width: 20px; height: 20px;
+  display: flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 50%; background: none;
+  font-family: inherit; font-size: 15px; line-height: 1;
+  color: var(--sb-tx3); cursor: pointer;
+}
+.sb-tagpick-clear:hover { color: var(--sb-hi); background: rgba(var(--sb-or-rgb), .12); }
+
+/* 悬浮列表：固定定位 + 自身滚动，绝不把卡片撑高 */
+.sb-tagpop {
+  position: fixed; z-index: 1080; box-sizing: border-box;
+  display: flex; flex-direction: column;
+  padding: 4px; overflow-y: auto; overscroll-behavior: contain;
+  border: 1px solid var(--sb-line); border-radius: 10px;
+  background: var(--sb-opt-bg); color: var(--sb-opt-fg);
+  box-shadow: 0 14px 30px rgba(0, 0, 0, .44);
+}
+.sb-tagpop-list { display: flex; flex-direction: column; gap: 1px; }
+.sb-tagpick-row {
+  display: flex; align-items: center; gap: 7px;
+  font-family: inherit; font-size: 11.5px; line-height: 1.5;
+  padding: 5px 7px; border: 0; border-radius: 6px;
+  background: none; color: var(--sb-tx2);
+  text-align: left; cursor: pointer;
+}
+.sb-tagpick-row:hover, .sb-tagpick-row.is-act { background: rgba(var(--sb-or-rgb), .12); color: var(--sb-hi); }
+.sb-tagpick-row.is-on { color: var(--sb-or); }
+.sb-tagpick-tick {
+  width: 12px; flex: none; text-align: center;
+  font-size: 11px; color: var(--sb-or);
+}
+.sb-tagpick-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-tagpick-new { color: var(--sb-or); font-weight: 600; }
+.sb-tagpick-empty { padding: 7px; font-size: 11px; color: var(--sb-tx3); }

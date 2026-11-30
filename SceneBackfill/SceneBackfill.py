@@ -33,7 +33,8 @@ if hasattr(sys.stdin, "reconfigure"):
     sys.stdin.reconfigure(encoding="utf-8", errors="replace")
 
 PLUGIN_ID = "SceneBackfill"
-PLUGIN_VERSION = "1.2.0"
+DEFAULT_CATEGORY = "SceneBackfill"   # qB 分类的出厂值；设置里可改
+PLUGIN_VERSION = "1.2.1"
 VIDEO_EXT = (".mp4", ".mkv", ".wmv", ".avi", ".ts", ".m2ts", ".mov", ".flv", ".m4v")
 # Video containers plus disc images: the format rule is release-level, so ISO
 # has to be visible to it even though it is never selected as a video file.
@@ -157,6 +158,49 @@ def data_dir(ctx):
 
 def state_file(ctx):
     return os.path.join(data_dir(ctx), "state.json")
+
+
+def settings_path(ctx):
+    return os.path.join(data_dir(ctx), "settings.json")
+
+
+def load_settings(ctx):
+    """插件页自己的设置，落在 data 目录（与 state.json 同级、分文件）。
+    读不到就是默认值：不翻 config.yml、不做迁移。"""
+    out = {"whisparrProfile": "", "pushTags": [], "pushCategory": DEFAULT_CATEGORY,
+           "pushTagsOn": False}
+    try:
+        with open(settings_path(ctx), encoding="utf-8") as f:
+            d = json.load(f)
+    except Exception:
+        return out
+    if not isinstance(d, dict):
+        return out
+    out["whisparrProfile"] = str(d.get("whisparrProfile") or "").strip()
+    out["pushTags"] = push_tags(d.get("pushTags"))
+    out["pushCategory"] = str(d.get("pushCategory") or "").strip() or DEFAULT_CATEGORY
+    out["pushTagsOn"] = _as_bool(d.get("pushTagsOn"))
+    return out
+
+
+def save_settings(ctx, patch):
+    cur = load_settings(ctx)
+    if "whisparrProfile" in patch:
+        cur["whisparrProfile"] = str(patch.get("whisparrProfile") or "").strip()
+    if "pushTags" in patch:
+        cur["pushTags"] = push_tags(patch.get("pushTags"))
+    if "pushTagsOn" in patch:
+        cur["pushTagsOn"] = _as_bool(patch.get("pushTagsOn"))
+    if "pushCategory" in patch:
+        # 留空 = 回到出厂分类，不让用户把任务推进「无分类」
+        cur["pushCategory"] = str(patch.get("pushCategory") or "").strip() or DEFAULT_CATEGORY
+    path = settings_path(ctx)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cur, f, ensure_ascii=False, indent=2, sort_keys=True)
+        f.write("\n")
+    os.replace(tmp, path)
+    return cur
 
 
 def run_lock_path(ctx):
@@ -691,7 +735,37 @@ class QB:
         self.post("/api/v2/torrents/delete",
                   {"hashes": self._joined(h), "deleteFiles": "true" if delete_files else "false"})
 
-    def add_magnet(self, magnet, savepath, tags, stopped=True):
+    def tags(self):
+        """qB 现有的标签（Add torrent 之前给用户挑的那份列表）。"""
+        raw = self.api("/api/v2/torrents/tags") or "[]"
+        try:
+            out = json.loads(raw)
+        except ValueError:
+            return []
+        return sorted({str(t) for t in out if str(t).strip()})
+
+    def create_tags(self, names):
+        """qB 不会因为我们引用了一个新标签就持久化它——先建出来，
+        列表下次刷新才看得到。已存在的同名标签是幂等的。"""
+        names = [str(n).strip() for n in (names or []) if str(n).strip()]
+        if not names:
+            return []
+        self.post("/api/v2/torrents/createTags", {"tags": ",".join(names)})
+        return names
+
+    def ensure_category(self, category):
+        """qB 里没有这个分类就先建一个（同名、不绑保存路径）。
+        分类一旦绑了保存路径就会压过这里传的 savepath，所以只建空的。"""
+        cat = (category or "").strip()
+        if not cat:
+            return
+        try:
+            self.post("/api/v2/torrents/createCategory", {"category": cat})
+        except Exception:
+            pass
+
+    def add_magnet(self, magnet, savepath, tags, stopped=True,
+                   category=DEFAULT_CATEGORY):
         h = magnet_hash(magnet)
         if not h:
             # 之前这句只报「no infohash」，看不出到底是哪种串出了问题：
@@ -699,7 +773,8 @@ class QB:
             head = (magnet or "").strip()[:90]
             raise QBError(f"magnet has no infohash: {head}" if head else "magnet has no infohash")
         status, text, _ = self._req("/api/v2/torrents/add", data=urllib.parse.urlencode({
-            "urls": magnet, "savepath": savepath, "category": "SceneBackfill",
+            "urls": magnet, "savepath": savepath,
+            "category": category or DEFAULT_CATEGORY,
             "tags": tags, "stopped": "true" if stopped else "false"}).encode(),
             headers={"Content-Type": "application/x-www-form-urlencoded"})
         # 409 = same info hash already in the session; adopting it is the goal.
@@ -823,7 +898,8 @@ class Aria2:
                          [base64.b64encode(raw_bytes).decode(), [], opts])
         return str(gid)
 
-    def add_magnet(self, magnet, savepath, tags, stopped=True):
+    def add_magnet(self, magnet, savepath, tags, stopped=True,
+                   category=DEFAULT_CATEGORY):
         opts = {"pause": "false"}
         if savepath:
             opts["dir"] = savepath
@@ -1095,7 +1171,8 @@ class MotrixWeb:
                 % (c.get("reason") or "conflict", (": " + name) if name else ""))
         raise MotrixWebError("createTask: " + json.dumps(r)[:160])
 
-    def add_magnet(self, magnet, savepath, tags, stopped=True):
+    def add_magnet(self, magnet, savepath, tags, stopped=True,
+                   category=DEFAULT_CATEGORY):
         task = {"type": "bt", "payload": {"kind": "magnet", "uri": magnet},
                 "saveDir": savepath or self.save_dir or "/downloads"}
         return self._task_id(self._call("command:createTask", [task]) or {})
@@ -1219,9 +1296,11 @@ class WhisparrError(RuntimeError):
 
 
 class Whisparr:
-    def __init__(self, cfg):
+    def __init__(self, cfg, profile=""):
         base, key = whisparr_cfg(cfg)
         self.base, self.key = base, key
+        self.cfg = cfg
+        self.profile = str(profile or "").strip()
         self.version = ""
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -1331,7 +1410,16 @@ class Whisparr:
         profiles = self.profiles()
         if not profiles:
             raise WhisparrError("Whisparr has no quality profile")
-        profile = next((p for p in profiles if p["name"].lower() == "any"), profiles[0])
+        # 质量档案：设置里填了 id 或名字就用它；匹配不上（档案被删/改名）才按老规矩
+        # 退到 Any、再退到 id 最小的那个，不因为一次改名整条链路失败
+        want = self.profile
+        profile = None
+        if want:
+            profile = (next((p for p in profiles if str(p["id"]) == want), None) or
+                       next((p for p in profiles
+                             if str(p.get("name") or "").lower() == want.lower()), None))
+        if not profile:
+            profile = next((p for p in profiles if p["name"].lower() == "any"), profiles[0])
         payload = {
             "title": title or stash_id,
             "stashId": stash_id, "foreignId": stash_id,
@@ -1443,6 +1531,27 @@ def net_timeout(cfg, default=120):
     return max(10, min(600, v))
 
 
+def _as_bool(v):
+    if isinstance(v, bool):
+        return v
+    return str(v or "").strip().lower() in ("1", "true", "on", "yes")
+
+
+def push_tags(value):
+    """Tags to slap on every pushed torrent. qB joins them with commas; the
+    downloader keeps those labels, so this is the one place to group pushes.
+    Accepts the list stored in settings.json or a raw "a, b" string."""
+    raw = ", ".join(str(x) for x in value) if isinstance(value, (list, tuple)) else str(value or "")
+    out, seen = [], set()
+    for part in raw.replace("\uff0c", ",").split(","):
+        t = part.strip()
+        # 原样去重：qB 把 4K 和 4k 当成两个标签，折叠大小写会吃掉一个
+        if t and t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out
+
+
 def _drop_tag(qb, sid):
     """Best-effort: only the qB adapter has tags; aria2 has none."""
     fn = getattr(qb, "drop_tag", None)
@@ -1454,7 +1563,8 @@ def _drop_tag(qb, sid):
         pass
 
 
-def settings_view(cfg):
+def settings_view(cfg, local=None):
+    local = local or {"whisparrProfile": "", "pushTags": [], "pushCategory": DEFAULT_CATEGORY}
     return {
         "pipeline": pipeline_kind(cfg),
         "indexer": indexer_kind(cfg),
@@ -1466,6 +1576,10 @@ def settings_view(cfg):
         "downloaderKey": downloader_key(cfg),
         "whisparrUrl": whisparr_cfg(cfg)[0],
         "whisparrStashRoot": _settings_str(cfg, "whisparrStashRoot"),
+        "whisparrProfile": local.get("whisparrProfile") or "",
+        "pushTags": ", ".join(local.get("pushTags") or []),
+        "pushCategory": local.get("pushCategory") or DEFAULT_CATEGORY,
+        "pushTagsOn": bool(local.get("pushTagsOn")),
         "savePath": _settings_str(cfg, "savePath"),
         "stashPath": _settings_str(cfg, "stashPath"),
     }
@@ -2336,15 +2450,18 @@ def rank_score(code, date, cand, content, rules, want=""):
 
 def do_selftest(ctx):
     cfg = ctx.config()
-    s = settings_view(cfg)
+    s = settings_view(cfg, load_settings(ctx))
     if pipeline_kind(cfg) == "whisparr":
         return do_selftest_whisparr(ctx, cfg, s)
     checks = []
     disk = {}
 
-    def add(key, label_zh, label_en, ok, detail, hint=""):
+    def add(key, label_zh, label_en, ok, detail, hint="", unknown=False):
+        # 三态：ok / bad / unknown。unknown = 这台机器判断不了（比如目录不在本机），
+        # 前端画中间态，不要当成通过。ok 仍给 True，免得把总览打成「有问题」。
         checks.append({"key": key, "label": t_(ctx, label_zh, label_en),
-                       "ok": bool(ok), "detail": detail, "hint": hint})
+                       "ok": bool(ok), "state": "unknown" if unknown else ("ok" if ok else "bad"),
+                       "detail": detail, "hint": hint})
 
     # 1. 下载器
     qb_ver, qb_err, qb_hint = "", "", ""
@@ -2450,9 +2567,17 @@ def do_selftest(ctx):
             # 前端拿这两个数算「占总量多少」，别让它去解析上面的文字
             disk = {"free": int(du.free), "total": int(du.total)}
         except Exception:
-            add("space", "可用空间", "Free space", True, "-")
+            add("space", "可用空间", "Free space", True,
+                t_(ctx, "测不到剩余空间", "cannot measure"),
+                t_(ctx, "目录能读到但取不到容量，多半是挂载权限；不影响补档",
+                   "The folder is readable but its size is unavailable — usually a mount permission. Filling still works"),
+                unknown=True)
     else:
-        add("space", "可用空间", "Free space", True, "-")
+        add("space", "可用空间", "Free space", True,
+            t_(ctx, "无法判断", "cannot tell"),
+            t_(ctx, "本机看不到 Stash 侧下载目录，剩余空间由下载器自己保证",
+               "The Stash-side download folder is not visible on this machine; the downloader enforces free space"),
+            unknown=True)
 
     # 5. 索引器：caps / indexer 列表是最便宜的一次请求，不用占搜索配额
     if indexer_mode(cfg) == "none":
@@ -2498,9 +2623,12 @@ def do_selftest_whisparr(ctx, cfg, s):
     disk = {}
     ver = ""
 
-    def add(key, label_zh, label_en, ok, detail, hint=""):
+    def add(key, label_zh, label_en, ok, detail, hint="", unknown=False):
+        # 三态：ok / bad / unknown。unknown = 这台机器判断不了（比如目录不在本机），
+        # 前端画中间态，不要当成通过。ok 仍给 True，免得把总览打成「有问题」。
         checks.append({"key": key, "label": t_(ctx, label_zh, label_en),
-                       "ok": bool(ok), "detail": detail, "hint": hint})
+                       "ok": bool(ok), "state": "unknown" if unknown else ("ok" if ok else "bad"),
+                       "detail": detail, "hint": hint})
 
     W = Whisparr(cfg)
     try:
@@ -2547,11 +2675,19 @@ def do_selftest_whisparr(ctx, cfg, s):
             disk = {"free": int(du.free), "total": int(du.total)}
             add("space", "可用空间", "Free space", True, human_size(du.free))
         except Exception:
-            add("space", "可用空间", "Free space", True, "-")
+            add("space", "可用空间", "Free space", True,
+                t_(ctx, "测不到剩余空间", "cannot measure"),
+                t_(ctx, "根目录能读到但取不到容量，多半是挂载权限；不影响补档",
+                   "The root folder is readable but its size is unavailable — usually a mount permission. Filling still works"),
+                unknown=True)
     else:
         add("libraryPath", "库路径", "Library path", False,
             t_(ctx, "根目录不可用", "root folder unavailable"))
-        add("space", "可用空间", "Free space", True, "-")
+        add("space", "可用空间", "Free space", True,
+            t_(ctx, "无法判断", "cannot tell"),
+            t_(ctx, "Whisparr 根目录不可用，测不到它那台机器的剩余空间",
+               "The Whisparr root folder is unavailable, so its free space cannot be read"),
+            unknown=True)
 
     try:
         names = W.indexers()
@@ -3501,7 +3637,7 @@ def push_scene(ctx, st, sid, idx, file_index=""):
     if pipeline_kind(ctx.config()) == "whisparr":
         return whisparr_push_scene(ctx, st, sid)
     cfg = ctx.config()
-    s = settings_view(cfg)
+    s = settings_view(cfg, load_settings(ctx))
     rec = st["scenes"].get(sid) or {}
     cands = rec.get("candidates") or []
     if idx < 0 or idx >= len(cands):
@@ -3537,8 +3673,11 @@ def push_scene(ctx, st, sid, idx, file_index=""):
     savepath = s["savePath"] or "/downloads"
     # No per-scene tag: qB keeps tag definitions forever, so one per scene left
     # a hundred unused labels behind after a hundred downloads. The category
-    # already groups these tasks.
-    tags = ""
+    # already groups these tasks; a user-set tag list is the opt-in alternative.
+    tags = ",".join(push_tags(s["pushTags"])) if s.get("pushTagsOn") else ""
+    category = (s.get("pushCategory") or "").strip() or DEFAULT_CATEGORY
+    if hasattr(qb, "ensure_category"):
+        qb.ensure_category(category)
     rules = get_rules(st)
     kept = []
     if torrent_bytes:
@@ -3558,14 +3697,14 @@ def push_scene(ctx, st, sid, idx, file_index=""):
             note = meta["note"]
         names = {n for n, _ in kept}
         selected = [i for i, (p, _) in enumerate(entries) if p in names]
-        h = qb.add_torrent(torrent_bytes, cand["title"], savepath, "SceneBackfill",
+        h = qb.add_torrent(torrent_bytes, cand["title"], savepath, category,
                            tags, stopped=True, selected=selected)
         picked = (kept[0][0] if len(kept) == 1 else
                   ("all" if not kept else f"{len(kept)} files"))
         picked_size = sum(n for _, n in kept)
         qb.start(h)
     else:
-        h = qb.add_magnet(magnet, savepath, tags)
+        h = qb.add_magnet(magnet, savepath, tags, category=category)
         picked, picked_size, note = "magnet", 0, ""
 
     rec["chosen"] = {
@@ -4070,7 +4209,7 @@ def _import_bulk(ctx, ids):
             return {"ok": True, "count": ok, "failed": job["failed"]}
 
         cfg = ctx.config()
-        s = settings_view(cfg)
+        s = settings_view(cfg, load_settings(ctx))
         qb = make_downloader(cfg)
         qb.login()
 
@@ -4142,7 +4281,7 @@ def import_scene(ctx, st, sid):
     if pipeline_kind(ctx.config()) == "whisparr":
         return import_scene_whisparr(ctx, st, sid)
     cfg = ctx.config()
-    s = settings_view(cfg)
+    s = settings_view(cfg, load_settings(ctx))
     rec = st["scenes"].get(sid) or {}
     h = ((rec.get("chosen") or {}).get("hash") or "").lower()
     qb = make_downloader(cfg)
@@ -4724,7 +4863,7 @@ def whisparr_push_scene(ctx, st, sid):
     if not xid:
         raise RuntimeError(t_(ctx, "这条场景没有 StashDB ID，Whisparr 认不出",
                               "This scene has no StashDB ID, Whisparr cannot match it"))
-    W = Whisparr(ctx.config())
+    W = Whisparr(ctx.config(), load_settings(ctx)["whisparrProfile"])
     W.login()
     movie = W.add_scene(xid, rec.get("title") or rec.get("code") or "",
                         rec.get("date") or "")
@@ -5126,7 +5265,96 @@ def _torrent_whisparr(ctx, st):
     raise RuntimeError("unknown action: " + action)
 
 
+def do_settings(ctx):
+    """Settings page: the yml values plus Whisparr's own profile list, so the
+    picker never hardcodes 720p/1080p names that Whisparr may have renamed."""
+    cfg = ctx.config()
+    out = settings_view(cfg, load_settings(ctx))
+    out["profiles"] = []
+    # self 模式下不拉档案：那一项本来就不显示，白连一次 Whisparr 只会在日志里
+    # 留一条连不上的报错。
+    if pipeline_kind(cfg) == "whisparr":
+        try:
+            out["profiles"] = Whisparr(cfg).profiles()
+        except Exception as e:
+            out["profilesError"] = _safe_text(str(e))[:160]
+    return out
+
+
+def do_settings_update(ctx):
+    """保存插件设置：只动 data/settings.json，不碰 config.yml。
+
+    两种入参：单键 `{key, value}`（旧口径，仍可用），或批量
+    `{values: {pushCategory: "x", pushTags: "a, b", pushTagsOn: true}}`——
+    插件页的「推送」面板现在是一个保存按钮一次写三项，批量走一次写盘。"""
+    args = ctx.args or {}
+    keys = ("whisparrProfile", "pushTags", "pushCategory", "pushTagsOn")
+    if isinstance(args.get("values"), dict):
+        patch = {}
+        for k, v in (args.get("values") or {}).items():
+            if k not in keys:
+                raise RuntimeError("unknown setting: %s" % k)
+            patch[k] = v
+    else:
+        key = args.get("key")
+        if key not in keys:
+            raise RuntimeError("unknown setting: %s" % key)
+        patch = {key: args.get("value")}
+    cur = save_settings(ctx, patch)
+    return {"ok": True, "settings": {"whisparrProfile": cur["whisparrProfile"],
+                                    "pushTags": ", ".join(cur["pushTags"]),
+                                    "pushCategory": cur["pushCategory"],
+                                    "pushTagsOn": cur["pushTagsOn"]}}
+
+
+def do_qb_tags(ctx):
+    """设置页的标签下拉：只对 qB 有意义。"""
+    cfg = ctx.config()
+    if downloader_kind(cfg) != "qb":
+        return {"supported": False, "tags": []}
+    try:
+        qb = QB(cfg)
+        qb.login()
+        return {"supported": True, "tags": qb.tags()}
+    except Exception as e:
+        return {"supported": True, "tags": [], "error": _safe_text(str(e))[:160]}
+
+
+def do_qb_tag_create(ctx):
+    """在 qB 里新建标签（用户在搜索框里敲了一个库里没有的名字）。"""
+    cfg = ctx.config()
+    name = str((ctx.args or {}).get("name") or "").strip()
+    if not name:
+        raise RuntimeError("empty tag")
+    if downloader_kind(cfg) != "qb":
+        raise RuntimeError("qBittorrent only")
+    qb = QB(cfg)
+    qb.login()
+    qb.create_tags([name])
+    return {"ok": True, "tags": qb.tags()}
+
+
+def do_bootstrap(ctx):
+    """一次子进程拿回三份纯本地读：控制项、规则、推送设置。
+
+    Stash 每个 op 都要新起一个 Python 进程（实测冷启动 0.4~0.5s），页面挂载时
+    这几份数据原来要发三次，合并成一次能把首访的空等砍掉一半左右。这里刻意
+    只做本地读：Whisparr 的档案列表和 qB 的标签都要连网，仍由前端进设置页时
+    各自去取（`settingsProfiles: False` 就是告诉前端这一份没有档案）。"""
+    out = {"control": do_control(ctx), "rules": do_rules(ctx)}
+    st = settings_view(ctx.config(), load_settings(ctx))
+    st["profiles"] = []
+    out["settings"] = st
+    out["settingsProfiles"] = False
+    return out
+
+
 OPS = {
+    "bootstrap": do_bootstrap,
+    "settings": do_settings,
+    "qb_tags": do_qb_tags,
+    "qb_tag_create": do_qb_tag_create,
+    "settings_update": do_settings_update,
     "selftest": do_selftest,
     "capture": do_capture,
     "badge": do_badge,

@@ -125,7 +125,11 @@
       const dark = lum(bg) < lum(tx) || (lum(bg) < 0.18 && contrast(bg, tx) < 3);
       if (contrast(tx, bg) < 4.5) tx = dark ? "#F5F8FA" : "#1C2127";
       let ui = hex(over(pick(s.surface, parse(s.bg) ? bg : STASH.surface), bg));
-      if (contrast(ui, bg) < 1.04 || contrast(ui, bg) > 3 || (dark ? lum(ui) < lum(bg) : false)) ui = mix(bg, tx, dark ? 0.07 : 0.035);
+      // 面比页面底亮出半档就弃用面、直接吃页底（2026-11-30）：Stash 默认主题的面是
+      // #30404D、页面底 #202B33，拿面当面板底大面积铺开会明显发亮。先判 1.35，
+      // 只有面与底真的接近（带色调主题，1.35 以内）才进下面 1.04–3 的 mix 护栏。
+      if (contrast(ui, bg) > 1.35) ui = bg;
+      else if (contrast(ui, bg) < 1.04 || contrast(ui, bg) > 3 || (dark ? lum(ui) < lum(bg) : false)) ui = mix(bg, tx, dark ? 0.07 : 0.035);
       if (!dark && contrast(ui, bg) < 1.04) ui = bg;
       const t = { bg, ui, tx };
       t.bg2 = dark ? mix(bg, ui, 0.5) : mix(ui, tx, 0.04);
@@ -210,6 +214,9 @@
       box.style.cssText = "position:absolute;left:-9999px;top:0;width:10px;height:10px;visibility:hidden;pointer-events:none";
       box.innerHTML = '<div class="scene-card card"><div class="card"><span class="text-muted">x</span><button type="button" class="btn btn-primary">x</button></div></div>';
       b.appendChild(box);
+      // 令牌与按钮的两条边色都要在探针拆掉前读到：主题把 --accent 这类自定义属性
+      // 挂在 body 上（Refract），探针在 body 里能继承到，直接读 html 会读空。
+      const probe = {};
       try {
         const shell = box.firstChild, card = shell.firstChild, c = cs(card), sh = cs(shell);
         // 表面色优先取 .scene-card.card：主题常把卡片改成「半透明白铺在页面上」，
@@ -220,32 +227,52 @@
         if (parseFloat(c.borderTopWidth) > 0) out.border = c.borderTopColor;
         else if (parseFloat(sh.borderTopWidth) > 0) out.border = sh.borderTopColor;
         out.muted = cs(card.firstChild).color;
-        out.primary = cs(card.lastChild).backgroundColor;
+        const btnCS = cs(card.lastChild);
+        out.primary = btnCS.backgroundColor;
         if (c.color) out.text = c.color;
+        const tcs = cs(box), tok = (n) => (tcs.getPropertyValue(n) || "").trim();
+        probe.accent = tok("--accent");
+        probe.accentRgb = tok("--accent-rgb");
+        probe.accentBright = tok("--accent-bright");
+        probe.accentInk = tok("--accent-ink");
+        probe.btnBorder = btnCS.borderTopColor;
+        probe.btnText = btnCS.color;
       } finally { box.remove(); }
-      // 主色 = 主题真正画出来的强调色，两条来源按优先级：
+      // 主色 = 主题真正画出来的强调色，三条来源按优先级：
       //   1) 主按钮是「亮底深字」的反相按钮 —— 底色本身就是强调色。sticky 的
       //      .btn-primary 是 rgba(255,255,255,.92) + color:var(--bg-0)，即把
       //      页面底色镂空在白色上；它的 --accent 作者标注了 "not used yet"，
       //      取它会拿到页面上根本不存在的橘红。所以反相按钮优先。
-      //   2) 否则取 --accent / --accent-rgb（Refract）。它主按钮底是半透明
-      //      --accent-tint，直接采下来又淡又灰（2026-11-29）。
-      //   3) 都没有才退回按钮底色。
+      //   2) 主按钮是淡色块（Refract 的 rgba(accent,.12)）：底色叠到页面底上只剩
+      //      中性灰，改从令牌 / 描边 / 字色里挑第一个真带彩且读得清的（2026-11-30）。
+      //   3) 其余实心按钮：有 --accent 就用它，否则退回按钮底色。
       try {
-        const accent = (cs(b).getPropertyValue("--accent") || cs(h).getPropertyValue("--accent") || "").trim();
-        const accentRgb = (cs(b).getPropertyValue("--accent-rgb") || cs(h).getPropertyValue("--accent-rgb") || "").trim();
-        const accentC = parse(accent) ? accent
-          : /^\d{1,3}[\s,]+\d{1,3}[\s,]+\d{1,3}$/.test(accentRgb) ? "rgb(" + accentRgb + ")" : null;
         // surface 可能是半透明的（sticky 的卡片是 rgba(255,255,255,.04)），
         // 直接拿来算亮度会得到 1.0，反相按钮判定就失效了。有效表面要 over 到页面底上。
         const bgRef = out.bg || STASH.bg;
         const shellBg = out.surface ? hex(over(out.surface, bgRef)) : bgRef;
         const btnC = out.primary ? hex(over(out.primary, shellBg)) : null;
         const satOf = (v) => { const c = parse(v); if (!c) return 0; const mx = Math.max(c[0], c[1], c[2]), mn = Math.min(c[0], c[1], c[2]); return mx ? (mx - mn) / mx : 0; };
+        // 彩度（0 是纯灰）：与 satOf 不是一回事——淡粉饱和度不低但彩度也低
+        const chromaOf = (v) => { const c = parse(v); if (!c) return 0; const mx = Math.max(c[0], c[1], c[2]), mn = Math.min(c[0], c[1], c[2]); return (mx - mn) / 255; };
         // 反相按钮只出现在暗色页面上（白纸片 + 镂空字）；浅色页面上的亮按钮不适用
         const reverse = !!(btnC && lum(bgRef) < 0.4 && lum(btnC) >= 0.62 && satOf(btnC) < 0.3);
+        const accentRgbC = /^\d{1,3}[\s,]+\d{1,3}[\s,]+\d{1,3}$/.test(probe.accentRgb) ? "rgb(" + probe.accentRgb + ")" : null;
+        const accentC = parse(probe.accent) ? probe.accent : accentRgbC;
+        const pRaw = parse(out.primary);
+        const tinted = !!(pRaw && pRaw[3] > 0 && pRaw[3] < 0.6);
         if (reverse) out.primary = btnC;
-        else if (accentC) out.primary = accentC;
+        else if (tinted) {
+          const cands = [probe.accent, accentRgbC, probe.accentBright, probe.accentInk, probe.btnBorder, probe.btnText];
+          let picked = null;
+          for (let i = 0; i < cands.length && !picked; i++) {
+            const c = cands[i], p = parse(c);
+            if (!p || !(p[3] > 0.5)) continue;
+            const shown = hex(over(c, bgRef));
+            if (chromaOf(shown) >= 0.15 && contrast(shown, bgRef) >= 1.8) picked = shown;
+          }
+          out.primary = picked || btnC;
+        } else if (accentC) out.primary = accentC;
         else if (btnC) out.primary = btnC;
       } catch (_) {}
       return out;

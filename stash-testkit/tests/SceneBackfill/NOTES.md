@@ -41,7 +41,7 @@ python stash-testkit/ui_probe.py --path /plugins/SceneBackfill \
 
 - **入库只认自己那次扫描**：手工扫描、手工把文件搬到库里别处，都不会合并也不会自愈，结果是库里两个同 `stash_id` 场景、原场景永远 `file_count=0`（各路径的完整后果见 [SEMANTICS.md](SEMANTICS.md)）。
 - **数据目录是 `plugin-data`（连字符）**：写成 `plugin_data` 会凭空多出第二个目录，两边的 state 各写各的。
-- **`configurePlugin` 是整体替换**：只传一个键会把其余设置全清空（qB 密码这类不可恢复）→ 读出整份、改一项、整份回传。
+- **改插件配置走 `stash-testkit/set_plugin_config.py`**：`configurePlugin` 是整体替换，只传一个键会清空其余设置（qB 密码这类不可恢复）；脚本读整份 → 合并 → 整份回传 → 回读校验。
 - **布尔 `false` 参数会被当成"没传"**：后端写 `str(args.get(k,"") or "")` 时 `False or ""` 得空串，开关只能开不能关。
 - **页面和守护同时写 `state.json`**：tick 拿的是开场快照，整份写回会盖掉页面刚存的开关/规则 → 按顶层键分工（scenes/control/rules），写前重读。
 - **守护进程没有 apikey**：`runPluginOperation` 不保证下发，退回读 `config.yml` 的 `api_key`；自检也必须走同一个函数，否则"实际能连、界面报红"。

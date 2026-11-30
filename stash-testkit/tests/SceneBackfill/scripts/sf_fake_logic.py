@@ -395,6 +395,202 @@ def case_progress(sf):
         box.close()
 
 
+def case_push_settings(sf):
+    """推送标签解析 + 设置落 data 目录 + Whisparr 质量档案选择"""
+    real_ws = sf.Whisparr
+    root = tempfile.mkdtemp()
+    try:
+        got = sf.push_tags(" a, b ,, A，c ")
+        # qB 视 4K / 4k 为两个标签：折叠大小写会把用户挑的标签吃掉一个
+        check("pushTags 逗号/全角/原样去重", got == ["a", "b", "A", "c"], repr(got))
+        check("pushTags 数组直通", sf.push_tags(["x", " X ", " y "]) == ["x", "X", "y"], "")
+        check("pushTags 空值", sf.push_tags([]) == [] and sf.push_tags("") == [], "")
+
+        ctx = FakeCtx(root)
+        check("设置默认值", sf.load_settings(ctx) == {"whisparrProfile": "", "pushTags": [],
+                                                    "pushCategory": "SceneBackfill",
+                                                    "pushTagsOn": False},
+              json.dumps(sf.load_settings(ctx)))
+        sf.save_settings(ctx, {"pushTags": " a, b,a ", "whisparrProfile": " 4 "})
+        got = sf.load_settings(ctx)
+        check("设置落盘并读回", got["whisparrProfile"] == "4" and got["pushTags"] == ["a", "b"],
+              json.dumps(got))
+        path = sf.settings_path(ctx)
+        check("落在 data 目录 settings.json",
+              path.replace("\\", "/").endswith("/plugin-data/SceneBackfill/settings.json")
+              and os.path.isfile(path), path)
+        check("不往 config.yml 写", not os.path.isfile(os.path.join(root, "config.yml")), "")
+
+        ctx2 = FakeCtx(root, args={"key": "whisparrProfile", "value": "7"})
+        out = sf.do_settings_update(ctx2)
+        check("settings_update 单键保存",
+              out["settings"]["whisparrProfile"] == "7" and out["settings"]["pushTags"] == "a, b",
+              json.dumps(out["settings"]))
+        bad = FakeCtx(root, args={"key": "savePath", "value": "/x"})
+        try:
+            sf.do_settings_update(bad)
+            check("settings_update 拒未知键", False, "")
+        except RuntimeError:
+            check("settings_update 拒未知键", True, "")
+
+        class Fake(real_ws):
+            def profiles(self):
+                return [{"id": 1, "name": "Any"}, {"id": 4, "name": "1080p WEB"}]
+
+            def find(self, sid):
+                return None
+
+            def roots(self):
+                return ["/media"]
+
+            def _call(self, method, path, params=None, body=None, timeout=25):
+                self.sent = body
+                return {"id": 9}
+
+        sf.Whisparr = Fake
+        picks = {}
+        for want in ("4", "1080p web", "", "gone"):
+            w = Fake({"whisparrUrl": "http://x", "whisparrApiKey": "k"}, want)
+            w.add_scene("s")
+            picks[want or "-"] = w.sent["qualityProfileId"]
+        check("质量档案按 id / 名字 / 回退 Any",
+              picks["4"] == 4 and picks["1080p web"] == 4 and picks["-"] == 1 and picks["gone"] == 1,
+              json.dumps(picks))
+
+        view = sf.settings_view({"pipeline": "self"},
+                                {"whisparrProfile": "4", "pushTags": ["x", "y"]})
+        check("settings_view 带两项设置",
+              view.get("pushTags") == "x, y" and view.get("whisparrProfile") == "4",
+              json.dumps({k: view.get(k) for k in ("pushTags", "whisparrProfile")}))
+
+        # 分类：可改、可清空回默认
+        sf.save_settings(ctx, {"pushCategory": " adult/stash "})
+        check("分类落盘", sf.load_settings(ctx)["pushCategory"] == "adult/stash", "")
+        sf.save_settings(ctx, {"pushCategory": "   "})
+        check("分类清空回默认", sf.load_settings(ctx)["pushCategory"] == "SceneBackfill", "")
+        check("settings_view 带分类",
+              sf.settings_view({}, sf.load_settings(ctx)).get("pushCategory") == "SceneBackfill", "")
+
+        class FakeQB:
+            version = "v5.0.0"
+
+            def __init__(self):
+                self.calls = []
+
+            def login(self):
+                return self.version
+
+            def ensure_category(self, cat):
+                self.calls.append(("cat", cat))
+
+            def add_magnet(self, magnet, savepath, tags, stopped=True, category=""):
+                self.calls.append(("add", category, tags))
+                return "deadbeef"
+
+        qb = FakeQB()
+        qb.ensure_category("adult/stash")
+        qb.add_magnet("magnet:?xt=urn:btih:deadbeef", "/dl", "a,b", category="adult/stash")
+        check("分类传给下载器", qb.calls == [("cat", "adult/stash"),
+                                            ("add", "adult/stash", "a,b")], json.dumps(qb.calls))
+
+        # ── 推送标签：开关决定带不带；标签列表只对 qB 有意义 ──
+        sf.save_settings(ctx, {"pushTags": "4K, 中字", "pushTagsOn": True})
+        st = sf.load_settings(ctx)
+        check("开关落盘为 True", st["pushTagsOn"] is True, json.dumps(st))
+        check("标签原样保留（区分大小写）", st["pushTags"] == ["4K", "中字"],
+              json.dumps(st["pushTags"]))
+        sf.save_settings(ctx, {"pushTagsOn": "off"})
+        check("开关接受字符串 false", sf.load_settings(ctx)["pushTagsOn"] is False, "")
+        check("_as_bool 认得 true/1/on",
+              sf._as_bool("TRUE") and sf._as_bool(1) and sf._as_bool("on")
+              and not sf._as_bool("no") and not sf._as_bool(None), "")
+
+        ctx3 = FakeCtx(root, args={"key": "pushTagsOn", "value": True})
+        out3 = sf.do_settings_update(ctx3)
+        check("settings_update 存开关", out3["settings"]["pushTagsOn"] is True,
+              json.dumps(out3["settings"]))
+
+        # 关着的时候即便有标签也不传
+        def shipped_tags():
+            v = sf.settings_view({}, sf.load_settings(ctx))
+            return ",".join(sf.push_tags(v["pushTags"])) if v.get("pushTagsOn") else ""
+
+        sf.save_settings(ctx, {"pushTags": "4K", "pushTagsOn": False})
+        check("开关关闭则不传标签", shipped_tags() == "", repr(shipped_tags()))
+        sf.save_settings(ctx, {"pushTagsOn": True})
+        check("开关开启则传标签", shipped_tags() == "4K", repr(shipped_tags()))
+        # 勾了开关但一个标签都没选：走通，等价于不打标签（不能拼出空 comtag 或报错）
+        sf.save_settings(ctx, {"pushTags": [], "pushTagsOn": True})
+        check("勾着但没标签 → 不传标签", shipped_tags() == "", repr(shipped_tags()))
+
+        # 插件页「推送」改成一个保存按钮：三项一次批量写（values: {...}）
+        ctxb = FakeCtx(root, args={"values": {"pushCategory": "SB2", "pushTags": "4K, VR",
+                                             "pushTagsOn": True}})
+        outb = sf.do_settings_update(ctxb)
+        check("settings_update 批量保存三项",
+              outb["settings"]["pushCategory"] == "SB2" and outb["settings"]["pushTags"] == "4K, VR"
+              and outb["settings"]["pushTagsOn"] is True, json.dumps(outb["settings"]))
+        ctxc = FakeCtx(root, args={"values": {"pushCategory": ""}})
+        check("批量里分类留空仍回默认",
+              sf.do_settings_update(ctxc)["settings"]["pushCategory"] == "SceneBackfill", "")
+        try:
+            sf.do_settings_update(FakeCtx(root, args={"values": {"savePath": "/x"}}))
+            check("批量入参也拒未知键", False, "")
+        except RuntimeError:
+            check("批量入参也拒未知键", True, "")
+
+        # Motrix 没有标签接口：qb_tags 回 supported=False，不抛错
+        mot = {"downloader": "motrix"}
+        got = sf.do_qb_tags(type("C", (), {"config": lambda self: mot, "args": {}})())
+        check("qb_tags 对 Motrix 不支持", got == {"supported": False, "tags": []}, json.dumps(got))
+
+        # 瘦 bootstrap：一个 op 回三份纯本地读，且不掺要连网的 Whisparr 档案
+        gotb = sf.do_bootstrap(FakeCtx(root, args={}))
+        check("bootstrap 回三份本地读",
+              sorted(k for k in gotb if k != "settingsProfiles")
+              == ["control", "rules", "settings"],
+              json.dumps(sorted(gotb.keys())))
+        check("bootstrap 不拉 Whisparr 档案",
+              gotb["settings"].get("profiles") == [] and gotb.get("settingsProfiles") is False,
+              repr(gotb.get("settingsProfiles")))
+    finally:
+        sf.Whisparr = real_ws
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def case_checks_state(sf):
+    """自检的「判断不了」必须是中间态（state=unknown），不能画成通过。"""
+    root = tempfile.mkdtemp(prefix="sf-checks-")
+    real_mk = sf.make_downloader
+    qb = FakeQB()
+    qb.base = "http://127.0.0.1:8090"
+    sf.make_downloader = lambda cfg: qb
+    try:
+        cfg = {"downloader": "qb", "downloaderUrl": "http://127.0.0.1:8090",
+               "savePath": "/downloads", "stashPath": os.path.join(root, "nope")}
+        out = sf.do_selftest(FakeCtx(root, args={}, cfg=cfg))
+        space = [c for c in out["checks"] if c["key"] == "space"][0]
+        check("看不到下载目录 → 可用空间是中间态",
+              space.get("state") == "unknown" and space["ok"] is True
+              and space.get("hint"), json.dumps(space, ensure_ascii=False)[:120])
+        check("中间态不把总览打成失败",
+              all(c["ok"] for c in out["checks"] if c["key"] in ("qb", "savePath", "space")),
+              json.dumps([(c["key"], c["ok"]) for c in out["checks"]]))
+
+        cfg2 = dict(cfg, stashPath=root)
+        out2 = sf.do_selftest(FakeCtx(root, args={}, cfg=cfg2))
+        space2 = [c for c in out2["checks"] if c["key"] == "space"][0]
+        check("目录可测 → 可用空间是 ok 且无 hint",
+              space2.get("state") == "ok" and space2["ok"] is True and not space2.get("hint"),
+              json.dumps(space2, ensure_ascii=False)[:120])
+
+        bad = [c for c in out["checks"] if c["key"] == "downloadPath"][0]
+        check("真失败仍是 bad", bad.get("state") == "bad" and bad["ok"] is False, "")
+    finally:
+        sf.make_downloader = real_mk
+        shutil.rmtree(root, ignore_errors=True)
+
+
 CASES = [
     ("clearfail", case_clearfail),
     ("clearfail-ids", case_clearfail_ids),
@@ -404,6 +600,8 @@ CASES = [
     ("remove-missing", case_remove_missing),
     ("remove-multi", case_remove_multi),
     ("progress", case_progress),
+    ("push-settings", case_push_settings),
+    ("checks-state", case_checks_state),
 ]
 
 

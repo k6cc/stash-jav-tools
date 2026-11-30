@@ -27,13 +27,14 @@
 | 测 tagCreate 兜底真库端到端 | `tests/nfoSceneParser/scripts/test_tag_create_fallback_live.py` | 自动挑候选源名，测完自清理 |
 | **部署/更新插件并校验版本** | `deploy_plugin.py` | `python deploy_plugin.py E:/Temp/stash-jav-tools/SceneBackfill --in-place`（覆盖文件 → reloadPlugins → 轮询 version；同 id 旧副本会报警）。从插件源安装的插件必须加 `--in-place`，删目录会被 Stash 当成卸载，检查更新失效 |
 | 跑任意插件 op（参数复杂时必用） | `plugin_op.py` | `python plugin_op.py SceneBackfill '{"mode":"capture","lang":"zh"}'`（或 `--file args.json`；`--raw` 看 errors） |
+| **改插件配置 / 临时切模式测试**（别手搓 `configurePlugin`） | `set_plugin_config.py` | `python set_plugin_config.py SceneBackfill --dump` 看整份；`... SceneBackfill pipeline=whisparr` 改一项（其余原样回传 + 回读校验）；`--unset pipeline` 还原；`--dry-run` 只看差异。默认拒绝键数变少的写入 |
 | 改插件状态做 UI 验证前存/还原 | `state_snapshot.py` | `snap` → 测 → `restore`（先停守护，否则 90 s 内被整份覆盖） |
 | 多视口 UI 回归（对齐/列数/换行/横向溢出） | `ui_probe.py` | `python ui_probe.py --path /plugins/SceneBackfill --selector ".sb-check-name" --sizes 345,390,768,860,1024` |
 | **测主题适配前确认当前主题**（名字/变体/底色变量） | `page_theme.py` | `python page_theme.py`（先起 9222；`--path` / `--vsize` 可选，`--json` 出机读版）。主题会在两次实测之间被换掉，别据「取色不对」直接下结论 |
 | 给某个控件/弹窗截图（只截目标，不整页，避封面审核） | `shot_clip.py` | `python shot_clip.py --js prep.js --sel ".ssd-dp-fields-modal" --out E:/Temp/x.png --path /plugins/stashDiscover --vsize 1400x900`（先起 9222） |
 | 发版前查死代码（CSS 类 / CSS 变量 / JS 函数，只报候选） | `scan_dead_refs.py` | `python scan_dead_refs.py --plugin stashDiscover`（拼接类名与 IIFE 命名会误报，删前搜前缀确认） |
 | SceneBackfill 发版前一键验收（只读） | `tests/SceneBackfill/scripts/sf_verify.py` | `python sf_verify.py`（selftest + 规则回读 + 下载器连接 + 守护心跳 + state 巡检；`--with-worker-start` 可拉起守护） |
-| 量列表行/徽章盒模型（只读，不截图） | `tests/SceneBackfill/scripts/sf_probe.py` | `python sf_probe.py rows --tab 下载 --sizes 1575,1000,760`（每行徽章文本 + 五栏左右缘 + 行高 + clip）；`chips` 看设置页选中态、`pending` 看待处理/入库行、`title-compare` 比列表与卡片字体、`appurl` 验反代子路径（只要 node） |
+| 量列表行/徽章盒模型（只读，不截图） | `tests/SceneBackfill/scripts/sf_probe.py` | `python sf_probe.py rows --tab 下载 --sizes 1575,1000,760`（每行徽章文本 + 五栏左右缘 + 行高 + clip）；`chips` 看设置页选中态、`pending` 看待处理/入库行、`nav` 看导航角标与主题接管、`title-compare` 比列表与卡片字体、`appurl` 验反代子路径（只要 node） |
 | tagMerge 映射维护/校验 | `tests/tagMerge/scripts/` | `tagmap_norm.py` / `tagmap_verify.py` / `tagmap_scrape_defs.py`（用法见 `tests/tagMerge/SCRIPTS.md`） |
 | 探 javstash 某番号/演员 | `tests/javstashAutofill/scripts/probe_javstash.py` | `python probe_javstash.py --code T38-072` / `--performer 三上悠亜` / `--fetch <uuid>` |
 | 诊断某番号为何没进 binge 首页热门 | `tests/binge/scripts/probe_trending_filter.py` | `python probe_trending_filter.py [番号] [lookback天数]`（模拟前端过滤链，逐条打印 SKIP 原因） |

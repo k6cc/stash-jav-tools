@@ -109,7 +109,7 @@ stash-testkit/
 - **注入到设置页的弹窗，点击会沿 React 树冒泡回注入点**：`Modal` / `createPortal` 只把 DOM 挂到 body，React 父节点仍是按钮所在的 `SettingGroup`，而卡片头是折叠开关 → 点弹窗任意位置都会把设置展开/收起。修法：在弹窗子树根（Header/Body/Footer）的 `onClick` + `onMouseDown` 上 `stopPropagation`；只换挂载点没用（实测卡片高度 132 → 1338，修后三次点击均 132）。
 - **拖拽出弹窗再松手，`click` 落在「按下点与松手点的最近公共祖先」**：它可能直接是卡片头，这条事件已跑出弹窗子树，子树上的 `stopPropagation` 收不到。要在 `document` **捕获阶段**判：`pointerdown` 记起点 → 位移 > 8px 记为拖拽 → `click` 里吞掉遮罩落点与拖拽落点。同一机制还会让「点遮罩关窗」顺带折叠卡片，一起兜住。
 - **白屏 + 零日志，先查函数形参与函数体是否一致**：`ensureData(keys, force)` 体内用了未声明的 `prio` → `ReferenceError`，被 React 错误边界吞掉，`window.onerror` / `console.error` / `unhandledrejection` 全抓不到，`node --check` 也照样通过（语法合法），页面只剩 body 末尾一句「出了些问题。」。判据：页面容器为 null 但 `window.<命名空间>` 导出键正常 → 直接 grep 新增变量名的形参声明。
-- **`configurePlugin` 是整份替换不是合并**：只回传改动的键会把其余设置全部清空（qB 密码这类不可恢复）。任何“存一个开关”的页面都要先读出整份配置、改一项、整份回传。
+- **改插件配置只走 `set_plugin_config.py`，别手搓 `configurePlugin`**：`configurePlugin` 是整份替换不是合并，只回传一个键会把该插件其余设置全清空（qB 密码这类不可恢复；2026-11-30 只传 `{"pipeline":"whisparr"}` 就把 downloaderUrl / indexerApiKey / savePath 抹成一行）。脚本会读出整份 map → 合并 → 整份回传 → 回读逐键校验，并默认拒绝「键数变少」的写入。只在功能实现里才需要自己写 mutation，且必须先读全 map 再整份回传。
 - **测主题适配前先确认当前是哪个主题**：主题会在两次实测之间被换掉，「取色不对」可能是主题本来就不是你以为的那个（2026-11-30 把用户实际切到的 Flexoki 当成 sticky 误判，改错了一处判据）。先跑 `page_theme.py`，把主题名写进结论再下判断。
 - **注入到导航栏的元素在页面容器之外**：页面根容器上定义的 CSS 变量在那里取不到（角标会没颜色，只能用固定值或把令牌提到 `:root`）。导航与页面组件树也彼此分离，跨树更新要走自定义事件；数字没变时 `setState` 同值会被 React 跳过，开关类改动需要单独发一次“强制重绘”事件。
 - **Stash 移动端底部导航是页面内的 `fixed` 条，不减视口高度**：`nav.navbar`（z-index 1030、高约 49）压在视口底部，但 `innerHeight` 与 `visualViewport.height` 都不扣它，浮层按视口算出的底边会正好落在它背后（表现为底部按钮只剩上半截、还能点）。做法：遍历 `nav/.navbar`，`position:fixed` 且 `rect.bottom >= innerHeight - 2` 的取最大高度，从可用高度里扣掉；别指望 `env(safe-area-inset-bottom)`，`getComputedStyle` 读到的是原始 token（`parseFloat` 得 NaN）。
@@ -142,6 +142,7 @@ stash-testkit/
 | `plugin_op.py` | 任意插件跑 `runPluginOperation`，参数走 JSON 文件/串（多行规则与正则在 shell 里必被吃引号） |
 | `state_snapshot.py` | 插件 `plugin-data/<id>/state.json` 快照 / 还原 / 查看 |
 | `deploy_plugin.py` | 同步插件源码到实例 → `reloadPlugins` → 轮询校验 `version`；同 id 旧副本报警 |
+| `set_plugin_config.py` | 安全改插件配置：`configuration{plugins}` 读整份 → 合并 `key=value` / `--unset key` → 整份 `configurePlugin` → 回读校验。默认拒绝键数变少的写入（防整份替换丢配置）；`--dump` 看现状、`--dry-run` 只看差异。**切模式/改任何插件配置都用它** |
 | `ui_probe.py` | 多视口布局回归：同一选择器在多个宽度下量对齐、列数、行数、行高与横向溢出（底层调 `stash_dev.py eval --vsize`） |
 | `page_eval.py` | 在已开的 9222 调试 Chrome 里跑一个 JS 文件（导航 + 设视口 + `Runtime.evaluate(awaitPromise)`）。**`stash_dev.py eval` 本机会整条挂住**（无输出、CPU≈0）时用它；不启停浏览器，用完自己 `stop_chrome.py` |
 | `shot_clip.py` | 导航 → 跑一段 JS 摆状态 → **按选择器 clip 截图**（只截目标控件，不整页；整页截图含封面会被安全审核拦）。自动处理 `position:fixed` 元素的坐标偏移；`--vsize 390x420` 带手机模拟。用法见脚本头 |

@@ -82,6 +82,20 @@ JS_PENDING = r"""(function(){
   }));
 })()"""
 
+JS_NAV = r"""(function(){
+  var el = document.querySelector('.sb-nav-item .sb-nav-n');
+  if (!el) return JSON.stringify({ found: false });
+  var r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+  return JSON.stringify({
+    found: true, tag: el.tagName, cls: el.className,
+    dataN: el.getAttribute('data-n'), dataNav: el.getAttribute('data-nav'),
+    text: el.textContent, after: getComputedStyle(el, '::after').content,
+    rect: [+r.left.toFixed(1), +r.top.toFixed(1), +r.width.toFixed(1), +r.height.toFixed(1)],
+    bg: cs.backgroundColor, color: cs.color, pos: cs.position,
+    navHost: el.closest('.sticky-tab') ? 'tab' : el.closest('.sticky-more') ? 'more' : ''
+  });
+})()"""
+
 JS_TITLE = r"""(function(){
   var pick = %s;
   var a = document.querySelector(pick);
@@ -153,6 +167,38 @@ def cmd_pending(p, args):
         print("== %s（%d 行）" % (tab, len(rows)))
         for r in rows:
             print("   " + json.dumps(r, ensure_ascii=False))
+
+
+JS_THEME_ON = r"""(function(){
+  var box = document.querySelector('.sb-nav-item').parentElement;
+  box.classList.add('sticky-tab'); box.setAttribute('data-sf-theme', '1');
+  return box.className;
+})()"""
+
+JS_THEME_OFF = r"""(function(){
+  var box = document.querySelector('[data-sf-theme]');
+  if (!box) return 'already clean';
+  box.classList.remove('sticky-tab'); box.removeAttribute('data-sf-theme');
+  return box.className;
+})()"""
+
+
+def cmd_nav(p, args):
+    p.load()
+    time.sleep(0.8)
+    for w in args.sizes:
+        p.size(w, 900)
+        time.sleep(0.5)
+        print("== %d" % w)
+        print("   " + str(p.ev(JS_NAV)))
+        if args.theme:
+            # 模拟 Sticky 把项搬进底栏：加一个 .sticky-tab，看 data-nav 是否跟着改
+            p.ev(JS_THEME_ON)
+            time.sleep(0.6)
+            print("   theme-> " + str(p.ev(JS_NAV)))
+            p.ev(JS_THEME_OFF)
+            time.sleep(0.6)
+    p.reset()
 
 
 def cmd_title(p, args):
@@ -237,6 +283,13 @@ def main():
 
     tc = sub.add_parser("title-compare", help="列表标题 vs 卡片标题 computed")
     tc.set_defaults(func=cmd_title)
+
+    nv = sub.add_parser("nav", help="导航栏角标：标签名 / data-n / ::after / 盒位置 / 主题接管")
+    nv.add_argument("--sizes", default="1575,720,390",
+                    type=lambda s: [int(x) for x in s.split(",") if x.strip()])
+    nv.add_argument("--theme", action="store_true",
+                    help="模拟 Sticky 接管（临时加 .sticky-tab，量完还原）")
+    nv.set_defaults(func=cmd_nav)
 
     au = sub.add_parser("appurl", help="反代子路径：appUrl() 用例（需要 node）")
     au.add_argument("--plugin", default=r"E:\Temp\stash-jav-tools\SceneBackfill")

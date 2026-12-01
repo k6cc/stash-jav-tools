@@ -1,6 +1,6 @@
 // 批次7（§8 / §13.3）验收探针：发现页多选 + 批量忽略。
 // 只读断言，不写库：忽略写的是 localStorage，测完立刻撤销并核对条数回到原值。
-// 批量入库会真建场景，探针里不执行（单独手工测，见 NOTES）。
+// 批量入库会真建场景，本探针不执行 —— 要验真入库跑 probe_batch_import_real.js。
 // 跑法：
 //   cd E:/stashAPP/devtools
 //   MSYS_NO_PATHCONV=1 python stash_dev.py eval "$(cat \

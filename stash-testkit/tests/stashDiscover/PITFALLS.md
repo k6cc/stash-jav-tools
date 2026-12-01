@@ -500,6 +500,23 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
 - **设置页的「热门与即将发布并排一行」只在一侧生效**：开启时把 `order`/`rows` 对齐成成对相邻，
   关闭时**不回滚**这两项。拿整份 prefs 做「点两次等于没点」的断言会永久误报，得把这两个键排除。
 
+## 批量入库与库内回查（2026-12-02 实测）
+
+- **`findScenes` 有两组过滤参数**：`filter` 是 `FindFilterType`（`per_page` / `q` / `sort`），
+  业务过滤（`code` / `stash_id_endpoint` / `performer_ids`）在 `scene_filter`（`SceneFilter`）。
+  把 `stash_id_endpoint` 写进 `filter` 会直接报 `Field "stash_id_endpoint" is not defined
+  by type "FindFilterType"`；写进 `scene_filter` 还必须带 `modifier:EQUALS`，否则报
+  `StashIDCriterionInput.modifier of required type CriterionModifier! was not provided`。
+  变量声明要 `$ep:String!`（不带 `!` 会被判 `used in position expecting String!`）。
+- **`sceneDestroy` 会顺手清封面 blob，偶尔失败**：报 `deleting from filesystem: deleting
+  file "blobs\\…": marking …`，场景还在库里。删测试场景必须重试（实测 2 条里撞 1 次），
+  最多 5 次、每次隔 1.5s。
+- **入库成功要看两处证据**：汇总 toast 形如 `✓2!0✕0`（成功/跳过/失败），加上库
+  `findScenes.count` 的增量。只看 toast 会把「建了但没挂元数据」放过去，回查要按
+  `stash_id` 端点确认 title / 演员 / 工作室确实落在库里。
+- **入库只清场景，别清演员**：同源演员按 stash_id 复用，只有缺的才新建 —— 新建的会留在
+  库里（`findPerformers.count` 会涨）。删演员会误伤测试前就存在的同源记录，宁可留着。
+
 ## 底部留白 / 滚轮透传（第十二轮）
 
 - **「底部空白太多」多半是空 section 的内边距**：`[data-ssd-search]` 在点「搜索资源」前

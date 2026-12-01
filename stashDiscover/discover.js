@@ -1846,6 +1846,10 @@
     refreshPending: null, // 还没落地的数据集标记；null = 不在刷新中
     refreshNote: null,   // 页头后缀 { text, until, fail }
     followOpenKey: null, // 关注分组展开态（会话级；单一 key = 手风琴，最多展开一位）
+    // 关注页分组顺序快照（用户 2026-12-02）：读完一组不该当场沉底 —— 那会把正在
+    // 看的分组从视窗里换走。快照在「重新取数 / 重进关注页 / 全部已读 / 关注变动」
+    // 时清空重排，读状态变化只就地改数字（paintFollowCounts）
+    followSeq: null,
     perfGroup: null,  // 演员过滤视图：actorsWithNew 分组引用
     perfFrom: null,   // 进入演员过滤视图前的来源视图（返回按钮回到这里）
     studioGroup: null, // 工作室过滤视图：studio 分组引用
@@ -2018,6 +2022,8 @@
     return metaPut("follow", next).then(function (r) {
       if (r.ok) {
         try { localStorage.setItem(FOLLOW_KEY, JSON.stringify(next)); } catch (_) {}
+        // 关注集合变了 = 分组集合变了，顺序快照作废（用户 2026-12-02）
+        _dp.followSeq = null;
         return on;
       }
       if (r.stale) {
@@ -2265,10 +2271,10 @@
   }
 
   // 关注页两处未读数字就地刷新（用户 2026-11-01）：顶部「N 位关注 · N 部未读」和
-  // 每个分组头的「N 部新作品 · N 部未读」。只在弹窗里翻条时用 —— 那时不能 render()，
-  // 重建会把箭头/手势脚下的卡片节点换掉。
-  // 只改文本、不重排分组：读完一组本该往下沉，但那要移动 DOM，且会让翻条序列的
-  // 顺序在翻页中途变掉。用户明确表示不需要实时重排，等下次完整渲染自然对齐。
+  // 每个分组头的「N 部新作品 · N 部未读」。点卡与弹窗翻条都不 render()（用户
+  // 2026-12-02）：重建会把弹窗箭头手里握着的卡片节点换掉，红框就摘在游离节点上。
+  // 只改文本、不重排分组：顺序由 _dp.followSeq 快照冻住，等下次显式动作（重进页 /
+  // 刷新 / 全部已读）才重排。未读归零时「全部已读」按钮也在这里收起。
   function paintFollowCounts() {
     var host = _dp.refs.content;
     if (!host || _dp.view !== "follow") return;
@@ -2301,6 +2307,9 @@
       pcount.textContent = tc(grps.length + " 位关注 · " + unreadTotal + " 部未读",
         grps.length + " followed · " + unreadTotal + " unread");
     }
+    // 「全部已读」常驻 DOM，未读归零就收起（不重渲染也得当场变）
+    var allBtn = host.querySelector(".ssd-dp-followbar .ssd-dp-btn.primary");
+    if (allBtn) allBtn.style.display = unreadTotal > 0 ? "" : "none";
   }
 
   // §6.2 收藏(❤)一键导入：库内 favorite 演员 → 关注列表。
@@ -2863,7 +2872,7 @@
       DATASETS[k]({ force: !!force, prio: !!prio, onProgress: k === "latest" ? updateFetchProgress : null }).then(function (r) {
         if (_dataSeq[k] !== seq) return;
         _dp.d[k] = r; _dp.loading[k] = false;
-        if (k === "latest") _dp.progress = null;
+        if (k === "latest") { _dp.progress = null; _dp.followSeq = null; }
         _dp.fetchedAt = Math.max(_dp.fetchedAt, r.fetchedAt || 0);
         if (k === "latest") { _dp.boxes = r.boxes || []; syncSourceSelect(); }
         // 本轮刷新记账要在 syncChrome 之前（afterDataset 里就会读进度和文案）
@@ -2877,6 +2886,8 @@
           // 期间点了刷新 / 重试就作废：那一轮有自己的 seq，别用旧的盖新的
           if (!fresh || _dataSeq[k] !== seq) return;
           _dp.d[k] = fresh;
+          // SWR 回填也是一次换数据：分组顺序跟着新数据重排
+          if (k === "latest") _dp.followSeq = null;
           _dp.fetchedAt = Math.max(_dp.fetchedAt, fresh.fetchedAt || 0);
           if (k === "latest") { _dp.boxes = fresh.boxes || []; syncSourceSelect(); }
           afterDataset(k);
@@ -3147,10 +3158,10 @@
         readMark(item.endpoint, sc.id);
         card.classList.remove("ssd-card-new");
         emitUnread();
-        // 关注页整组重渲染：分组头那行「N 部未读」不在卡片里，只能重建；
-        // 钻取页分页显示，整页 render() 会跳滚动位置、几百条时还卡 —— 就地摘
-        // 红框即可（§13.6），计数交给 emitUnread()
-        if (_dp.view === "follow") render();
+        // 点开一条不重建（用户 2026-12-02）：整页 render 会把弹窗箭头/横滑手里
+        // 握着的卡片节点换掉，之后在游离节点上摘红框，屏幕上的那张永远留着。
+        // 计数与「全部已读」按钮由 paintFollowCounts 就地改，顺序由快照冻住。
+        paintFollowCounts();
       });
     }
     return card;
@@ -5253,10 +5264,25 @@
       }
       return 1;
     }
-    fl = fl.slice().sort(function (a, b) {
+    function cmpGroups(a, b) {
       var ta = groupTier(byStash[String(a.stashId)]), tb = groupTier(byStash[String(b.stashId)]);
       if (ta !== tb) return ta - tb;
       return String(a.name || "").localeCompare(String(b.name || ""), "ja", { numeric: true });
+    }
+    // 顺序只在上面的显式动作后重算一次，存成 stashId 快照（用户 2026-12-02）。
+    // 之后再怎么读，都不重新分档 —— 否则刚读完的那位立刻沉底，正在看的分组被
+    // 换出视窗。快照里没有的（页内新关注）排在末尾、同档按名称。
+    if (!_dp.followSeq) {
+      _dp.followSeq = fl.slice().sort(cmpGroups).map(function (f) { return String(f.stashId); });
+    }
+    var _frank = {};
+    _dp.followSeq.forEach(function (id, i) { _frank[id] = i; });
+    fl = fl.slice().sort(function (a, b) {
+      var ra = _frank[String(a.stashId)], rb = _frank[String(b.stashId)];
+      if (ra == null && rb == null) return cmpGroups(a, b);
+      if (ra == null) return 1;
+      if (rb == null) return -1;
+      return ra - rb;
     });
 
     // 顶部：全部已读（§3.4）
@@ -5274,17 +5300,20 @@
       tc(fl.length + " 位关注 · " + unreadTotal + " 部未读", fl.length + " followed · " + unreadTotal + " unread")));
     // 按钮组靠右（用户 2026-10-27）：导入按钮常驻最右，「全部已读」出现时贴其左侧，
     // 不再出现"三个子元素被 space-between 顶到居中"的跳位。
+    // 「全部已读」现在常驻 DOM、只切 display（用户 2026-12-02）：点卡不再重渲染，
+    // 显隐得由 paintFollowCounts 就地改，常驻节点才有东西可改。
     var barActs = el("div", "ssd-dp-followbar-acts");
-    if (unreadTotal > 0) {
-      var allBtn = el("button", "ssd-dp-btn primary", I.check + "<span>" + tc("全部已读", "Mark all read") + "</span>");
-      allBtn.type = "button";
-      allBtn.addEventListener("click", function () {
-        readMarkAll(allPairs);
-        emitUnread();
-        render();
-      });
-      barActs.appendChild(allBtn);
-    }
+    var allBtn = el("button", "ssd-dp-btn primary", I.check + "<span>" + tc("全部已读", "Mark all read") + "</span>");
+    allBtn.type = "button";
+    allBtn.style.display = unreadTotal > 0 ? "" : "none";
+    allBtn.addEventListener("click", function () {
+      readMarkAll(allPairs);
+      emitUnread();
+      // 显式动作 = 立即重排（用户 2026-12-02）：清快照，让分组按新的读状态归位
+      _dp.followSeq = null;
+      render();
+    });
+    barActs.appendChild(allBtn);
     barActs.appendChild(makeImportButton(true)); // §6.2 增量导入（已关注的自动跳过）
     bar.appendChild(barActs);
     c.appendChild(bar);
@@ -7480,6 +7509,9 @@
     if (_dp.sel.on) exitSel();
     _dp.view = view;
     _dp.page = 1;
+    // 重进关注页 = 一次显式进入：重新按读状态分档排序（用户 2026-12-02）。
+    // 页内的读状态变化不再重排，靠 _dp.followSeq 冻住顺序。
+    if (view === "follow") _dp.followSeq = null;
     ensureData(viewDataKeys(view));
     render();
     try { var root = _dp.refs.content; if (root && root.closest(".ssd-dp-page")) window.scrollTo({ top: 0, behavior: "smooth" }); } catch (_) {}
@@ -7977,9 +8009,9 @@
   });
 
   // 弹窗里翻到某条场景（箭头 / 横滑 / 方向键，用户 2026-11-01）：标已读并摘红框。
-  // 点卡片那条路径本来就挂在 click 上，这里只补"翻过去"的情况。
   // 不 render()：翻页期间重建整组卡片会把手势/箭头脚下的节点换掉（主 JS 的
-  // 序列指向旧节点），所以就地摘类，分组头的"N 部未读"等下次重渲染再对齐。
+  // 序列指向旧节点），所以就地摘类。点卡那条路径同样不重建（用户 2026-12-02），
+  // d.el 始终是活节点；计数与按钮显隐交给 paintFollowCounts。
   window.addEventListener("ssd:scene-viewed", function (e) {
     var d = (e && e.detail) || {};
     var item = d.item;
@@ -7991,7 +8023,7 @@
       el.classList.remove("ssd-row-new");
     }
     emitUnread();
-    // 顶部与分组头的数字就地刷新；分组排序留到下次完整渲染
+    // 顶部与分组头的数字就地刷新；分组排序由快照冻住，留到下次显式动作
     paintFollowCounts();
   });
 

@@ -591,6 +591,88 @@ def case_checks_state(sf):
         shutil.rmtree(root, ignore_errors=True)
 
 
+def case_pref_lists(sf):
+    """两个偏好词表可编辑：字面词切分、缺键走默认、空表即关、徽章与加分分开。"""
+    # 缺键 = 从未编辑过，回内置默认（不是「零匹配」）
+    r = sf.get_rules({})
+    check("词表缺键走内置默认",
+          r["suffixList"] == ["C", "U", "UC"] and r["adFileList"] == ["最新地址", "地址发布"],
+          json.dumps([r["suffixList"], r["adFileList"]], ensure_ascii=False))
+
+    got = sf.pref_tokens("C、U, uc; UC  4K")
+    check("词表输入按分隔符切、去重保序", got == ["C", "U", "uc", "4K"], repr(got))
+
+    r2 = sf.get_rules({"rules": {"preferSuffix": True, "suffixList": [],
+                                 "preferAdFile": True, "adFileList": []}})
+    check("勾着但词表空 → 两项都按关",
+          r2["preferSuffix"] is False and r2["preferAdFile"] is False,
+          json.dumps([r2["preferSuffix"], r2["preferAdFile"]]))
+
+    # 徽章认用户列表；长词优先；右侧边界不被吃进去
+    rules = {"suffixList": ["U", "UC", "CH"]}
+    check("徽章认用户列表", sf.suffix_tag("ABC-123-CH", rules) == "CH", sf.suffix_tag("ABC-123-CH", rules))
+    check("长词优先（UC 不被 U 抢）", sf.suffix_tag("ABC-123-UC", rules) == "UC", sf.suffix_tag("ABC-123-UC", rules))
+    check("右侧边界：UHD 不算 U", sf.suffix_tag("ABC-123-UHD", rules) == "", sf.suffix_tag("ABC-123-UHD", rules))
+
+    # 徽章是信息，加分是偏好：不勾时 tag 仍在，分数不加
+    cand = {"title": "ABC-123-CH"}
+    off = dict(rules, preferSuffix=False, preferAdFile=False)
+    on = dict(rules, preferSuffix=True, preferAdFile=False)
+    s_off = sf.rank_score("ABC-123", "", cand, None, off)
+    s_on = sf.rank_score("ABC-123", "", cand, None, on)
+    check("不勾不加分、勾上 +0.25", round(s_on - s_off, 3) == 0.25, "%s → %s" % (s_off, s_on))
+
+    # 地址关键词同样吃用户列表；磁力（无清单）永远不加
+    content = {"files": [["最新地址.txt", 10], ["ABC-123.mp4", 10 ** 9]]}
+    ad_on = dict(rules, preferSuffix=False, preferAdFile=True, adFileList=["最新地址"])
+    a0 = sf.rank_score("ABC-123", "", {"title": "ABC-123"}, content, dict(ad_on, preferAdFile=False))
+    a1 = sf.rank_score("ABC-123", "", {"title": "ABC-123"}, content, ad_on)
+    check("地址关键词命中 +0.30", round(a1 - a0, 3) == 0.3, "%s → %s" % (a0, a1))
+    a2 = sf.rank_score("ABC-123", "", {"title": "ABC-123"}, content,
+                       dict(ad_on, adFileList=["地址发布"]))
+    check("地址关键词不在表里 → 不加分", round(a2 - a0, 3) == 0, json.dumps([a0, a2]))
+    a3 = sf.rank_score("ABC-123", "", {"title": "ABC-123"}, {"magnet": "magnet:?xt=1"}, ad_on)
+    check("磁力看不清单 → 地址加分不生效", a3 == a0, json.dumps(a3))
+
+    # 保存规则把两个词表原样落盘并能读回
+    sb = Sandbox(sf, {})
+    try:
+        sf.do_rules(FakeCtx(sb.root, args={
+            "save": "true", "text": "seeders >= 1",
+            "preferSuffix": True, "suffixList": "C, U, CH",
+            "preferAdFile": True, "adFileList": "最新地址",
+        }))
+        r3 = sf.get_rules(sf.load_state(FakeCtx(sb.root, args={})))
+        check("保存规则透传两个词表",
+              r3["suffixList"] == ["C", "U", "CH"] and r3["adFileList"] == ["最新地址"]
+              and r3["preferSuffix"] and r3["preferAdFile"],
+              json.dumps([r3["suffixList"], r3["adFileList"]], ensure_ascii=False))
+    finally:
+        shutil.rmtree(sb.root, ignore_errors=True)
+
+    # 保存规则会重判在途场景，徽章跟着当前词表重写（不是只算一次的快照）
+    sb2 = Sandbox(sf, {
+        "1": scene("1", "matched", candidates=[
+            {"title": "ABC-123-CH", "seeders": 3, "size": 10 ** 9, "verdict": "pass", "score": 0.6},
+            {"title": "ABC-123", "seeders": 2, "size": 10 ** 9, "verdict": "pass", "score": 0.6},
+        ], screen={"pass": 2, "unknown": 0, "fail": 0}),
+    })
+    try:
+        sf.do_rules(FakeCtx(sb2.root, args={"save": "true", "text": "seeders >= 1",
+                                            "preferSuffix": True, "suffixList": "CH",
+                                            "adFileList": "最新地址"}))
+        tags = [c.get("tag") for c in sf.load_state(FakeCtx(sb2.root))["scenes"]["1"]["candidates"]]
+        check("保存规则时徽章按当前词表重算", tags == ["CH", ""], json.dumps(tags, ensure_ascii=False))
+
+        sf.do_rules(FakeCtx(sb2.root, args={"save": "true", "text": "seeders >= 1",
+                                            "preferSuffix": True, "suffixList": "ZZZ",
+                                            "adFileList": "最新地址"}))
+        tags2 = [c.get("tag") for c in sf.load_state(FakeCtx(sb2.root))["scenes"]["1"]["candidates"]]
+        check("词表换掉后旧徽章跟着清空", tags2 == ["", ""], json.dumps(tags2, ensure_ascii=False))
+    finally:
+        shutil.rmtree(sb2.root, ignore_errors=True)
+
+
 CASES = [
     ("clearfail", case_clearfail),
     ("clearfail-ids", case_clearfail_ids),
@@ -602,6 +684,7 @@ CASES = [
     ("progress", case_progress),
     ("push-settings", case_push_settings),
     ("checks-state", case_checks_state),
+    ("pref-lists", case_pref_lists),
 ]
 
 

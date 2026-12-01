@@ -967,12 +967,14 @@ select.sb-input option {
   color: var(--sb-or); border-color: rgba(var(--sb-or-rgb), .65);
   background: rgba(var(--sb-or-rgb), .12);
 }
-.sb-adv { display: flex; flex-direction: column; gap: 6px; }
+/* details 的 gap 管不到内容（Chrome 把非 summary 子节点收进一个匿名块），
+   所以纵向间隔一律用外边距给：rank 6、两档偏好上下各 12，保持一致。 */
+.sb-adv { display: flex; flex-direction: column; gap: 0; }
 .sb-adv summary { font-size: 11.5px; color: var(--sb-tx2); cursor: pointer; }
 .sb-adv .sb-textarea { min-height: 76px; }
 .sb-rank {
   display: flex; flex-direction: column; gap: 2px;
-  padding: 8px 10px; margin: 4px 0;
+  padding: 8px 10px; margin: 6px 0 0;
   border: 1px solid var(--sb-line); border-radius: 8px;
   background: var(--sb-sink);
 }
@@ -987,7 +989,27 @@ select.sb-input option {
 .sb-rank-row:nth-child(even) { background: rgba(255, 255, 255, .035); }
 .sb-rank-row:hover { background: rgba(var(--sb-or-rgb), .12); }
 .sb-rank-row code { font-size: 11px; color: var(--sb-or); flex-shrink: 0; }
-.sb-prefs { display: flex; gap: 8px 18px; flex-wrap: wrap; }
+/* 两档排序偏好：宽屏一左一右，放不下两列自动换行（与「推送」同一套网格口径）。
+   每一项各自带圆角边框，样式对齐上面「标题必须包含 / 标题排除」那种字段卡。 */
+.sb-prefs {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px; align-items: start;
+  margin: 12px 0;
+}
+/* 每一项：勾选框一行、词表一行。未勾选时输入框禁用但仍显示已存的值
+   （值还在生效于详情里的徽章），所以只压透明度，不藏起来。 */
+.sb-pref {
+  display: flex; flex-direction: column; gap: 6px; min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--sb-line-soft); border-radius: 9px;
+  background: var(--sb-sink);
+}
+.sb-pref .sb-field-hint { margin-top: 0; }
+.sb-pref-input { width: 100%; max-width: 420px; box-sizing: border-box; }
+.sb-pref-input:disabled { opacity: .55; cursor: default; }
+/* 规则原文单独一块；上下间隔交给 .sb-adv 的 gap 统一。 */
+.sb-extra { display: flex; flex-direction: column; gap: 6px; }
+.sb-extra .sb-field-label { color: var(--sb-tx2); }
 .sb-check-inline {
   display: inline-flex; align-items: center; gap: 6px;
   font-size: 12px; cursor: pointer; user-select: none;
@@ -1622,13 +1644,12 @@ select.sb-input option {
    列表不进卡片——几十个标签会把设置页整块撑长、还得滚回去找输入框；
    改成一个贴着输入框的固定浮层，落点按可视区算（见 placeTags）。 */
 .sb-tagpick-head {
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 10px;
+  display: flex; align-items: center; justify-content: flex-start;
+  gap: 7px; width: fit-content; cursor: pointer; user-select: none;
 }
-/* 标题独立一行，搜索框与勾选框同一行：标题/输入框分别对齐左卡，勾选框贴右端 */
+/* 标题行：勾选框 + 标题；输入框独占下一行，左右都与卡片内边距对齐 */
 .sb-tagpick-bar { display: flex; align-items: center; gap: 10px; }
 .sb-tagpick-bar .sb-tagpick-qwrap { flex: 1 1 auto; min-width: 0; }
-.sb-tagpick-sw { flex: 0 0 auto; display: flex; align-items: center; cursor: pointer; }
 .sb-tagpick-qwrap.is-off .sb-input { opacity: .55; cursor: default; }
 .sb-tagpick-picked.is-off { opacity: .55; pointer-events: none; }
 .sb-tagpick { display: flex; flex-direction: column; gap: 7px; margin-top: 7px; }

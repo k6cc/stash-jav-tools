@@ -16,7 +16,7 @@
   window.__sbLoaded = true;
 
   var PLUGIN_ID = "SceneBackfill";
-  var PLUGIN_VERSION = "1.2.1";
+  var PLUGIN_VERSION = "1.2.2";
   var Api = window.PluginApi;
 
   // The nav entry and the page logo are the same magnet. Resolved lazily so a
@@ -49,6 +49,46 @@
     return l ? l.indexOf("zh") === 0 : true;
   }
   function tc(zh, en) { return isZh() ? zh : en; }
+
+  // ─── 偏好词表（后缀 / 地址关键词）─────────────────────────────────────────
+  // 这两份列表是用户可编辑的，所以按「字面词」处理，不按正则：逗号、顿号、
+  // 分号、空格、竖线都算分隔符，长度与条数设上限，跟后端 pref_tokens 同一口径。
+  var PREF_SPLIT = /[,，、;；|\s]+/;
+  var PREF_MAX = 20;
+  var PREF_LEN = 40;
+  function prefTokens(v) {
+    var raw = (v && typeof v.join === "function") ? v : String(v == null ? "" : v).split(PREF_SPLIT);
+    var out = [], seen = {};
+    for (var i = 0; i < raw.length; i++) {
+      var s = String(raw[i] == null ? "" : raw[i]).trim().slice(0, PREF_LEN);
+      if (!s) continue;
+      var k = s.toLowerCase();
+      if (seen[k]) continue;
+      seen[k] = 1;
+      out.push(s);
+      if (out.length >= PREF_MAX) break;
+    }
+    return out;
+  }
+  // 数组 → 输入框文本。已存的是数组，编辑中是字符串，两边都能过这一道。
+  function prefText(r) {
+    r = r || {};
+    return {
+      suffix: prefTokens(r.suffixList || []).join(", "),
+      adFile: prefTokens(r.adFileList || []).join(", "),
+    };
+  }
+  // 脏态比较用：顺序无关、大小写无关。
+  function prefKey(v) {
+    return prefTokens(v).map(function (x) { return x.toLowerCase(); }).sort().join(",");
+  }
+  // 徽章是给一眼看的，标签列太长就截断；空列表退到一句泛称。
+  function prefLabel(tokens, dash) {
+    var t = (tokens || []).filter(Boolean);
+    if (!t.length) return "";
+    var head = t.slice(0, 3).map(function (x) { return (dash ? "-" : "") + x; }).join(" / ");
+    return t.length > 3 ? head + " …" : head;
+  }
 
   // ─── i18n bridge ────────────────────────────────────────────────────────
   (function initIntl() {
@@ -908,6 +948,18 @@
     // 「保存规则」按不按得动看有没有改动：留一份后端原值来比（draft 会被就地改）
     var rulesSavedState = useState(CACHE.rules ? CACHE.rules.rules : null);
     var rulesSaved = rulesSavedState[0], setRulesSaved = rulesSavedState[1];
+    // 两个偏好词表的输入框文本单独存：用户正打到一半的半截逗号不该被
+    // 「数组 → 字符串」的重新格式化吃掉。落盘时统一转回数组。
+    var sufTextState = useState(prefText((CACHE.rules && CACHE.rules.rules) || {}).suffix);
+    var suffixText = sufTextState[0], setSuffixText = sufTextState[1];
+    var adTextState = useState(prefText((CACHE.rules && CACHE.rules.rules) || {}).adFile);
+    var adText = adTextState[0], setAdText = adTextState[1];
+    // 规则整包换掉时（bootstrap / 重新拉取 / 保存回来）输入框文本跟着走。
+    function applyRuleTexts(r) {
+      var t = prefText(r || {});
+      setSuffixText(t.suffix);
+      setAdText(t.adFile);
+    }
     var evalState = useState(null);
     var evalResult = evalState[0], setEvalResult = evalState[1];
     var evalBusyState = useState("");
@@ -1117,6 +1169,7 @@
           setDraft(d.rules.rules);
           setRulesSaved(d.rules.rules);
           setRuleForm(parseForm(d.rules.rules && d.rules.rules.text));
+          applyRuleTexts(d.rules.rules);
           setDefaults(d.rules.defaults);
           setRuleErrors(d.rules.errors || []);
         }
@@ -1193,6 +1246,7 @@
         setDraft(d.rules);
         setRulesSaved(d.rules);
         setRuleForm(parseForm(d.rules && d.rules.text));
+        applyRuleTexts(d.rules);
         setDefaults(d.defaults);
         setRuleErrors(d.errors || []);
       }).catch(function (e) { toast(String(e.message || e), true); });
@@ -1674,6 +1728,7 @@
         setDraft(d.rules);
         setRulesSaved(d.rules);
         setRuleForm(parseForm(d.rules && d.rules.text));
+        applyRuleTexts(d.rules);
         setRuleErrors(d.errors || []);
         var bad = (d.errors || []).length;
         toast(bad ? tc("已保存，" + bad + " 行有误", "Saved, " + bad + " bad lines")
@@ -2523,7 +2578,7 @@
       if (c.freeleech && !hideFree) out.push(badge("gr", tc("免比率", "Freeleech"),
         tc("站点把这条标为免费：下载量不计入分享率",
           "The tracker marks this freeleech: the download does not count against your ratio")));
-      if (c.tag) out.push(badge("or", c.tag, tc("补档后缀", "Re-upload suffix")));
+      if (c.tag) out.push(badge("or", c.tag, tc("标题里带着这个词", "This word appears in the release name")));
       return out;
     }
 
@@ -3288,6 +3343,9 @@
       if (String(draft.unknown || "ask") !== String(rulesSaved.unknown || "ask")) return true;
       if (!!draft.preferSuffix !== !!rulesSaved.preferSuffix) return true;
       if (!!draft.preferAdFile !== !!rulesSaved.preferAdFile) return true;
+      // 词表按集合比：换顺序不算改动，改大小写也不算（大小写不影响匹配）。
+      if (prefKey(draft.suffixList) !== prefKey(rulesSaved.suffixList)) return true;
+      if (prefKey(draft.adFileList) !== prefKey(rulesSaved.adFileList)) return true;
       if (Math.abs(Number(draft.fileMinShare) - Number(rulesSaved.fileMinShare)) > 1e-6) return true;
       return false;
     }
@@ -3443,6 +3501,40 @@
         var hit = list.filter(function (x) { return x.id === id; })[0];
         patch(key, hit ? hit.re : (draft[key] || ""));
       }
+      // 一次改多个键：patch() 只带一个键，连着调两次第二次会从旧 draft 起手。
+      function patchMany(obj) {
+        var o = Object.assign({}, draft);
+        Object.keys(obj).forEach(function (k) { o[k] = obj[k]; });
+        setDraft(o);
+      }
+      // 勾选是开关，词表是「匹配什么」。勾上但词表空 = 用内置默认填好，
+      // 免得出现「勾着却不生效」；词表清空（失焦时）才自动取消勾选。
+      function prefToggle(onKey, listKey, on, text, setText) {
+        if (!on) { patch(onKey, false); return; }
+        var list = prefTokens(text);
+        if (!list.length) {
+          list = prefTokens((defaults || {})[listKey] || []);
+          setText(list.join(", "));
+        }
+        var o = {};
+        o[onKey] = true;
+        o[listKey] = list;
+        patchMany(o);
+      }
+      function prefEdit(listKey, text) {
+        var o = {};
+        o[listKey] = prefTokens(text);
+        patchMany(o);
+      }
+      function prefBlur(onKey, text) {
+        if (prefTokens(text).length) return;
+        var o = {};
+        o[onKey] = false;
+        patchMany(o);
+      }
+      // 表里的两行和勾选项的文案都跟着词表走，改了值就不再写着 -C/-U/-UC。
+      var sufLabel = prefLabel(prefTokens(draft.suffixList), true);
+      var adLabel = prefLabel(prefTokens(draft.adFileList), false);
       var selId = matchPreset(FILE_SCOPE, draft.fileSelect);
       var excId = matchPreset(EXCLUDE_SCOPE, draft.fileExclude);
       var shareId = "";
@@ -3587,35 +3679,78 @@
                 h("span", null, tc("搜索词其余部分的重合度", "Rest of the query, by overlap")),
                 h("code", null, "≤ +0.2")),
               h("div", { className: "sb-rank-row" },
-                h("span", null, tc("带 -C / -U / -UC 后缀（需勾选）", "-C / -U / -UC re-upload (if ticked)")),
+                h("span", null, sufLabel
+                  ? tc("带 " + sufLabel + " 后缀（需勾选）", "Tagged " + sufLabel + " (if ticked)")
+                  : tc("补档后缀（需勾选）", "Re-upload suffix (if ticked)")),
                 h("code", null, "+0.25")),
               h("div", { className: "sb-rank-row" },
-                h("span", null, tc("含「最新地址」文件（需勾选）", "Carries a 最新地址 note (if ticked)")),
+                h("span", null, adLabel
+                  ? tc("包内有 " + adLabel + " 文件（需勾选）", "Ships a " + adLabel + " note (if ticked)")
+                  : tc("含站址文件（需勾选）", "Ships an address note (if ticked)")),
                 h("code", null, "+0.30")),
               h("span", { className: "sb-field-hint" },
                 tc("只在已经通过筛选的候选里比，同分取做种多的；分数不参与淘汰",
                   "Compared only among candidates that already passed; ties go to more seeders. The score never rejects anything"))),
             h("div", { className: "sb-prefs" },
-              h("label", { className: "sb-check-inline" },
+              h("div", { className: "sb-pref" },
+                h("label", { className: "sb-check-inline" },
+                  h("input", {
+                    type: "checkbox", checked: !!draft.preferSuffix,
+                    onChange: function (e) {
+                      prefToggle("preferSuffix", "suffixList", e.target.checked, suffixText, setSuffixText);
+                    },
+                  }),
+                  h("span", null, sufLabel
+                    ? tc("带 " + sufLabel + " 后缀的优先", "Prefer " + sufLabel + " re-uploads")
+                    : tc("带补档后缀的优先", "Prefer re-upload suffixes"))),
                 h("input", {
-                  type: "checkbox", checked: !!draft.preferSuffix,
-                  onChange: function (e) { patch("preferSuffix", e.target.checked); },
+                  className: "sb-input sb-pref-input", value: suffixText, spellCheck: false,
+                  disabled: !draft.preferSuffix,
+                  placeholder: tc("例如 C, U, UC", "e.g. C, U, UC"),
+                  onChange: function (e) {
+                    setSuffixText(e.target.value);
+                    prefEdit("suffixList", e.target.value);
+                  },
+                  onBlur: function () { prefBlur("preferSuffix", suffixText); },
                 }),
-                h("span", null, tc("带 -C / -U / -UC 后缀的优先", "-C / -U / -UC re-uploads first"))),
-              h("label", { className: "sb-check-inline" },
+                h("span", { className: "sb-field-hint" },
+                  tc("只认跟在番号后、前面是 - / _ / 空格的；逗号或空格分隔",
+                    "Only after the code, behind - / _ / space; comma or space separated"))),
+              h("div", { className: "sb-pref" },
+                h("label", { className: "sb-check-inline" },
+                  h("input", {
+                    type: "checkbox", checked: !!draft.preferAdFile,
+                    onChange: function (e) {
+                      prefToggle("preferAdFile", "adFileList", e.target.checked, adText, setAdText);
+                    },
+                  }),
+                  h("span", null, adLabel
+                    ? tc("含 " + adLabel + " 文件的优先", "Prefer releases with a " + adLabel + " note")
+                    : tc("含站址文件的优先", "Prefer releases with an address note"))),
                 h("input", {
-                  type: "checkbox", checked: !!draft.preferAdFile,
-                  onChange: function (e) { patch("preferAdFile", e.target.checked); },
+                  className: "sb-input sb-pref-input", value: adText, spellCheck: false,
+                  disabled: !draft.preferAdFile,
+                  placeholder: tc("例如 最新地址, 地址发布", "e.g. 最新地址, 地址发布"),
+                  onChange: function (e) {
+                    setAdText(e.target.value);
+                    prefEdit("adFileList", e.target.value);
+                  },
+                  onBlur: function () { prefBlur("preferAdFile", adText); },
                 }),
-                h("span", null, tc("含「最新地址」文件的优先", "Releases carrying a 最新地址 note")))),
-            h("textarea", {
-              className: "sb-textarea", rows: 4, spellCheck: false,
-              value: f.extra || "",
-              placeholder: "largest_video_share >= 0.2",
-              onChange: function (e) { setF("extra", e.target.value); },
-            }),
-            h("span", { className: "sb-field-hint" },
-              tc("这一框里的行原样生效，通常不用动", "These lines apply verbatim; usually leave them alone")))),
+                h("span", { className: "sb-field-hint" },
+                  tc("按包内文件名包含匹配，磁力看不到清单所以不加分；逗号或空格分隔",
+                    "Substring match on file names; magnets hide their list, so they never earn it. Comma or space separated")))),
+            h("div", { className: "sb-extra" },
+              h("span", { className: "sb-field-label" }, tc("规则原文（逐行）", "Rule text, one per line")),
+              h("textarea", {
+                className: "sb-textarea", rows: 4, spellCheck: false,
+                value: f.extra || "",
+                placeholder: "largest_video_share >= 0.2",
+                onChange: function (e) { setF("extra", e.target.value); },
+              }),
+              h("span", { className: "sb-field-hint" },
+                tc("一行一条条件，原样生效。上面选的分辨率 / 格式 / 标题会拼成这些行；两条排序偏好只存进规则，不写这里",
+                  "One condition per line, applied verbatim. The resolution / format / title picked above become these lines; the two ranking preferences are stored separately"))))),
         ruleErrors.length
           ? h("div", { className: "sb-errors" }, ruleErrors.map(function (e) {
             return h("div", { className: "sb-err", key: e.line },
@@ -3631,10 +3766,13 @@
           }, tc("保存规则", "Save rules")),
           h("button", {
             className: "sb-btn sb-btn-md sb-btn-ghost", disabled: busy === "rules" || !defaults,
+            // 只把整块表单填回默认，不落盘：保存留给「保存规则」，
+            // 用户点完这里看到的是保存按钮亮起来，而不是已经写进去了。
             onClick: function () {
               if (!defaults) return;
               setRuleForm(parseForm(defaults.text));
-              saveRules(defaults, tc("已恢复默认", "Defaults restored"));
+              setDraft(Object.assign({}, defaults));
+              applyRuleTexts(defaults);
             },
           }, tc("恢复默认", "Defaults"))));
     }
@@ -4141,8 +4279,26 @@
                "Picks are kept; they apply once the box is ticked."));
 
       return h("div", { className: "sb-field sb-push-tags" },
-        // 标题行只放标题：左侧与「下载器分类」同一条竖线，勾选框让到搜索框右端
-        h("div", { className: "sb-tagpick-head" },
+        // 标题行整行是一个 label：点勾选框或点文字都切开关；宽度只包住内容，
+        // 免得点到右边空白也触发。输入框独占一行、左右都对齐卡片内边距。
+        h("label", {
+          className: "sb-tagpick-head",
+          title: tc("勾上后每次推送都带上选中的标签", "Tags ride along on every push"),
+        },
+          h("input", {
+            className: "sb-box",
+            type: "checkbox", checked: on, disabled: pushBusy,
+            "aria-label": tc("推送时带上选中的标签", "Apply picked tags on push"),
+            onChange: function (e) {
+              var v = e.target.checked;
+              if (!v) setTagOpen(false);
+              setPushDraft(function (prev) {
+                var next = Object.assign({}, prev || {});
+                next.pushTagsOn = v;
+                return next;
+              });
+            },
+          }),
           h("span", { className: "sb-field-label" }, tc("推送标签", "Tags on pushes"))),
         h("div", { className: "sb-tagpick-bar" },
           h("div", { className: "sb-tagpick-qwrap" + (on ? "" : " is-off") },
@@ -4152,7 +4308,7 @@
               value: String(tagQ || ""),
               placeholder: on
                 ? tc("点这里选标签，或输入名称新建", "Click to pick a tag, or type a new name")
-                : tc("勾上右边的勾选框才能选标签", "Tick the box to pick tags"),
+                : tc("勾上左边的勾选框才能选标签", "Tick the box to pick tags"),
               disabled: pushBusy || !on,
               onFocus: openTags,
               onClick: openTags,
@@ -4171,24 +4327,7 @@
                 var inp = document.querySelector(".sb-tagpick-qwrap .sb-input");
                 if (inp) inp.focus();
               },
-            }, "×") : null),
-          h("label", {
-            className: "sb-tagpick-sw",
-            title: tc("勾上后每次推送都带上选中的标签", "Tags ride along on every push"),
-          }, h("input", {
-            className: "sb-box",
-            type: "checkbox", checked: on, disabled: pushBusy,
-            "aria-label": tc("推送时带上选中的标签", "Apply picked tags on push"),
-            onChange: function (e) {
-              var v = e.target.checked;
-              if (!v) setTagOpen(false);
-              setPushDraft(function (prev) {
-                var next = Object.assign({}, prev || {});
-                next.pushTagsOn = v;
-                return next;
-              });
-            },
-          }))),
+            }, "×") : null)),
         picked,
         pop,
         h("span", { className: "sb-field-hint" }, hint));

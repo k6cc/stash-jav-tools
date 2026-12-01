@@ -34,7 +34,7 @@ if hasattr(sys.stdin, "reconfigure"):
 
 PLUGIN_ID = "SceneBackfill"
 DEFAULT_CATEGORY = "SceneBackfill"   # qB 分类的出厂值；设置里可改
-PLUGIN_VERSION = "1.2.1"
+PLUGIN_VERSION = "1.2.2"
 VIDEO_EXT = (".mp4", ".mkv", ".wmv", ".avi", ".ts", ".m2ts", ".mov", ".flv", ".m4v")
 # Video containers plus disc images: the format rule is release-level, so ISO
 # has to be visible to it even though it is never selected as a video file.
@@ -2027,6 +2027,41 @@ DEFAULT_FILE_SELECT = r"\.(mp4|mkv|wmv|ts|m2ts|avi|mov|m4v)$"
 DEFAULT_FILE_EXCLUDE = r"(^|/)samples?/"
 DEFAULT_FILE_MIN_SHARE = 0.3
 
+# Ranking preferences are user-editable, so they are literal word lists and
+# never patterns: nobody should have to escape a bracket to add a tag, and a
+# pasted list cannot turn into a regex that backtracks forever.
+DEFAULT_SUFFIX_LIST = ["C", "U", "UC"]
+DEFAULT_ADFILE_LIST = ["最新地址", "地址发布"]
+PREF_TOKEN_MAX = 20
+PREF_TOKEN_LEN = 40
+PREF_SPLIT_RE = re.compile(r"[,，、;；|\s]+")
+
+
+def pref_tokens(v):
+    """Turn a saved list or a typed string into clean tokens.
+
+    Accepts a list or one string separated by commas, 、 ; | or whitespace.
+    Deduped case-insensitively, each token capped in length and the list capped
+    in size, so one paste cannot make every later match crawl.
+    """
+    if isinstance(v, (list, tuple)):
+        raw = [str(x) for x in v]
+    else:
+        raw = PREF_SPLIT_RE.split(str(v or ""))
+    out, seen = [], set()
+    for x in raw:
+        s = str(x).strip()[:PREF_TOKEN_LEN]
+        if not s:
+            continue
+        k = s.lower()
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(s)
+        if len(out) >= PREF_TOKEN_MAX:
+            break
+    return out
+
 NUM_FIELDS = {"size", "seeders", "leechers", "filecount", "video_bytes",
               "largest_video", "largest_video_share"}
 # `anytext` is the torrent title plus every file name inside it: a blacklist
@@ -2366,6 +2401,8 @@ def default_rules():
         "unknown": "ask",
         "preferSuffix": False,
         "preferAdFile": False,
+        "suffixList": list(DEFAULT_SUFFIX_LIST),
+        "adFileList": list(DEFAULT_ADFILE_LIST),
     }
 
 
@@ -2376,14 +2413,23 @@ def get_rules(st):
         share = float(r.get("fileMinShare", d["fileMinShare"]))
     except Exception:
         share = d["fileMinShare"]
+    # A missing key means "never edited" and falls back to the built-ins; an
+    # empty list means the user cleared it, which must stay empty.
+    suffix = pref_tokens(r["suffixList"] if "suffixList" in r else d["suffixList"])
+    adfile = pref_tokens(r["adFileList"] if "adFileList" in r else d["adFileList"])
     return {
         "text": r.get("text", d["text"]),
         "fileSelect": r.get("fileSelect", d["fileSelect"]),
         "fileExclude": r.get("fileExclude", d["fileExclude"]),
         "fileMinShare": share,
         "unknown": (r.get("unknown") or d["unknown"]).lower(),
-        "preferSuffix": bool(r.get("preferSuffix", d["preferSuffix"])),
-        "preferAdFile": bool(r.get("preferAdFile", d["preferAdFile"])),
+        # Ticked with an empty list matches nothing, so it is off: the badge
+        # cannot be drawn either, and a preference that cannot fire would only
+        # confuse the save button into looking dirty.
+        "preferSuffix": bool(r.get("preferSuffix", d["preferSuffix"])) and bool(suffix),
+        "preferAdFile": bool(r.get("preferAdFile", d["preferAdFile"])) and bool(adfile),
+        "suffixList": suffix,
+        "adFileList": adfile,
     }
 
 
@@ -2416,18 +2462,37 @@ def title_score(code, title, date="", want=""):
 
 
 # Release-name suffixes: ABC-123-C / -U / -UC are re-uploads of the same scene
-# (typically unwatermarked or uncensored). Optional, because on other trackers
-# they mean nothing.
-SUFFIX_RE = re.compile(r"[-_ ](UC|C|U)(?![A-Za-z0-9])", re.I)
-# A "latest address" text file means the uploader kept the pack current.
-ADFILE_RE = re.compile(r"最新地址|地址发布", re.I)
+# (typically unwatermarked or uncensored). The list is user-editable, because on
+# other trackers these letters mean nothing.
+def suffix_tag(title, rules=None):
+    """Which suffix the title carries, if any -- badge data, not the preference.
 
-
-def suffix_tag(title):
+    The preference decides the +0.25; this decides whether the badge is drawn,
+    so it runs even when the preference is off. Longest token first, otherwise a
+    list holding both UC and U would report U. The right edge must not continue
+    into another word, so `U` does not match inside `UHD`.
+    """
+    toks = (rules or {}).get("suffixList")
+    if toks is None:
+        toks = DEFAULT_SUFFIX_LIST
+    toks = [x for x in toks if x]
+    if not toks:
+        return ""
+    alts = "|".join(re.escape(x) for x in sorted(toks, key=len, reverse=True))
+    pat = re.compile(r"[-_ ](" + alts + r")(?![A-Za-z0-9])", re.I)
     m = None
-    for m in SUFFIX_RE.finditer(title or ""):
+    for m in pat.finditer(title or ""):
         pass
     return (m.group(1).upper() if m else "")
+
+
+# A "latest address" text file means the uploader kept the pack current.
+def adfile_hit(names, rules=None):
+    toks = (rules or {}).get("adFileList")
+    if toks is None:
+        toks = DEFAULT_ADFILE_LIST
+    low = (names or "").lower()
+    return any(x.lower() in low for x in toks if x)
 
 
 def rank_score(code, date, cand, content, rules, want=""):
@@ -2435,13 +2500,13 @@ def rank_score(code, date, cand, content, rules, want=""):
     survivors the automatic push takes, so the optional preferences live here
     and not in the rule text."""
     score = title_score(code, cand.get("title") or "", date, want)
-    if rules.get("preferSuffix") and suffix_tag(cand.get("title")):
+    if rules.get("preferSuffix") and suffix_tag(cand.get("title"), rules):
         score += 0.25
     # Only a real file list can prove the note is inside the release, so a
     # magnet never earns this bonus.
     if rules.get("preferAdFile") and _content_ok(content):
         names = "\n".join(p for p, _ in (content.get("files") or []))
-        if ADFILE_RE.search(names):
+        if adfile_hit(names, rules):
             score += 0.3
     return round(score, 3)
 
@@ -3309,7 +3374,7 @@ def screen_scene(st, sid):
         c["score"] = rank_score(rec.get("code") or "", rec.get("date") or "",
                                 c, content, rules,
                                 rec.get("query") or rec.get("title") or "")
-        c["tag"] = suffix_tag(c.get("title") or "")
+        c["tag"] = suffix_tag(c.get("title") or "", rules)
         # Own key: `magnet` already holds the magnet URL and the push path
         # reads it when the .torrent download fails.
         c["isMagnet"] = cand_is_magnet(c, content)
@@ -3494,6 +3559,8 @@ def do_rules(ctx):
             "unknown": str(ctx.arg("unknown", "ask") or "ask").lower(),
             "preferSuffix": _truthy(ctx.arg("preferSuffix", ""), False),
             "preferAdFile": _truthy(ctx.arg("preferAdFile", ""), False),
+            "suffixList": pref_tokens(ctx.arg("suffixList", DEFAULT_SUFFIX_LIST)),
+            "adFileList": pref_tokens(ctx.arg("adFileList", DEFAULT_ADFILE_LIST)),
         }
         save_state(ctx, st, own=OWN_RULES)
         # Re-judge everything still in flight so the saved rules take effect on

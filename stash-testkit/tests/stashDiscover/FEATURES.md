@@ -222,3 +222,19 @@ pathname 没变，Stash 路由认为没动，卡片 DOM 不重建。
     toast = `已发送到 Whisparr（HD-1080p）`（390px 宽下自动折两行，不截断）
   - 单元（假服务）覆盖：auto→Any、指定 8→8、指定 99→回退 Any 且 `fallback:true`、
     无 Any 档案→id 最小、英文文案
+
+## 关注页未读与顺序快照（2.9.4 后修正，2026-12-02）
+
+- **点开一条不重建页面**：网格卡片与列表行都只做 `readMark` → 摘本卡 `ssd-card-new` /
+  本行 `ssd-row-new` → `paintFollowCounts()`。重建会把弹窗翻页（`_modalNav`）手里的节点
+  换掉，红框就摘在游离节点上；现在弹窗箭头 / 键盘 `→` / 横滑翻过去的卡片当场去红框。
+- **分组顺序按快照**：初始排序仍是「未读 → 已读 → 无新作品，同档按名称」，但结果存成
+  `_dp.followSeq`（stashId 序列），同批数据内只按快照出组。清空快照的显式动作：
+  进入关注页（`switchView("follow")`）、`latest` 数据落地或 SWR 回填、关注 / 取关成功、
+  点「全部已读」。页内读状态变化不会改动顺序 —— 正在看的那一组不会沉到视窗外。
+- **「全部已读」常驻 DOM**：按钮不再按 `unreadTotal > 0` 决定建不建，只切 `display`；
+  未读归零当场收起，未读重新出现（重新关注、数据刷新）当场出现。
+- **计数口径**：顶部「N 位关注 · N 部未读」按分组逐个算 `notifyItems()` 累加，分组头
+  文案同步；两者都只在 `paintFollowCounts()` 一处写。
+- 验法：`probe_follow_read_inplace.js` / `probe_follow_order_freeze.js` /
+  `probe_follow_mark_all.js`；造未读用 `clear_read_mirror.js` + `reset_read_marks.py`。

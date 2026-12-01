@@ -98,6 +98,19 @@ MSYS_NO_PATHCONV=1 python stash_dev.py eval \
 | `probe_meta_writethrough.py` | **四份元数据的写穿一次跑完**：`SSD.dpMeta` 在不在 / `rev` 表现状；`followToggle` 开→关（成功才落本地）；单条忽略 → 导入一条 → 导出里两条都在 → `restoreAll` 清零；`readMark`+`dpReadFlush` 写进 `meta-read.json`（`rev` 前进、`marks` 里有那条）。末段把演示用过的那条已读标记从服务端删掉 | **会写 `meta-follow` / `meta-ignore` / `meta-read`**，结束自清（`TEST999` 取关、场景清零） |
 | `probe_read_fail.py` | **已读失败口径三支一次跑完**：① `dpMeta.put` 打失败桩 → 标记后 flush，出**一条** toast 且带原因（`超时` / `文件被占用`）、`actionText=重试`、本地镜像与 `read.v1` 里那条已撤掉；② 恢复真 put + 派发 `pagehide` + 再 flush → 服务端 `rev` 不变、`serverHas=false`、无新 toast（**不补传**）；③ 再失败一次后调用 toast 的 `onAction` → `rev` 前进、`serverHas=true`。末段把 `meta-read.json` 清回 `{marks:{}}`、置 `SSD:dp:read.seeded.v1` | **会写 `meta-read.json` 与 `SSD:dp:read.v1`**，结束自清 |
 
+## 关注页未读与顺序（2.9.4 后修正：点开不重建、顺序按快照）
+
+| 脚本 | 验什么 | 会写数据吗 |
+|---|---|---|
+| `probe_follow_read_inplace.js` | **四段一趟跑完**：网格点卡 → 弹窗箭头 → 键盘 `→` → 列表模式点封面。每段都断言「卡片/行节点仍在文档里」（旧版点一张就整页 render，节点会游离）、红框 −1、组头「N 部未读」−1、顶部计数 −1、分组顺序不变。`ok` 为总判定 | 会把点开的几条标已读 |
+| `probe_follow_order_freeze.js` | 顺序快照：挑一组「未读全在首屏且读完会按名称换位」的分组 → 用 `SSD.dp.readMark` 一次读空 → 强行两次重渲染，断言组序逐位不变 → 点「关注」tab，断言落到算出来的已读档位次（`expectedIndexAfterRead`）。没有合适分组时给 hint，不硬判 | 把该组未读全部标已读 |
+| `probe_follow_mark_all.js` | 「全部已读」：按钮常驻 DOM（点击后 `display:none` 但节点还在）+ 点后立即重排 = 「有作品按名称」+「暂无新作品垫底」+ 顶部 0 部未读 + 组头全为已读。未读为 0 时直接给 hint 不硬判 | 清空关注页未读 |
+| `clear_read_mirror.js` | 造未读态第一步：删浏览器镜像 `SSD:dp:read.v1`，返回 `marksBefore` | 只删这一个键 |
+| `reset_read_marks.py` | 造未读态第二步：备份 `meta-read.json` 后把 `marks` 清成 `{}`、`rev+1`；`--dry-run` 只看现状，`--restore <备份>` 写回。备份落在同目录 `meta-read.bak-<时间>.json` | 改服务端已读标记 |
+
+> 造未读的标准三步：`clear_read_mirror.js` → `reset_read_marks.py` → 重载关注页。
+> 只清服务端会把本机镜像当种子回传，顺序反了测不出未读。
+
 ## 弹窗与按钮
 
 | 脚本 | 验什么 | 会写数据吗 |

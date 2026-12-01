@@ -253,3 +253,18 @@ v2.9.3 换了缓存落点与部分 UI 文案/类名后，`scripts/` 里有探针
 - **两处误报澄清**：`probe_tag_missing_text.js` 是 node 单测（`node probe_tag_missing_text.js zh|en`）、
   `probe_tpdb_api.py` 必须带位置参数 `batch|ids|sites|stab|all`，批量跑器里会被当成 FAIL。
 - 踩到并写进 PITFALLS「探针自身的两个坑」：只 restore 服务端不清 localStorage 镜像会让忽略记录回写；断言写死默认值会假红。
+
+### 关注页读状态不再触发重渲染（2026-12-02，未发版）
+
+用户两条体验问题：①关注页里某个演员的未读读完后，整组立刻掉档，正在看的分组跳出视窗；
+②弹窗里左右快速预览确实标了已读，但卡片红框要再点一张卡或切页返回才消失。
+
+- **根因同一个**：点卡处理器在 `view === "follow"` 时整页 `render()`。重建让 `_modalNav`
+  手里的节点全变游离（红框摘在看不见的地方），也顺带让 `groupTier()` 重新分档（分组沉底）。
+- **改法**：点卡只摘本卡红框 + `paintFollowCounts()`，不重建；分组顺序存 `_dp.followSeq`
+  快照，只在进页 / 数据落地 / 关注变动 / 全部已读时重排；「全部已读」按钮常驻 DOM 只切
+  `display`，未读归零当场收起。
+- **回归**：14 项专项（网格/列表/箭头/键盘/读空一组/重进页/全部已读/取关重关注/切 tab/计数
+  一致性/四视图冒烟/刷新/钻取页）+ 4 支既有探针（refresh_scroll、status_refresh、
+  batch_select、back_key）全过，0 报错。
+- 机制与探针坑见 PITFALLS「关注页读状态与顺序快照」；脚本见 SCRIPTS「关注页未读与顺序」。

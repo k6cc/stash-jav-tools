@@ -1005,7 +1005,9 @@ select.sb-input option {
   background: var(--sb-sink);
 }
 .sb-pref .sb-field-hint { margin-top: 0; }
-.sb-pref-input { width: 100%; max-width: 420px; box-sizing: border-box; }
+/* 词表输入框跟同页其它双列字段一样铺满卡片内宽，别再压 max-width，
+   否则会和「标题必须包含」那些输入框差出一截（用户 2026-12-01 指出）。 */
+.sb-pref-input { width: 100%; box-sizing: border-box; }
 .sb-pref-input:disabled { opacity: .55; cursor: default; }
 /* 规则原文单独一块；上下间隔交给 .sb-adv 的 gap 统一。 */
 .sb-extra { display: flex; flex-direction: column; gap: 6px; }

@@ -34,7 +34,7 @@ if hasattr(sys.stdin, "reconfigure"):
 
 PLUGIN_ID = "SceneBackfill"
 DEFAULT_CATEGORY = "SceneBackfill"   # qB 分类的出厂值；设置里可改
-PLUGIN_VERSION = "1.2.2"
+PLUGIN_VERSION = "1.2.3"
 VIDEO_EXT = (".mp4", ".mkv", ".wmv", ".avi", ".ts", ".m2ts", ".mov", ".flv", ".m4v")
 # Video containers plus disc images: the format rule is release-level, so ISO
 # has to be visible to it even though it is never selected as a video file.

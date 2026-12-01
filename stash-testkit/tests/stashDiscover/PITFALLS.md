@@ -517,6 +517,25 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
 - **入库只清场景，别清演员**：同源演员按 stash_id 复用，只有缺的才新建 —— 新建的会留在
   库里（`findPerformers.count` 会涨）。删演员会误伤测试前就存在的同源记录，宁可留着。
 
+## 首屏状态文案（2026-12-02 实测，待修）
+
+- **冷启动页头是空白**：`_dp.refreshing` 只在 `doRefresh()` 里置位，首屏的 `ensureData()`
+  不碰它；`statusText()` 只有 `refreshing` 时才给「更新中 n/N」，其余走 `relTime(fetchedAt)`，
+  而 `relTime(0)` 返回空串。所以首次安装 / 旧版本升上来、缓存全冷时，刷新按钮旁边十几秒
+  什么都没有 —— 不是样式丢字，是没有任何状态在写。
+- **首屏失败不会留下失败后缀**：`ensureData()` 的 catch 只写 `_dp.err[k]` 和模块错误框；
+  `setRefreshNote({fail:true})` 只出现在 `doRefresh → pollSettled` 里。用 `boxes_break.gql`
+  冷启动复现：页头「刚刚更新」，六个模块五个是错误框 —— 和 F4 修过的那条自相矛盾同源，
+  只是首次加载这条路没覆盖到。
+- **`fetchedAt` 取 max，任一数据集落地就盖章**：总览四个数据集并行，`trendingPerf` 往往先回，
+  页头立刻「刚刚更新」，而 `latest`（主场景卡）还在骨架里。实测时间线：0s 空白 + 全骨架 →
+  2s「刚刚更新」+ latest 骨架 → 6.1s 才有卡。判断「整页就绪」得看本视图依赖是否全部
+  settle，不能看 `Math.max`。
+- **冷启动慢先量请求，别先怀疑重复拉取**：冷启动 `/graphql` 正常 6 次
+  （`configuration` / `stats` / `runPluginOperation` / `queryScenes`×每个 box 各一次），
+  实测 20–29s 才回来的那条是走代理的 `queryScenes`，不是插件重复发。用
+  `probe_cold_start_reqs.js` 量，别凭感觉加重试/降并发。
+
 ## 底部留白 / 滚轮透传（第十二轮）
 
 - **「底部空白太多」多半是空 section 的内边距**：`[data-ssd-search]` 在点「搜索资源」前

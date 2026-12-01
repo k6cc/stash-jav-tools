@@ -115,6 +115,17 @@ MSYS_NO_PATHCONV=1 python stash_dev.py eval \
 > 造未读的标准三步：`clear_read_mirror.js` → `reset_read_marks.py` → 重载关注页。
 > 只清服务端会把本机镜像当种子回传，顺序反了测不出未读。
 
+## 首屏冷启动（首次安装 / 旧版本升级后）
+
+| 脚本 | 验什么 | 会写数据吗 |
+|---|---|---|
+| `clear_plugin_cache.js` | 冷启动第一步：清 IndexedDB `ssdDiscoverCache` 全部 store + localStorage 里遗留的 `SSD:dp:*:*.v5/v6`、`binge.source.*`；不动 prefs / 关注 / 已读 | 只清数据缓存 |
+| `probe_cold_start_status.js` | 冷启动时间线：每 400ms 采一次「页头状态文案 vs 6 个总览模块（okN/skel/ERR/empty）」，只记变化。用来抓「首屏十几秒页头空白」和「页头已说刚刚更新、latest 还是骨架」 | 否 |
+| `probe_cold_start_reqs.js` | 冷启动请求账：40s 内 `/graphql` 与插件后端次数、按查询名聚合、首末时间。正常约 6 次 `/graphql`（configuration / stats / runPluginOperation / queryScenes×每个 box） | 否，只包 `fetch` |
+
+> 标准跑法两步：`clear_plugin_cache.js`（--settle 4）→ 同一路由再跑观察脚本（`--settle 1`，
+> 让脚本在首屏还没落地时就开始采样）。两次是独立浏览器会话，但 profile 里的缓存状态是连续的。
+
 ## 设置页
 
 | 脚本 | 验什么 | 会写数据吗 |

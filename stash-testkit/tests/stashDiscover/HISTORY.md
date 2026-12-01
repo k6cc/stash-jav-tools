@@ -268,3 +268,27 @@ v2.9.3 换了缓存落点与部分 UI 文案/类名后，`scripts/` 里有探针
   一致性/四视图冒烟/刷新/钻取页）+ 4 支既有探针（refresh_scroll、status_refresh、
   batch_select、back_key）全过，0 报错。
 - 机制与探针坑见 PITFALLS「关注页读状态与顺序快照」；脚本见 SCRIPTS「关注页未读与顺序」。
+
+### 元数据提示文案不再中英混排（2026-12-02，未发版）
+
+- **症状**：撞 stale 时弹「另一台设备刚改过**Follow**，已同步最新版本…」，中文句子里嵌英文名。
+- **根因**：`META_LABEL` 在模块加载那一刻就把 `tc("关注","Follow")` 解析成字符串，之后又被塞进
+  中文模板；模块加载时语言还没定，那时拿到的是英文。
+- **改法**：`META_LABEL` 只存 `["关注","Follow"]` 这样的原文对，新增 `metaLabel(name)` 在
+  用到时才 `tc`；`metaFailToast` / `metaStaleToast` 两处改走它。
+- 回归：`probe_follow_meta_stale.js`，toast 现为「另一台设备刚改过关注，已同步最新版本，请再操作一次」。
+
+### 首屏状态链路（2026-12-02 分析，未改代码）
+
+冷启动（首次安装 / 旧版本升上来）三条现象：页头十几秒空白、失败时页头仍说「刚刚更新」、
+「刚刚更新」出现后卡片还要几秒才出来。三条同一处缺口：首屏路径没有状态机。
+
+- `_dp.refreshing` 只在 `doRefresh()` 里置，`ensureData()` 不维护 → 首屏没有「更新中 n/N」；
+  `relTime(0)` 返回空串 → 刷新按钮旁边一片空白。
+- 首屏失败只写 `_dp.err[k]` 与模块错误框，`setRefreshNote({fail})` 只在刷新收尾里调用 →
+  用 `boxes_break.gql` 冷启动复现：页头「刚刚更新」，六个模块五个错误框。
+- `fetchedAt` 取 max，任一数据集落地就盖章 → 实测 2s 就「刚刚更新」，`latest` 骨架撑到 6.1s。
+- 冷启动请求数正常（`/graphql` 6 次，`queryScenes`×3），20–29s 是代理链路的单次延迟，不是重复拉取。
+- 探针：`clear_plugin_cache.js` + `probe_cold_start_status.js` / `probe_cold_start_reqs.js`；
+  机制细节见 PITFALLS「首屏状态文案」。
+

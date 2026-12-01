@@ -22,7 +22,7 @@
   window.__ssdLoaded = true;
 
   var PLUGIN_ID = "stashDiscover";
-  var PLUGIN_VERSION = "2.9.3";
+  var PLUGIN_VERSION = "2.9.4";
   // DOM event fired after a discover-page scene is saved to the library;
   // discover.js listens and drops the card from its results
   var SCENE_SAVED_EVENT = "ssd:scene-saved";
@@ -3735,6 +3735,8 @@
 
     // Load once per performer. Error/empty states carry their own retry button —
     // silently re-scanning on every tab click would just repeat the same query.
+    // 忽略名单先跟服务器对一次（节流 5 分钟）：发现页关掉时这里是唯一入口
+    if (SSD.ignoreSync) { try { SSD.ignoreSync(); } catch (_) {} }
     if (!_state.loading && !_state.loadInitiated) {
       loadMissingScenes();
     }
@@ -5253,16 +5255,19 @@
     actions.className = "ssd-actions";
     var btn = makePanelBtn(tc("恢复显示", "Restore"), "primary");
     btn.onclick = function () {
-      var r = SSD.dpIgnore.remove("performers", hit.key);
-      if (!r.ok) {
-        dpToast(tc("恢复失败：浏览器存储写不进去", "Restore failed: storage rejected the write"), { duration: 6000 });
-        return;
-      }
-      try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
-      _state.cachedMissing = [];
-      _state.allLoaded = false;
-      _state.currentPage = 1;
-      loadAndRender(_state.perPage);
+      btn.disabled = true;
+      SSD.dpIgnore.remove("performers", hit.key).then(function (r) {
+        btn.disabled = false;
+        if (!r.ok) {
+          dpToast(ignFailText(r), { duration: 8000 });
+          return;
+        }
+        try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
+        _state.cachedMissing = [];
+        _state.allLoaded = false;
+        _state.currentPage = 1;
+        loadAndRender(_state.perPage);
+      });
     };
     actions.appendChild(btn);
     panel.appendChild(actions);
@@ -5439,49 +5444,66 @@
     if (_tabSel.busy) return;
     var items = _tabSel.items.slice();
     if (!items.length) return;
-    var keys = [], dropped = 0, failed = 0, already = 0;
+    var keys = [], dropped = 0, failed = 0, already = 0, firstErr = "";
+    // 串行提交：每忽略一条都要带上一份的 rev 去写服务器，并发会自己撞自己
+    var chain = Promise.resolve();
     items.forEach(function (item) {
       // 已在忽略列表里的跳过（用户 2026-10-30）：重复忽略本身是幂等的 —— 不写重复键、
       // 不改原记录的 at。真正的坑在撤销：keys 里若混进早就被忽略的场景，一次撤销会把
       // 更早那次的决策一起删掉。跳过它，撤销就只回滚本次新增。
       if (isItemIgnored(item)) { already++; return; }
-      var r = SSD.dpIgnore.ignoreScene(item);
-      if (r && r.ok) {
-        keys.push(r.key);
-        dropped += r.dropped || 0;
-      } else failed++;
+      chain = chain.then(function () {
+        return SSD.dpIgnore.ignoreScene(item).then(function (r) {
+          if (r && r.ok) {
+            keys.push(r.key);
+            dropped += r.dropped || 0;
+          } else {
+            failed++;
+            if (!firstErr) firstErr = (r && (r.stale ? tc("另一台设备刚改过忽略名单", "another device changed the list") : r.error)) || "";
+          }
+        });
+      });
     });
-    _tabSel.on = false;
-    _tabSel.keys = {};
-    _tabSel.items = [];
-    renderTabContent();
-    if (!keys.length) {
-      if (already) {
-        SSD.toast(tc("选中的 " + already + " 部都已在忽略列表里，无需重复忽略",
-                     "Selected " + already + " scenes are already ignored"), { duration: 4000 });
+    chain.then(function () {
+      _tabSel.on = false;
+      _tabSel.keys = {};
+      _tabSel.items = [];
+      renderTabContent();
+      if (!keys.length) {
+        if (already) {
+          SSD.toast(tc("选中的 " + already + " 部都已在忽略列表里，无需重复忽略",
+                       "Selected " + already + " scenes are already ignored"), { duration: 4000 });
+          return;
+        }
+        // 这里是演员页的批量忽略，没有场景弹窗 → 弹窗内的提示条没有宿主，
+        // 必须走底部 toast，否则这句错误会静默消失（同上一分支）。
+        SSD.toast(ignFailText({ error: firstErr }), { duration: 8000 });
         return;
       }
-      // 这里是演员页的批量忽略，没有场景弹窗 → 弹窗内的提示条没有宿主，
-      // 必须走底部 toast，否则这句错误会静默消失（同上一分支）。
-      SSD.toast(tc("忽略失败：浏览器存储写不进去（可能已满）",
-        "Ignore failed: browser storage rejected the write"), { duration: 6000 });
-      return;
-    }
-    var msg = tc("已忽略 " + keys.length + " 部场景", keys.length + " scenes ignored") +
-      (failed ? tc(" · " + failed + " 部失败", " · " + failed + " failed") : "") +
-      (already ? tc(" · " + already + " 部已在列表，跳过", " · " + already + " already ignored, skipped") : "");
-    if (dropped) msg += tc(" · 超出上限，淘汰最旧 " + dropped + " 条",
-                           " · cap reached, dropped " + dropped + " oldest");
-    SSD.toast(msg, {
-      actionText: tc("撤销", "Undo"),
-      duration: 6000,
-      onAction: function () {
-        keys.forEach(function (k) { SSD.dpIgnore.remove("scenes", k); });
-        // 走一遍完整装载而不是只清 cachedMissing 再 render：后者会让这一屏空着等
-        // 用户手动刷新（2026-10-30 实测）。忽略只影响渲染期的过滤，条目一直留在
-        // 结果里，所以这次装载命中快照也能把卡片捞回来，不必碰源。
-        loadMissingScenes();
-      },
+      var msg = tc("已忽略 " + keys.length + " 部场景", keys.length + " scenes ignored") +
+        (failed ? tc(" · " + failed + " 部没存上", " · " + failed + " failed to save") : "") +
+        (already ? tc(" · " + already + " 部已在列表，跳过", " · " + already + " already ignored, skipped") : "");
+      if (dropped) msg += tc(" · 超出上限，淘汰最旧 " + dropped + " 条",
+                             " · cap reached, dropped " + dropped + " oldest");
+      SSD.toast(msg, {
+        actionText: tc("撤销", "Undo"),
+        duration: 6000,
+        onAction: function () {
+          var undo = Promise.resolve(), failedUndo = 0;
+          keys.forEach(function (k) {
+            undo = undo.then(function () {
+              return SSD.dpIgnore.remove("scenes", k).then(function (r) { if (!r.ok) failedUndo++; });
+            });
+          });
+          undo.then(function () {
+            if (failedUndo) SSD.toast(ignFailText({ error: tc("有 " + failedUndo + " 条没恢复", failedUndo + " could not be restored") }), { duration: 8000 });
+          });
+          // 走一遍完整装载而不是只清 cachedMissing 再 render：后者会让这一屏空着等
+          // 用户手动刷新（2026-10-30 实测）。忽略只影响渲染期的过滤，条目一直留在
+          // 结果里，所以这次装载命中快照也能把卡片捞回来，不必碰源。
+          loadMissingScenes();
+        },
+      });
     });
   }
 
@@ -8015,6 +8037,8 @@
 
   function closeModal() {
     destroyModalDom();
+    // 已读记录在弹窗里只记内存，关弹窗这刻一次性提交服务器（2026-12-01）
+    if (SSD.dpReadFlush) { try { SSD.dpReadFlush(); } catch (_) {} }
     // 把自己压的那条 history 记录退掉（返回键关的这次会跳过，见 modalBack）
     if (_modalBackId) { modalBack.release(_modalBackId); _modalBackId = 0; }
     _state.modal = null;
@@ -9315,39 +9339,41 @@
       SSD.toast(tc("已在忽略列表里", "Already in the ignore list"), { duration: 4000 });
       return;
     }
-    var r = SSD.dpIgnore.ignoreScene(item);
     var sc = item.scene || {};
     var name = sc.title || sc.code || String(sc.id);
-    if (!r.ok) {
-      // 写失败必须说出来（§3.2）：不能让 UI 显示"已忽略"而实际没落库。
-      // 只走 toast —— 弹窗里那一栏是空的（没搜过），插进去看不见。
-      SSD.toast(tc("忽略失败：记录只保留在本次会话", "Ignore failed: kept in memory only"),
-        { duration: 6000 });
-      return;
-    }
+    SSD.dpIgnore.ignoreScene(item).then(function (r) {
+      if (!r.ok) {
+        // 写失败必须说出来（§3.2）：不能让 UI 显示"已忽略"而实际没落库。
+        // 只走 toast —— 弹窗里那一栏是空的（没搜过），插进去看不见。
+        SSD.toast(ignFailText(r), { duration: 8000 });
+        return;
+      }
 
-    closeModal();
-    if (item._dp) {
-      // 发现页：卡片由页面重绘（filterPipeline 会再跑一遍）
-      try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
-    } else {
-      // 演员页发现 tab：卡片留着，靠 getFilteredMissing 的过滤器隐藏 —— 这样
-      // 「临时查看已忽略」还能把它拿回来（用户 2026-10-30）
-      renderTabContent();
-    }
-
-    var msg = tc("已忽略「" + name + "」", "Ignored: " + name);
-    if (r.dropped) {
-      msg += tc(" · 超出上限，淘汰最旧 " + r.dropped + " 条",
-                " · cap reached, dropped " + r.dropped + " oldest");
-    }
-    SSD.toast(msg, {
-      actionText: tc("撤销", "Undo"),
-      onAction: function () {
-        SSD.dpIgnore.remove("scenes", r.key);
+      closeModal();
+      if (item._dp) {
+        // 发现页：卡片由页面重绘（filterPipeline 会再跑一遍）
         try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
-        if (!item._dp) renderTabContent();
-      },
+      } else {
+        // 演员页发现 tab：卡片留着，靠 getFilteredMissing 的过滤器隐藏 —— 这样
+        // 「临时查看已忽略」还能把它拿回来（用户 2026-10-30）
+        renderTabContent();
+      }
+
+      var msg = tc("已忽略「" + name + "」", "Ignored: " + name);
+      if (r.dropped) {
+        msg += tc(" · 超出上限，淘汰最旧 " + r.dropped + " 条",
+                  " · cap reached, dropped " + r.dropped + " oldest");
+      }
+      SSD.toast(msg, {
+        actionText: tc("撤销", "Undo"),
+        onAction: function () {
+          SSD.dpIgnore.remove("scenes", r.key).then(function (u) {
+            if (!u.ok) SSD.toast(ignFailText(u), { duration: 8000 });
+          });
+          try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
+          if (!item._dp) renderTabContent();
+        },
+      });
     });
   }
 
@@ -10192,8 +10218,11 @@
       });
     }).then(function (created) {
       // 手动入库成功 → 该场景的忽略记录没意义了（§3 最后一条）
+      // 这次清理由系统代做、用户看不见，写失败不拦着入库结果，只记一条告警
       if (SSD.dpIgnore && SSD.dpIgnore.isSceneIgnored(endpoint, sc.id)) {
-        SSD.dpIgnore.remove("scenes", SSD.dpIgnore.key(endpoint, sc.id));
+        SSD.dpIgnore.remove("scenes", SSD.dpIgnore.key(endpoint, sc.id)).then(function (r) {
+          if (!r.ok) console.warn("[SSD] ignore cleanup after import failed:", r.error || r.stale);
+        });
         try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
       }
       return created;
@@ -11757,24 +11786,175 @@
 
   // 写失败不能静默（§3.2）：缓存写失败只是下次重拉，忽略记录写失败等于
   // 丢失用户决策 —— 内存副本保留，调用方负责 toast 出来
-  function ignoreWrite() {
+  //
+  // 2026-12-01 起忽略名单也走 plugin-data（与关注同一口径）：
+  //   · 读 —— 仍然同步读 localStorage，列表过滤每帧都要问，不能等 Promise
+  //   · 写 —— 先写服务器，服务器确认后才写本地镜像；服务器失败就把内存回滚
+  //   · 老数据 —— 进页面时由 ignoreBootstrap() 一次性上云（服务器为空才推）
+  // ─── 共享元数据通道（plugin-data/stashDiscover/meta-*.json）───────────────
+  // 放在主 JS 而不是发现页模块里：忽略按钮在原生场景页也会出现，那时发现页的
+  // 模块根本没加载。四份数据共用同一张 rev 表，谁写都走这里。
+  // 口径：先服务器、成功后再落本地；失败当场报错；不做离线队列、不做后台重试。
+  var _dpMetaRev = { follow: 0, ignore: 0, gender: 0, read: 0 };
+  // 元数据这几条写请求本来就小，30 秒还没回来基本就是卡住了。加超时不是为了
+  // 自动重试，而是为了能对用户说出「超时」这个原因（用户 2026-12-01 要求失败
+  // 提示要能判断：超时 / 文件占用）。
+  var DP_META_TIMEOUT_MS = 30000;
+  function dpMetaCall(args) {
+    var ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    var timer = 0, timedOut = false;
+    var p = new Promise(function (resolve, reject) {
+      if (ctrl) {
+        timer = setTimeout(function () { timedOut = true; ctrl.abort(); }, DP_META_TIMEOUT_MS);
+      }
+      fetch(appUrl("/graphql"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: "mutation($id:ID!,$a:Map!){runPluginOperation(plugin_id:$id,args:$a)}",
+                               variables: { id: "stashDiscover", a: args } }),
+        signal: ctrl ? ctrl.signal : undefined,
+      }).then(function (r) { return r.json(); }).then(resolve, reject);
+    }).then(function (data) {
+      if (data && data.errors) throw new Error(JSON.stringify(data.errors));
+      return (data && data.data && data.data.runPluginOperation) || null;
+    }).then(function (r) { return r; }, function (e) {
+      if (timedOut || (e && e.name === "AbortError")) throw new Error("timeout");
+      var msg = (e && e.message) || String(e);
+      // 反代回 HTML / 502 时 r.json() 抛的是 SyntaxError，原样抛给用户等于没说
+      if (e && e.name === "SyntaxError") throw new Error("服务器返回了非预期内容：" + msg);
+      throw e;
+    });
+    p.then(clear, clear);
+    function clear() { if (timer) { clearTimeout(timer); timer = 0; } }
+    return p;
+  }
+  function dpMetaGet(name) { return dpMetaCall({ mode: "meta_get", name: name }); }
+  function dpMetaPut(name, data) {
+    return dpMetaCall({ mode: "meta_put", name: name, rev: _dpMetaRev[name] || 0, data: data })
+      .then(function (r) {
+        if (r && r.ok) { _dpMetaRev[name] = r.rev; return { ok: true }; }
+        if (r && r.stale) { _dpMetaRev[name] = r.rev; return { ok: false, stale: true, data: r.data, rev: r.rev }; }
+        return { ok: false, error: (r && r.error) || "" };
+      }, function (e) {
+        return { ok: false, error: (e && e.message) || String(e) };
+      });
+  }
+  function dpMetaReload(name) {
+    return dpMetaGet(name).then(function (r) {
+      if (r) _dpMetaRev[name] = r.rev || 0;
+      return r;
+    });
+  }
+
+  // 共享忽略记录的首屏同步。发现页可以被关掉（enableDiscoverPage=off），那时
+  // discover.js 根本不加载，但演员页的「发现」tab 照样要忽略/入库 —— 所以这一步
+  // 放在主 JS，由 tab 打开时触发。节流 5 分钟：忽略库可能几百 KB，不能每页都拉。
+  // 口径：服务器有就以服务器为准（覆盖本地），服务器为空才把本机这份推上去。
+  var DP_IGN_SYNC_KEY = "SSD:ign:syncedAt";
+  var DP_IGN_REV_KEY = "SSD:ign:rev";       // 上次同步时的 rev：节流命中时也要知道从哪个版本往上写
+  var DP_IGN_SYNC_MS = 5 * 60 * 1000;
+  var _ignSyncPromise = null;
+
+  function ignoreSyncShared(force) {
+    if (_ignSyncPromise && !force) return _ignSyncPromise;
+    if (!force) {
+      try {
+        var at = Number(sessionStorage.getItem(DP_IGN_SYNC_KEY) || 0);
+        var rv = sessionStorage.getItem(DP_IGN_REV_KEY);
+        // 只有「时间没到」且「rev 也知道」才敢跳过：缺 rev 就不知道从哪个版本往上写
+        if (at && Date.now() - at < DP_IGN_SYNC_MS && rv !== null && rv !== "") {
+          // 跳过这次拉取，但把上次记下的 rev 接上 —— 否则本页第一次写会带 rev 0
+          // 撞 stale，白白丢掉用户这次操作
+          _dpMetaRev.ignore = Number(rv) || 0;
+          return Promise.resolve(null);
+        }
+      } catch (_) {}
+    }
+    _ignSyncPromise = dpMetaGet("ignore").then(function (r) {
+      if (!r) return null;
+      _dpMetaRev.ignore = r.rev || 0;
+      try { sessionStorage.setItem(DP_IGN_REV_KEY, String(_dpMetaRev.ignore)); } catch (_) {}
+      var d = r.data || {};
+      var n = Object.keys(d.scenes || {}).length + Object.keys(d.performers || {}).length;
+      if (!SSD.dpIgnore) return null;
+      var local = SSD.dpIgnore.store() || { scenes: {}, performers: {} };
+      var have = Object.keys(local.scenes || {}).length + Object.keys(local.performers || {}).length;
+      if (n) {
+        SSD.dpIgnore.adopt(d);
+        try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
+        return null;
+      }
+      if (!have) return null;
+      return SSD.dpIgnore.persist();      // 一次性迁移：服务器空 → 上传本机这份
+    }).then(function (res) {
+      try { sessionStorage.setItem(DP_IGN_SYNC_KEY, String(Date.now())); } catch (_) {}
+      return res || null;
+    }, function (e) {
+      console.warn("[SSD] ignore sync failed:", e);   // 读失败不拦着 tab，用本地这份
+      return null;
+    });
+    return _ignSyncPromise;
+  }
+
+  function ignoreAdopt(data) {
+    var st = { scenes: {}, performers: {}, trimmed: 0 };
+    if (data && typeof data === "object") {
+      if (data.scenes && typeof data.scenes === "object") st.scenes = data.scenes;
+      if (data.performers && typeof data.performers === "object") st.performers = data.performers;
+      if (typeof data.trimmed === "number" && data.trimmed > 0) st.trimmed = data.trimmed;
+    }
+    _ignoreMemo = st;
+    try { localStorage.setItem(DP_IGNORE_KEY, ignorePayload(st)); }
+    catch (e) { /* 本地存不下就只留内存，服务器那份是准的 */ }
+    return st;
+  }
+
+  function ignorePersist() {
     var st = ignoreStore();
     var r = ignoreTrim(st);
-    try {
-      localStorage.setItem(DP_IGNORE_KEY, r.payload);
-      return { ok: true, dropped: r.dropped };
-    } catch (e) {
-      return { ok: false, dropped: r.dropped, error: (e && e.name) || String(e) };
+    var M = window.SSD && SSD.dpMeta;
+    if (!M || typeof M.put !== "function") {
+      return Promise.resolve({ ok: false, dropped: r.dropped,
+        error: tc("共享存储还没就绪", "shared storage is not ready") });
     }
+    return M.put("ignore", { scenes: st.scenes, performers: st.performers, trimmed: st.trimmed || 0 })
+      .then(function (res) {
+        if (res && res.ok) {
+          try { localStorage.setItem(DP_IGNORE_KEY, ignorePayload(ignoreStore())); }
+          catch (e) { /* 服务器已存下，本地镜像写不进只影响下次启动前的读 */ }
+          try { sessionStorage.setItem(DP_IGN_REV_KEY, String(_dpMetaRev.ignore)); } catch (_) {}
+          return { ok: true, dropped: r.dropped };
+        }
+        // 别的设备刚改过：以服务器为准整包覆盖，本地这次的改动作废（不自动重发）
+        if (res && res.stale && res.data) {
+          ignoreAdopt(res.data);
+          try { sessionStorage.setItem(DP_IGN_REV_KEY, String(_dpMetaRev.ignore)); } catch (_) {}
+        }
+        return { ok: false, stale: !!(res && res.stale), dropped: r.dropped,
+          error: (res && res.error) || "" };
+      }, function (e) {
+        return { ok: false, dropped: r.dropped, error: (e && e.message) || String(e) };
+      });
+  }
+
+  function ignFailText(r) {
+    if (r && r.stale) {
+      return tc("另一台设备刚改过忽略名单，已同步，请再点一次",
+                "another device just changed the ignore list; synced, click again");
+    }
+    return tc("没能保存：", "could not save: ") +
+      ((r && r.error) || tc("服务器没有响应", "no response from the server")) +
+      tc("（这次修改没有生效）", " (the change was not applied)");
   }
 
   function ignoreScene(item) {
     var sc = (item && item.scene) || {};
     var ep = String((item && item.endpoint) || "").toLowerCase();
-    if (!ep || !sc.id) return { ok: false, error: "no key" };
+    if (!ep || !sc.id) return Promise.resolve({ ok: false, error: "no key" });
     var st = ignoreStore();
     var k = ignoreKey(ep, sc.id);
-    if (!st.scenes[k]) {
+    var prev = st.scenes[k] || null;
+    if (!prev) {
       var imgs = (item.images && item.images.length ? item.images : (sc.images || []));
       var allNames = [];
       (sc.performers || []).forEach(function (p) {
@@ -11796,18 +11976,25 @@
       if (allNames.length > names.length) snap.pn = allNames.length;
       st.scenes[k] = snap;
     }
-    var r = ignoreWrite();
-    r.key = k;
-    return r;
+    return ignorePersist().then(function (r) {
+      // 服务器没存下：把内存里刚加的那条撤掉，界面才不会显示「已忽略」却其实没落盘
+      if (!r.ok && !r.stale && !prev) {
+        var cur = ignoreStore();
+        delete cur.scenes[k];
+      }
+      r.key = k;
+      return r;
+    });
   }
 
   function ignorePerformer(o) {
     o = o || {};
     var ep = String(o.endpoint || "").toLowerCase();
-    if (!ep || !o.stashId) return { ok: false, error: "no key" };
+    if (!ep || !o.stashId) return Promise.resolve({ ok: false, error: "no key" });
     var st = ignoreStore();
     var k = ignoreKey(ep, o.stashId);
-    if (!st.performers[k]) {
+    var prev = st.performers[k] || null;
+    if (!prev) {
       var snap = { at: Date.now(), name: ignClip(o.name, IGN_TEXT_CAP.name), image: o.image || "" };
       // 别名只在不额外请求时带（管理页搜索用，约 +10 字符/条）
       var als = ignClipList(o.aliases, IGNORE_SNAPSHOT_A, IGN_TEXT_CAP.alias);
@@ -11823,9 +12010,14 @@
       if (o.gender) snap.gender = String(o.gender).slice(0, 24);
       st.performers[k] = snap;
     }
-    var r = ignoreWrite();
-    r.key = k;
-    return r;
+    return ignorePersist().then(function (r) {
+      if (!r.ok && !r.stale && !prev) {
+        var cur = ignoreStore();
+        delete cur.performers[k];
+      }
+      r.key = k;
+      return r;
+    });
   }
 
   // ─── 快照补全：把「国籍 / 生日 / 性别 / 别名」补进已有记录 ─────────────────
@@ -11895,15 +12087,17 @@
                 wrote = true;
               }
               if (!wrote) return;
-              ignoreWrite();
               n++;
             }).catch(function () { /* 单条失败不影响其它条 */ });
         });
       });
       return chain.then(function () {
-        // 一次性通知，避免每补一条就重绘一次管理页
+        // 一次性落盘 + 一次性通知（避免每补一条就写一次服务器、重绘一次管理页）
         if (n > 0) {
-          try { window.dispatchEvent(new CustomEvent("ssd:ign-enriched", { detail: n })); } catch (_) {}
+          return ignorePersist().then(function () {
+            try { window.dispatchEvent(new CustomEvent("ssd:ign-enriched", { detail: n })); } catch (_) {}
+            return n;
+          }, function () { return n; });
         }
         return n;
       });
@@ -11912,20 +12106,37 @@
 
   function ignoreRemove(kind, key) {
     var st = ignoreStore();
-    var bag = st[kind === "performers" ? "performers" : "scenes"];
-    if (!bag[key]) return { ok: true, removed: 0 };
+    var name = kind === "performers" ? "performers" : "scenes";
+    var bag = st[name];
+    var prev = bag[key];
+    if (!prev) return Promise.resolve({ ok: true, removed: 0 });
     delete bag[key];
-    return ignoreWrite();
+    return ignorePersist().then(function (r) {
+      // 服务器没删掉：把记录放回去，别显示成已恢复
+      if (!r.ok && !r.stale) {
+        var cur = ignoreStore();
+        if (cur[name] && !cur[name][key]) cur[name][key] = prev;
+      }
+      r.removed = 1;
+      return r;
+    });
   }
 
   function ignoreRestoreAll(kind) {
     var st = ignoreStore();
-    var bag = st[kind === "performers" ? "performers" : "scenes"];
+    var name = kind === "performers" ? "performers" : "scenes";
+    var bag = st[name];
     var n = Object.keys(bag).length;
-    st[kind === "performers" ? "performers" : "scenes"] = {};
-    var r = ignoreWrite();
-    r.removed = n;
-    return r;
+    var prev = bag;
+    st[name] = {};
+    return ignorePersist().then(function (r) {
+      if (!r.ok && !r.stale) {
+        var cur = ignoreStore();
+        cur[name] = prev;
+      }
+      r.removed = n;
+      return r;
+    });
   }
 
   var dpIgnore = {
@@ -11943,6 +12154,11 @@
     ignorePerformer: ignorePerformer,
     remove: ignoreRemove,
     restoreAll: ignoreRestoreAll,
+    // 进页面时用服务器那份覆盖本地（ignoreBootstrap），以及手动重推
+    adopt: ignoreAdopt,
+    persist: ignorePersist,
+    // 统一的失败文案（stale 与真失败分开说），各页共用
+    failText: ignFailText,
     trimmed: function () { return ignoreStore().trimmed || 0; },
     count: function () {
       var st = ignoreStore();
@@ -11972,6 +12188,7 @@
       catch (e) { return { ok: false, error: tc("JSON 解析失败", "not valid JSON"), added: 0, skipped: 0, invalid: 0, fileVersion: 0 }; }
       if (!o || typeof o !== "object") return { ok: false, error: tc("不是忽略记录文件", "not an ignore-list file"), added: 0, skipped: 0, invalid: 0, fileVersion: 0 };
       var st = ignoreStore();
+      var beforeS = Object.assign({}, st.scenes), beforeP = Object.assign({}, st.performers);
       var added = 0, skipped = 0, invalid = 0;
       // 版本握手（用户 2026-10-30 审计定稿）：v1 = 当前结构，字段见 exportJSON。
       // 更高版本不拒绝也不猜 —— 只按已知字段重建（多余字段本来就不透传），
@@ -12016,10 +12233,19 @@
           added++;
         });
       });
-      var w = ignoreWrite();
-      return { ok: w.ok, added: added, skipped: skipped, invalid: invalid,
-               fileVersion: fileVersion, dropped: w.dropped || 0,
-               error: w.ok ? "" : tc("浏览器存储写不进去（可能已满）", "browser storage rejected the write (probably full)") };
+      return ignorePersist().then(function (w) {
+        if (!w.ok && !w.stale) {          // 服务器没写进去：整批撤回，不能显示成导入成功
+          var cur = ignoreStore();
+          cur.scenes = beforeS;
+          cur.performers = beforeP;
+        }
+        return { ok: w.ok, added: w.ok ? added : 0, skipped: skipped, invalid: invalid,
+                 fileVersion: fileVersion, dropped: w.dropped || 0, stale: !!w.stale,
+                 error: w.ok ? "" : (w.stale
+                   ? tc("另一台设备刚改过忽略名单，已同步，请再导入一次",
+                        "another device just changed the ignore list; re-import")
+                   : (w.error || tc("服务器没写进去", "server did not accept the write"))) };
+      });
     },
     // 存储被外部改动（另一个页面 / 手动清过）后重新读盘
     reload: function () { _ignoreMemo = null; return ignoreStore(); },
@@ -12287,6 +12513,13 @@
     boxPerfDetail: boxPerfDetail,
     // 两处「忽略」按钮共用的外观（场景详情弹窗 / 演员详情弹层）
     banButton: ssdBanButton,
+    // 共享元数据通道（关注/忽略/性别偏好/已读）：四份数据、一张 rev 表
+    dpMeta: {
+      rev: _dpMetaRev, get: dpMetaGet, put: dpMetaPut, reload: dpMetaReload,
+      setRev: function (name, rev) { _dpMetaRev[name] = rev || 0; },
+    },
+    // 忽略记录的跨设备同步（发现页关掉时，发现 tab 靠它拿服务器那份）
+    ignoreSync: ignoreSyncShared,
     // TPDB REST fallback（列表接口故障）
     callBoxSceneList: callBoxSceneList,
     callBoxPerformerList: callBoxPerformerList,

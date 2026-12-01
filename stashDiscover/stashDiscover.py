@@ -12,12 +12,15 @@ Modes:
   search          — Jackett Torznab search, args: query
   push_download   — push a torrent to the downloader,
                     args: magnet / link (Torznab download URL), (optional) savepath
+  meta_get        — read the shared metadata file (follow / ignore / gender / read)
+  meta_put        — replace it, args: rev (int), data (object)
 """
 
 import sys
 import json
 import os
 import re
+import time
 import base64
 import urllib.request
 import urllib.parse
@@ -44,6 +47,10 @@ PLUGIN_ID = "stashDiscover"
 # 单次搜索下发给前端的条数上限。operation 通道没有日志的 64KB 行上限；
 # UI 仍然分页渲染，200 只是"能一次拿全"，不是"一屏显示 200 条"。
 SEARCH_RESULT_LIMIT = 200
+# Torznab 标准分类树里 6000 = XXX，Jackett 的 cat 与 Prowlarr 的 categories 都认。
+# 自由文本查询会被索引器按词 OR 展开，「标题只沾一个词」的无关条目也会回来；
+# 在查询层先挡掉非成人分类，比事后在本地筛更省流量。与 SceneBackfill 同口径。
+ADULT_CATEGORY = "6000"
 
 
 def _safe_text(s):
@@ -113,6 +120,10 @@ class StashInterface:
             return v.get("str", default)
         return v
 
+    def get_arg_raw(self, key, default=None):
+        """不看 str/int 包装的原始值：meta_put 要收整块 dict。"""
+        return self._args.get(key, default)
+
     def get_plugin_config(self):
         # configuration.plugins 是 PluginConfigMap（JSON 对象，key=插件ID，value=设置），不带 subfields
         data = self._gql("query{configuration{plugins}}")
@@ -148,6 +159,146 @@ def emit_result(obj):
 def emit_error(msg):
     log_warn(f"error → {msg[:200]}")
     print(json.dumps({"error": msg}, ensure_ascii=False), flush=True)
+
+
+# ─── 共享元数据（关注 / 忽略 / 性别偏好 / 已读）──────────────────────────
+# 关注名单以前只活在 localStorage：换设备、换浏览器就没了（论坛 #63）。这里把它
+# 落到 plugin-data/stashDiscover/ 下，所有设备读同一份。
+# 后端对内容不透明：结构由前端定，后端只保证原子写、版本号自增、大小上限。
+# 不写进插件目录、也不走 ui.assets —— 那个目录匿名可读可列（见上面 emit_result 的注）。
+# 四份分开存（meta-follow.json / meta-ignore.json / meta-gender.json / meta-read.json）：
+# 忽略记录可以到几百 KB，关注只有几 KB，合成一份会让每次点关注都重传整包。
+META_NAMES = ("follow", "ignore", "gender", "read")
+META_MAX_BYTES = 4 * 1024 * 1024   # 单份上限，防写错东西把磁盘塞满
+
+
+def config_dir():
+    """Stash 配置目录：往上找到带 config.yml 的那层（与 SceneBackfill 同口径）。"""
+    p = _PLUGIN_DIR
+    for _ in range(6):
+        p = os.path.dirname(p)
+        if os.path.isfile(os.path.join(p, "config.yml")):
+            return p
+    return None
+
+
+def meta_path(name):
+    base = config_dir() or os.path.dirname(_PLUGIN_DIR)
+    d = os.path.join(base, "plugin-data", PLUGIN_ID)
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, f"meta-{name}.json")
+
+
+def meta_empty():
+    return {"rev": 0, "updatedAt": 0, "data": None}
+
+
+def meta_load(name):
+    p = meta_path(name)
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            doc = json.load(f)
+    except FileNotFoundError:
+        return meta_empty()
+    except (OSError, ValueError) as e:
+        # 坏文件不静默覆盖：留一份 .bad 现场，再当空文件处理（rev 0）。
+        try:
+            os.replace(p, p + ".bad-" + str(int(time.time())))
+        except OSError:
+            pass
+        log_warn(f"{os.path.basename(p)} unreadable ({e}); kept a .bad copy, starting empty")
+        return meta_empty()
+    if not isinstance(doc, dict) or not isinstance(doc.get("rev"), int):
+        log_warn(f"{os.path.basename(p)} has no integer rev; treating as empty")
+        return meta_empty()
+    doc.setdefault("updatedAt", 0)
+    return doc
+
+
+def meta_save(name, rev, data):
+    doc = {"rev": rev, "updatedAt": int(time.time() * 1000), "data": data}
+    p = meta_path(name)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, p)
+    return doc
+
+
+def meta_name_arg(stash, zh):
+    name = str(stash.get_arg_raw("name", "") or "").strip().lower()
+    if name not in META_NAMES:
+        emit_error(_t(zh,
+                      f"未知的共享数据名：{name or '(空)'}，只能是 {' / '.join(META_NAMES)}",
+                      f"Unknown shared-data name: {name or '(empty)'}; expected one of {' / '.join(META_NAMES)}"))
+        return None
+    return name
+
+
+def do_meta_get(stash, zh=True):
+    name = meta_name_arg(stash, zh)
+    if not name:
+        return
+    doc = meta_load(name)
+    emit_result({"mode": "meta_get", "name": name, "rev": int(doc.get("rev") or 0),
+                 "updatedAt": int(doc.get("updatedAt") or 0),
+                 "data": doc.get("data")})
+
+
+def _oserror_reason(e):
+    """把写入失败的 OSError 说成用户能判断的原因（前端会原样带到 toast）。"""
+    win = getattr(e, "winerror", None)
+    eno = getattr(e, "errno", None)
+    if win in (32, 33) or eno in (11, 16):
+        return "文件被占用（另一个进程正在读写），稍后重试"
+    if win == 5 or eno in (1, 13, 21):
+        return "没有写权限"
+    if eno == 28:
+        return "磁盘空间不足"
+    return f"写入失败：{e}"
+
+
+def do_meta_put(stash, zh=True):
+    """整份写入，带 rev 校验：rev 落后说明别的设备先写过，把服务端版本带回去。"""
+    name = meta_name_arg(stash, zh)
+    if not name:
+        return
+    try:
+        rev = int(stash.get_arg_raw("rev", None))
+    except (TypeError, ValueError):
+        emit_error(_t(zh, "meta_put 缺少 rev", "meta_put requires rev"))
+        return
+    data = stash.get_arg_raw("data", None)
+    if not isinstance(data, dict):
+        emit_error(_t(zh, "meta_put 的 data 必须是对象", "meta_put data must be an object"))
+        return
+    blob = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    if len(blob.encode("utf-8")) > META_MAX_BYTES:
+        emit_error(_t(zh,
+                      f"共享数据超过 {META_MAX_BYTES // 1048576} MB，拒绝写入",
+                      f"Shared metadata exceeds {META_MAX_BYTES // 1048576} MB — write rejected"))
+        return
+    cur = meta_load(name)
+    cur_rev = int(cur.get("rev") or 0)
+    if rev != cur_rev:
+        emit_result({"mode": "meta_put", "name": name, "ok": False, "stale": True,
+                     "rev": cur_rev, "updatedAt": int(cur.get("updatedAt") or 0),
+                     "data": cur.get("data")})
+        return
+    try:
+        doc = meta_save(name, cur_rev + 1, data)
+    except OSError as e:
+        # 不吞：Windows 上 os.replace 遇到被占用的目标文件会抛 WinError 32，
+        # 前端要把这条原因显示给用户（不是「未知错误」）
+        log_warn(f"meta_put {name} failed: {e}")
+        emit_error(_t(zh,
+                      f"共享数据写入失败：{_oserror_reason(e)}",
+                      f"Could not write the shared metadata: {e}"))
+        return
+    emit_result({"mode": "meta_put", "name": name, "ok": True, "rev": doc["rev"],
+                 "updatedAt": doc["updatedAt"]})
 
 
 # ─── 界面语言 ────────────────────────────────────────────────────────────
@@ -342,7 +493,8 @@ def do_search(stash, query, zh=True):
     log_info(f"Jackett endpoint: {jackett_url}")
 
     sep = "&" if "?" in jackett_url else "?"
-    url = f"{jackett_url}{sep}apikey={urllib.parse.quote(jackett_key)}&q={urllib.parse.quote(query)}"
+    url = (f"{jackett_url}{sep}apikey={urllib.parse.quote(jackett_key)}"
+           f"&cat={ADULT_CATEGORY}&q={urllib.parse.quote(query)}")
 
     log_info(f"Jackett search: {query}")
     status, body, _ = http_request(url, timeout=jackett_timeout)
@@ -1414,6 +1566,10 @@ def main():
             do_whisparr_profiles(stash, zh)
         elif mode == "test":
             do_test(stash, zh)
+        elif mode == "meta_get":
+            do_meta_get(stash, zh)
+        elif mode == "meta_put":
+            do_meta_put(stash, zh)
         else:
             emit_error(f"Unknown mode: {mode or '(empty)'}")
 

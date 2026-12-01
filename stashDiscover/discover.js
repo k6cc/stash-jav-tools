@@ -706,7 +706,146 @@
     };
   }
 
-  function cacheWrite(host, family, sinceIsoDate, scenes, genders) {
+  // ── 2.3b 缓存落盘：IndexedDB + gzip（2026-12-01）───────────────────────
+  // localStorage 给一个源只剩 5MB 量级配额，1844 条就要 3MB（实测），换个源或
+  // 多存一档就写不进；而且 setItem 是同步的，每次写都在主线程上做一遍 3MB 的
+  // 字符串序列化 + 拷贝。改成 IndexedDB：容量按磁盘算（本层给 32MB 上限 + 最旧
+  // 淘汰），写入异步不卡渲染；有 CompressionStream 就先 gzip（3MB JSON 压到
+  // 约 0.3MB），没有就存原文。旧 localStorage 键首次启动整批迁移、迁完删除。
+  // 读写接口对外仍是 Promise；DOM 里没有任何一处直接碰 localStorage 缓存键。
+  var IDB_NAME = "ssdDiscoverCache", IDB_STORE = "cache", IDB_VER = 1;
+  var IDB_CAP_BYTES = 32 * 1024 * 1024;
+  var _idbP = null;
+
+  function idbOpen() {
+    if (_idbP) return _idbP;
+    _idbP = new Promise(function (resolve) {
+      if (typeof indexedDB === "undefined" || !indexedDB) { resolve(null); return; }
+      var req;
+      try { req = indexedDB.open(IDB_NAME, IDB_VER); } catch (_) { resolve(null); return; }
+      req.onupgradeneeded = function () {
+        var db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          var os = db.createObjectStore(IDB_STORE, { keyPath: "key" });
+          os.createIndex("host", "host", { unique: false });
+          os.createIndex("at", "at", { unique: false });
+        }
+      };
+      req.onsuccess = function () { resolve(req.result); };
+      // 隐私模式 / 配额策略禁用 IDB：当不可用，调用方回退 localStorage
+      req.onerror = function () { resolve(null); };
+      req.onblocked = function () { resolve(null); };
+    });
+    return _idbP;
+  }
+
+  function idbTx(mode, fn) {
+    return idbOpen().then(function (db) {
+      if (!db) return null;
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(IDB_STORE, mode), req;
+        try { req = fn(tx.objectStore(IDB_STORE), tx); } catch (e) { reject(e); return; }
+        tx.onerror = function () { reject(tx.error || new Error("idb tx error")); };
+        tx.onabort = function () { reject(tx.error || new Error("idb tx abort")); };
+        // 用 {value} 包一层：db 为 null 时 resolve(null)，才能跟「真的写成功了、
+        // 但 request 没有 result」区分开 —— 早先直接把 req.result 当成功信号，
+        // IDB 被禁用时 idbPut 也报 true，写入被静默丢掉（实测过）。
+        tx.oncomplete = function () { resolve({ value: req ? req.result : null }); };
+      });
+    });
+  }
+
+  function idbGet(key) {
+    return idbTx("readonly", function (os) { return os.get(key); })
+      .then(function (r) { return r ? (r.value || null) : null; })
+      .catch(function () { return null; });
+  }
+  function idbPut(rec) {
+    return idbTx("readwrite", function (os) { return os.put(rec); })
+      .then(function (r) { return !!r; }).catch(function () { return false; });
+  }
+  function idbDelete(key) {
+    return idbTx("readwrite", function (os) { return os.delete(key); }).catch(function () { return null; });
+  }
+  function idbAll() {
+    return idbTx("readonly", function (os) { return os.getAll(); })
+      .then(function (r) { return (r && Array.isArray(r.value)) ? r.value : []; })
+      .catch(function () { return []; });
+  }
+
+  // gzip：不支持就返回 null，由调用方存原文（不是失败，只是不压）
+  function gzDeflate(text) {
+    if (typeof CompressionStream !== "function" || typeof Blob !== "function") return Promise.resolve(null);
+    try {
+      var s = new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"));
+      return new Response(s).arrayBuffer().catch(function () { return null; });
+    } catch (_) { return Promise.resolve(null); }
+  }
+  function gzInflate(buf) {
+    try {
+      var s = new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"));
+      return new Response(s).text();
+    } catch (e) { return Promise.reject(e); }
+  }
+
+  // 容量：按落盘字节算总量，超 32MB 从最旧（at）删到 80% 线下。
+  // 只淘汰本层自己的条目，不碰 owned.v1 / linked.v1 这些用户数据。
+  function enforceCacheCap() {
+    return idbAll().then(function (recs) {
+      if (!Array.isArray(recs) || !recs.length) return;
+      var total = 0;
+      recs.forEach(function (r) { total += (r && r.bytes) || 0; });
+      if (total <= IDB_CAP_BYTES) return;
+      recs.sort(function (a, b) { return (a.at || 0) - (b.at || 0); });
+      var i = 0;
+      while (total > IDB_CAP_BYTES * 0.8 && i < recs.length) {
+        total -= (recs[i].bytes || 0);
+        idbDelete(recs[i].key);
+        i++;
+      }
+      console.info("[SSD] cache: evicted " + i + " oldest entr" + (i === 1 ? "y" : "ies") + " to stay under 32MB");
+    }).catch(function () {});
+  }
+
+  // 旧 localStorage 缓存也是用户等过的数据（换个源重拉要几十秒），第一次用新版
+  // 时整批搬进 IDB 再删旧键；只搬当前键版本的四个家族，别碰用户数据。
+  // 只跑一次，且并发调用必须等同一次「同一个 Promise」：早先只用一个布尔护栏，
+  // 第二个读进来看到已置位就直接去 idbGet，迁移还没写完 → 命中失败 → 白拉全量。
+  var _cacheMigrateP = null;
+  function migrateLocalCaches() {
+    if (_cacheMigrateP) return _cacheMigrateP;
+    _cacheMigrateP = idbOpen().then(function (db) {
+      if (!db) return 0;
+      var moved = [];
+      try {
+        for (var i = 0; i < localStorage.length; i++) {
+          var k = localStorage.key(i);
+          if (!k || k.indexOf(LS_PREFIX) !== 0) continue;
+          var m = CACHE_KEY_TAIL_RE.exec(k.slice(LS_PREFIX.length));
+          if (!m || Number(m[3]) !== CACHE_KEY_VER) continue;
+          var raw = localStorage.getItem(k);
+          if (!raw) continue;
+          var e = null;
+          try { e = JSON.parse(raw); } catch (_) { e = null; }
+          moved.push({ key: k, host: m[1], family: m[2], at: (e && e.fetchedAt) || 0,
+                       bytes: raw.length, gz: false, payload: raw });
+        }
+      } catch (_) {}
+      if (!moved.length) return 0;
+      return Promise.all(moved.map(function (rec) {
+        return idbPut(rec).then(function (ok) {
+          if (ok) { try { localStorage.removeItem(rec.key); } catch (_) {} }
+        });
+      })).then(function () { return moved.length; });
+    }).then(function (n) {
+      if (n) console.info("[SSD] cache: migrated " + n + " localStorage entr" + (n === 1 ? "y" : "ies") + " into IndexedDB");
+      return n;
+    }).catch(function () { return 0; });
+  }
+
+  // 把上层场景列表投影成可落盘 payload（演员 perfIndex 去重、标签 tagDict 下标、
+  // 条数/字符预算递减）。返回 null 表示这次写不进去，调用方只管留痕。
+  function buildCachePayload(host, family, sinceIsoDate, scenes, genders) {
     var key = cacheKey(host, family);
     try {
       var perfIndex = {}, tagDict = [], tagIdx = Object.create(null), store = [];
@@ -746,25 +885,107 @@
         store = store.slice(0, Math.max(1, Math.floor(store.length * 0.7)));
         payload = build();
       }
+      return { key: key, payload: payload, kept: store.length, seen: seen };
+    } catch (e) {
+      // 不再静默吞掉：写失败 = 下次必定全量重拉，必须留痕（用户 2026-10-27）
+      console.warn("[SSD] discover cache build failed:", family, (e && e.name) || e);
+      return null;
+    }
+  }
+
+  // 回退路径：IDB 不可用（隐私模式/配额禁用）时仍写 localStorage，行为同旧版
+  function cacheWriteLocal(key, host, family, payload) {
+    try {
       localStorage.setItem(key, payload);
-      // 清同家族旧版本 key（防版本升级孤儿条目占配额）
       var stale = [];
       for (var i = 0; i < localStorage.length; i++) {
         var k2 = localStorage.key(i);
         if (k2 && k2.indexOf(LS_PREFIX + host + ":" + family + ".") === 0 && k2 !== key) stale.push(k2);
       }
       stale.forEach(function (k3) { localStorage.removeItem(k3); });
-      if (payload.length > CACHE_BUDGET_CHARS * 0.9) {
-        console.warn("[SSD] discover cache near budget:", family, payload.length, "chars,", store.length, "scenes");
-      }
+      return true;
     } catch (e) {
-      // 不再静默吞掉：写失败 = 下次必定全量重拉，必须留痕（用户 2026-10-27）
       console.warn("[SSD] discover cache write failed:", family, (e && e.name) || e);
+      return false;
     }
   }
 
-  // 刷新按钮/切源后强制拉新：清当前源全部发现页缓存
+  // 对外写入（异步，调用点不等待）：IDB 写成功即算完成；IDB 写不进才回落
+  // localStorage。落盘后立刻清掉同 host+family 的旧版本 localStorage 键。
+  function cacheWrite(host, family, sinceIsoDate, scenes, genders) {
+    var built = buildCachePayload(host, family, sinceIsoDate, scenes, genders);
+    if (!built) return Promise.resolve(false);
+    var key = built.key, payload = built.payload;
+    if (payload.length > CACHE_BUDGET_CHARS * 0.9) {
+      console.warn("[SSD] discover cache near budget:", family, payload.length, "chars,", built.kept, "scenes");
+    }
+    return gzDeflate(payload).then(function (buf) {
+      return idbPut({ key: key, host: host, family: family, at: Date.now(),
+                      bytes: buf ? buf.byteLength : payload.length, gz: !!buf,
+                      payload: buf || payload });
+    }).then(function (ok) {
+      if (!ok) {
+        cacheWriteLocal(key, host, family, payload);
+      } else {
+        // 迁移后残留的 localStorage 副本删掉，免得下次启动又搬一遍
+        try { localStorage.removeItem(key); } catch (_) {}
+        enforceCacheCap();
+      }
+      return ok;
+    }).catch(function () {
+      return cacheWriteLocal(key, host, family, payload);
+    });
+  }
+
+  // 把 IDB 记录还原成上层熟悉的结构（TTL / since / 性别覆盖判据与旧版一致）
+  function entryFromRecord(rec, opts) {
+    var textP = rec.gz ? gzInflate(rec.payload) : Promise.resolve(String(rec.payload || ""));
+    return textP.then(function (text) {
+      var e = saneCacheEntry(JSON.parse(text));
+      if (!e) { idbDelete(opts.key); return null; }
+      if (opts.since && e.sinceIsoDate !== opts.since) return null;
+      var age = Date.now() - (e.fetchedAt || 0);
+      if (age < 0 || age > opts.maxAge) return null;
+      if (!cacheGenderCovers(e, opts.genders)) return null;
+      var h = hydrateCacheEntry(e);
+      if (!h) { idbDelete(opts.key); return null; }
+      return h;
+    }).catch(function (err) {
+      // 解压失败/坏 JSON：当未命中并删掉这条，别每刷新一次报一次
+      console.warn("[SSD] cache read failed:", opts.key, (err && err.name) || err);
+      idbDelete(opts.key);
+      return null;
+    });
+  }
+
+  function cacheReadAny(host, family, opts) {
+    var key = cacheKey(host, family);
+    var legacy = function () {
+      return opts.since ? cacheRead(host, family, opts.since, opts.genders)
+                        : cacheReadStale(host, family, opts.genders);
+    };
+    return idbOpen().then(function (db) {
+      // IDB 整个不可用（隐私模式/被禁用）：退回老的 localStorage 读法
+      if (!db) return legacy();
+      return migrateLocalCaches().then(function () { return idbGet(key); }).then(function (rec) {
+        if (!rec || !rec.payload) return null;
+        return entryFromRecord(rec, { key: key, since: opts.since, genders: opts.genders, maxAge: opts.maxAge });
+      });
+    }).catch(legacy);
+  }
+
+  function cacheReadAsync(host, family, wantSince, wantGenders) {
+    return cacheReadAny(host, family, { since: wantSince, genders: wantGenders, maxAge: CACHE_TTL_MS });
+  }
+  function cacheReadStaleAsync(host, family, wantGenders) {
+    return cacheReadAny(host, family, { genders: wantGenders, maxAge: CACHE_STALE_MAX_MS });
+  }
+
+  // 刷新按钮/切源后强制拉新：IDB 里该源全部家族 + localStorage 残留一起清
   function cacheInvalidate(host) {
+    var p = idbAll().then(function (recs) {
+      (recs || []).forEach(function (r) { if (r && r.host === host) idbDelete(r.key); });
+    }).catch(function () {});
     try {
       var stale = [];
       for (var i = 0; i < localStorage.length; i++) {
@@ -774,6 +995,7 @@
       stale.forEach(function (k) { localStorage.removeItem(k); });
     } catch (_) {}
     invalidateLocalMemos();
+    return p;
   }
 
   // ── 版本孤儿清扫（§3.3）─────────────────────────────────────────────────
@@ -805,6 +1027,18 @@
     if (removed) {
       console.info("[SSD] swept " + removed + " orphan cache key(s), freed ~" + chars + " chars");
     }
+    // IndexedDB 里的同款孤儿（键里带 .vN）：升键版本后旧记录不会自己被读走，
+    // 占着 32MB 上限还把新写入挤出去。异步清，不影响启动。
+    idbAll().then(function (recs) {
+      var n = 0;
+      (recs || []).forEach(function (r) {
+        if (!r || !r.key || r.key.indexOf(LS_PREFIX) !== 0) return;
+        var m = CACHE_KEY_TAIL_RE.exec(r.key.slice(LS_PREFIX.length));
+        if (!m || Number(m[3]) === CACHE_KEY_VER) return;
+        idbDelete(r.key); n++;
+      });
+      if (n) console.info("[SSD] swept " + n + " orphan cache entr" + (n === 1 ? "y" : "ies") + " from IndexedDB");
+    }).catch(function () {});
     return { removed: removed, chars: chars };
   }
 
@@ -1055,25 +1289,26 @@
       var wantG = null;
       try { if (SSD.dpGenderFilter) wantG = SSD.dpGenderFilter(); } catch (_) {}
       if (!opts.force) {
-        var fresh = cacheRead(host, "newScenes", base.since, wantG);
-        if (fresh) {
-          return loadLinkedOwned(host, base.source.endpoint).then(function (lo) {
-            return buildResult(base, { scenes: fresh.scenes, totalSeen: fresh.totalSeen, fetchedAt: fresh.fetchedAt, linked: lo.linked, ownedKeys: lo.ownedKeys }, "fresh");
+        return cacheReadAsync(host, "newScenes", base.since, wantG).then(function (fresh) {
+          if (fresh) {
+            return loadLinkedOwned(host, base.source.endpoint).then(function (lo) {
+              return buildResult(base, { scenes: fresh.scenes, totalSeen: fresh.totalSeen, fetchedAt: fresh.fetchedAt, linked: lo.linked, ownedKeys: lo.ownedKeys }, "fresh");
+            });
+          }
+          // SWR：陈旧缓存立刻出，后台静默刷新（不等待）。刷新结果挂在 res.refresh
+          // 上由编排层回填界面 —— 只在后台写缓存的话，当前页要重进才更新。
+          return cacheReadStaleAsync(host, "newScenes", wantG).then(function (stale) {
+            if (stale) {
+              return loadLinkedOwned(host, base.source.endpoint).then(function (lo) {
+                var res = buildResult(base, { scenes: stale.scenes, totalSeen: stale.totalSeen, fetchedAt: stale.fetchedAt, linked: lo.linked, ownedKeys: lo.ownedKeys }, "stale");
+                // 不传 opts：后台刷新不该占限流队头，也不该驱动批量进度文案
+                res.refresh = bgRefresh(function () { return refreshDiscover(base, {}); });
+                return res;
+              });
+            }
+            return refreshDiscover(base, opts);
           });
-        }
-      }
-      // SWR：陈旧缓存立刻出，后台静默刷新（不等待）。刷新结果挂在 res.refresh
-      // 上由编排层回填界面 —— 只在后台写缓存的话，当前页要重进才更新。
-      if (!opts.force) {
-        var stale = cacheReadStale(host, "newScenes", wantG);
-        if (stale) {
-          return loadLinkedOwned(host, base.source.endpoint).then(function (lo) {
-            var res = buildResult(base, { scenes: stale.scenes, totalSeen: stale.totalSeen, fetchedAt: stale.fetchedAt, linked: lo.linked, ownedKeys: lo.ownedKeys }, "stale");
-            // 不传 opts：后台刷新不该占限流队头，也不该驱动批量进度文案
-            res.refresh = bgRefresh(function () { return refreshDiscover(base, {}); });
-            return res;
-          });
-        }
+        });
       }
       return refreshDiscover(base, opts);
     });
@@ -1161,16 +1396,19 @@
         });
       }
       if (!opts.force) {
-        var fresh = cacheRead(host, "trending", null);
-        if (fresh) return buildTrending(base, fresh, "fresh");
-        // 与 latest 同款 SWR：先出 7d 内的旧榜，别再空等一次整榜拉取
-        var stale = cacheReadStale(host, "trending");
-        if (stale) {
-          return buildTrending(base, stale, "stale").then(function (res) {
-            res.refresh = bgRefresh(function () { return fetchFresh(); });
-            return res;
+        return cacheReadAsync(host, "trending", null).then(function (fresh) {
+          if (fresh) return buildTrending(base, fresh, "fresh");
+          // 与 latest 同款 SWR：先出 7d 内的旧榜，别再空等一次整榜拉取
+          return cacheReadStaleAsync(host, "trending").then(function (stale) {
+            if (stale) {
+              return buildTrending(base, stale, "stale").then(function (res) {
+                res.refresh = bgRefresh(function () { return fetchFresh(); });
+                return res;
+              });
+            }
+            return fetchFresh();
           });
-        }
+        });
       }
       return fetchFresh();
     });
@@ -1254,17 +1492,20 @@
         });
       }
       if (!opts.force) {
-        var fresh = cacheRead(host, "popular", r.tag);
-        if (fresh) return buildTrending(base, fresh, "fresh").then(done);
-        // 与 latest / trending 同款 SWR：7 天内的旧榜先出，别空等一次整榜拉取。
-        // 只认同一个范围的旧榜 —— 换了范围先出旧范围的榜会张冠李戴
-        var stale = cacheReadStale(host, "popular");
-        if (stale && stale.sinceIsoDate === r.tag) {
-          return buildTrending(base, stale, "stale").then(function (res) {
-            res.refresh = bgRefresh(fetchFresh);
-            return done(res);
+        return cacheReadAsync(host, "popular", r.tag).then(function (fresh) {
+          if (fresh) return buildTrending(base, fresh, "fresh").then(done);
+          // 与 latest / trending 同款 SWR：7 天内的旧榜先出，别空等一次整榜拉取。
+          // 只认同一个范围的旧榜 —— 换了范围先出旧范围的榜会张冠李戴
+          return cacheReadStaleAsync(host, "popular").then(function (stale) {
+            if (stale && stale.sinceIsoDate === r.tag) {
+              return buildTrending(base, stale, "stale").then(function (res) {
+                res.refresh = bgRefresh(fetchFresh);
+                return done(res);
+              });
+            }
+            return fetchFresh();
           });
-        }
+        });
       }
       return fetchFresh();
     }).catch(function (e) {
@@ -1407,17 +1648,20 @@
         });
       }
       if (!opts.force) {
-        var fresh = cacheRead(host, "studios", base.since);
-        if (fresh) return buildStudio(base, fresh, "fresh");
-        // 这一条以前没有 SWR：缓存一旦不命中就直接空等网络（实测 6s 空白）。
-        // 陈旧读忽略 since —— 换了回看窗口时先出旧窗口的数据，后台刷新回来再纠正。
-        var stale = cacheReadStale(host, "studios");
-        if (stale) {
-          return buildStudio(base, stale, "stale").then(function (res) {
-            res.refresh = bgRefresh(function () { return fetchFresh(); });
-            return res;
+        return cacheReadAsync(host, "studios", base.since).then(function (fresh) {
+          if (fresh) return buildStudio(base, fresh, "fresh");
+          // 这一条以前没有 SWR：缓存一旦不命中就直接空等网络（实测 6s 空白）。
+          // 陈旧读忽略 since —— 换了回看窗口时先出旧窗口的数据，后台刷新回来再纠正。
+          return cacheReadStaleAsync(host, "studios").then(function (stale) {
+            if (stale) {
+              return buildStudio(base, stale, "stale").then(function (res) {
+                res.refresh = bgRefresh(function () { return fetchFresh(); });
+                return res;
+              });
+            }
+            return fetchFresh();
           });
-        }
+        });
       }
       return fetchFresh();
     });
@@ -1533,12 +1777,15 @@
     // 默认源 / 加了新 box 之后，不该读到 30s 内的旧配置）。
     try { if (SSD.clearConfigCache) SSD.clearConfigCache(); } catch (_) {}
     return resolveBase().then(function (base) {
-      cacheInvalidate(base.source.host);
-      invalidateLocalMemos();
-      // 图片失败负缓存也要清：网络波动时的失败记录会让重建的卡片直接跳过封面，
-      // 只清数据缓存的话刷新后封面照样空着（用户 2026-10-31）
-      try { if (SSD.clearAllImgFail) SSD.clearAllImgFail(); } catch (_) {}
-      return base;
+      // 等清完再返回：IDB 删除是异步的，提前放行会让紧接着的 force 拉取又把
+      // 刚写完的新缓存盖上（或读到还没删掉的旧条目）
+      return cacheInvalidate(base.source.host).then(function () {
+        invalidateLocalMemos();
+        // 图片失败负缓存也要清：网络波动时的失败记录会让重建的卡片直接跳过封面，
+        // 只清数据缓存的话刷新后封面照样空着（用户 2026-10-31）
+        try { if (SSD.clearAllImgFail) SSD.clearAllImgFail(); } catch (_) {}
+        return base;
+      });
     });
   }
 
@@ -1670,6 +1917,82 @@
       return { performers: {} };
     }
   }
+
+  // ── 共享元数据通道（plugin-data/stashDiscover/meta-*.json）───────────────
+  // 关注名单以前只在本机 localStorage：换设备、换浏览器就没了（论坛 #63）。
+  // 四份分开存、各自带 rev。写一律「先服务器、成功后再落本地」，失败当场报错；
+  // 不做离线队列、不做后台重试 —— 「看着成功其实没写」比慢一点糟得多。
+  // 客户端本体在主 JS（SSD.dpMeta）：忽略按钮在原生场景页也会用，那边没加载
+  // 本模块也得能写。这里只做转发，rev 表是同一张。
+  var META_LABEL = {
+    follow: tc("关注", "Follow"), ignore: tc("忽略", "Ignore"),
+    gender: tc("性别偏好", "Gender filter"), read: tc("已读记录", "Read marks"),
+  };
+
+  function metaGet(name) { return SSD.dpMeta.get(name); }
+  function metaPut(name, data) { return SSD.dpMeta.put(name, data); }
+  function metaReload(name) { return SSD.dpMeta.reload(name); }
+  function metaSetRev(name, rev) { SSD.dpMeta.setRev(name, rev); }
+  function metaFailToast(name, r) {
+    var label = META_LABEL[name] || name;
+    SSD.toast(tc(label + "没能保存：" + ((r && r.error) || "未知原因") + "（这次修改没有生效）",
+      label + " was not saved: " + ((r && r.error) || "unknown") + " — the change did not apply"),
+      { duration: 8000 });
+  }
+  function metaStaleToast(name) {
+    SSD.toast(tc("另一台设备刚改过" + (META_LABEL[name] || name) + "，已同步最新版本，请再操作一次",
+      "Another device just changed " + (META_LABEL[name] || name) + " — synced the latest, please try again"),
+      { duration: 7000 });
+  }
+
+  // 性别偏好同样走共享通道：服务端有就用服务端的，没有才把本机这份传上去。
+  function genderBootstrap() {
+    return metaGet("gender").then(function (r) {
+      if (!r) return;
+      metaSetRev("gender", r.rev);
+      var arr = r.data && r.data.filter;
+      if (Array.isArray(arr) && arr.length) {
+        var ok = arr.filter(isValidGender);
+        if (ok.length) {
+          try { dpSetPrefs({ genderFilter: ok }); } catch (_) {}
+          if (_dp.refs.page) { try { render(); } catch (_) {} }
+        }
+        return;
+      }
+      return metaPut("gender", { filter: genderFilterPrefs(dpPrefs()) })
+        .then(function (w) { if (!w.ok) metaFailToast("gender", w); });
+    }).catch(function (e) {
+      SSD.toast(tc("性别偏好读取失败：" + ((e && e.message) || e), "Could not read the gender preference: " + ((e && e.message) || e)),
+        { duration: 8000 });
+    });
+  }
+
+  // 首次进页面：服务端有就以服务端为准；服务端为空才把本机这份传上去（一次性迁移）。
+  function followBootstrap() {
+    return metaGet("follow").then(function (r) {
+      if (!r) return;
+      metaSetRev("follow", r.rev);
+      if (r.data && r.data.performers && Object.keys(r.data.performers).length) {
+        try { localStorage.setItem(FOLLOW_KEY, JSON.stringify({ performers: r.data.performers })); } catch (_) {}
+        if (_dp.refs.page) { try { render(); } catch (_) {} }
+        return;
+      }
+      var local = followStore();
+      if (!Object.keys(local.performers).length) return;
+      return metaPut("follow", local).then(function (w) { if (!w.ok) metaFailToast("follow", w); });
+    }).catch(function (e) {
+      SSD.toast(tc("关注名单读取失败：" + ((e && e.message) || e), "Could not read the follow list: " + ((e && e.message) || e)),
+        { duration: 8000 });
+    });
+  }
+  // 忽略记录同理（论坛 #63 的同一套口径）：服务端有就以服务端为准，为空才把
+  // 本机这份传上去（一次性迁移）。实现在主 JS（SSD.ignoreSync）—— 发现页关掉
+  // 时演员页的发现 tab 也要用它，两处共用一份节流（5 分钟）。
+  function ignoreBootstrap() {
+    if (SSD.ignoreSync) return SSD.ignoreSync();
+    return Promise.resolve();
+  }
+
   function followList() {
     var out = [], m = followStore().performers;
     Object.keys(m).forEach(function (k) { out.push(m[k]); });
@@ -1677,15 +2000,38 @@
     return out;
   }
   function followHas(stashId) { return !!followStore().performers[String(stashId)]; }
+  // 关注/取消关注：先写服务器，成功才落本地并返回新状态（Promise<boolean>）。
+  // 失败时不改本地、弹错误；stale 说明别的设备先改过 → 拉最新覆盖本地并让用户重来。
   function followToggle(meta) {
     var st = followStore(), k = String(meta.stashId);
-    if (st.performers[k]) delete st.performers[k];
-    else st.performers[k] = {
-      stashId: k, endpoint: meta.endpoint || "", name: meta.name || "",
-      image: meta.image || null, localId: meta.localId || null, addedAt: Date.now(),
-    };
-    try { localStorage.setItem(FOLLOW_KEY, JSON.stringify(st)); } catch (_) {}
-    return !!st.performers[k];
+    var next = { performers: {} };
+    Object.keys(st.performers).forEach(function (kk) { next.performers[kk] = st.performers[kk]; });
+    var on;
+    if (next.performers[k]) { delete next.performers[k]; on = false; }
+    else {
+      next.performers[k] = {
+        stashId: k, endpoint: meta.endpoint || "", name: meta.name || "",
+        image: meta.image || null, localId: meta.localId || null, addedAt: Date.now(),
+      };
+      on = true;
+    }
+    return metaPut("follow", next).then(function (r) {
+      if (r.ok) {
+        try { localStorage.setItem(FOLLOW_KEY, JSON.stringify(next)); } catch (_) {}
+        return on;
+      }
+      if (r.stale) {
+        return metaReload("follow").then(function (srv) {
+          if (srv && srv.data && srv.data.performers) {
+            try { localStorage.setItem(FOLLOW_KEY, JSON.stringify({ performers: srv.data.performers })); } catch (_) {}
+          }
+          metaStaleToast("follow");
+          return followHas(k);
+        });
+      }
+      metaFailToast("follow", r);
+      return !on;          // 写失败 = 状态没变：把原状态还回去
+    });
   }
 
   // ── 已读 store（§6.4 场景级：点开/加入库即消）────────────────────────────
@@ -1723,14 +2069,176 @@
   }
   function sceneKey(endpoint, sceneId) { return String(endpoint).toLowerCase() + ":" + String(sceneId).toLowerCase(); }
   function readIs(endpoint, sceneId) { return !!readStore().marks[sceneKey(endpoint, sceneId)]; }
+
+  // ── 已读记录：批量提交（2026-12-01）──────────────────────────────────────
+  // 这是全插件最热的一条写路径：快速翻场景时一秒能标十几条，逐条写服务器
+  // 既慢又会自己撞 rev。所以内存先记、攒起来提交：
+  //   · 触发点 —— 弹窗关闭、切视图、pagehide，外加 1.5 秒静默兜底
+  //   · 失败 —— 整批当场作废（内存与本地镜像都撤掉），只弹一次提示带「重试」；
+  //     除此之外任何触发点都不会再发这一批，页面重开也不补传（用户 2026-12-01 定：
+  //     失败就是失败，让用户自己判断要不要点重试，不做「过一会儿偷偷写进去」）
+  //   · stale —— 别的设备先写过：并集后在同一批里再提交一次（这是并发冲突，
+  //     不是失败重试；只重来一次，再失败就走失败路径）
+  var READ_FLUSH_MS = 1500;
+  var _readDirty = false, _readBatch = {}, _readTimer = 0, _readFailed = null;
+  var _readChain = Promise.resolve();
+
+  function readFlushSoon() {
+    if (_readTimer) return;
+    _readTimer = setTimeout(function () { _readTimer = 0; readFlush(); }, READ_FLUSH_MS);
+  }
+
+  // 失败原因说人话：用户要看见「超时 / 文件占用」这种能自己判断的原因
+  function readFailReason(w) {
+    var e = String((w && w.error) || "");
+    if (/timeout|timed out|超时|aborted|AbortError/i.test(e)) {
+      return tc("请求超时，服务器没有响应", "the request timed out");
+    }
+    if (/winerror 32|winerror 33|EBUSY|ETXTBSY|占用|busy|locked/i.test(e)) {
+      return tc("服务器上的文件被占用，写入被拒绝", "the file on the server is locked");
+    }
+    if (/winerror 5\b|EACCES|EPERM|permission|denied|写权限/i.test(e)) {
+      return tc("服务器上的文件没有写权限", "the server refused the write (permission)");
+    }
+    return e || tc("服务器没有响应", "no response from the server");
+  }
+
+  // 撤掉这批标记（服务端没写上，本机也不该留着 —— 留着就等于下次悄悄补传）
+  function dropReadBatch(batch) {
+    var st = readStore();
+    Object.keys(batch).forEach(function (k) {
+      if (st.marks[k] === batch[k]) delete st.marks[k];
+    });
+    _readCache = st;
+    try { localStorage.setItem(READ_KEY, JSON.stringify(st)); } catch (_) {}
+  }
+
+  function retryReadBatch() {
+    var batch = _readFailed;
+    if (!batch) return;
+    _readFailed = null;
+    var st = readStore();
+    Object.keys(batch).forEach(function (k) { st.marks[k] = batch[k]; _readBatch[k] = batch[k]; });
+    _readCache = st;
+    _readDirty = true;
+    readFlush();
+  }
+
+  // allowStale：stale 只重来一次，避免服务端一直被别人抢先时死循环
+  function submitRead(batch, allowStale) {
+    var st = readStore();
+    return metaPut("read", { marks: st.marks }).then(function (w) {
+      if (w && w.ok) {
+        _readFailed = null;
+        _readDirty = Object.keys(_readBatch).length > 0;   // 提交期间又标了新的
+        try { localStorage.setItem(READ_KEY, JSON.stringify(st)); } catch (_) {}
+        if (_readDirty) readFlushSoon();
+        return true;
+      }
+      if (w && w.stale && allowStale) {
+        var sm = (w.data && w.data.marks) || {};
+        var merged = Object.assign({}, sm);
+        Object.keys(st.marks).forEach(function (k) {
+          if (!merged[k] || st.marks[k] > merged[k]) merged[k] = st.marks[k];
+        });
+        st.marks = merged;
+        _readCache = st;
+        return submitRead(batch, false);
+      }
+      dropReadBatch(batch);
+      _readFailed = batch;
+      _readDirty = Object.keys(_readBatch).length > 0;
+      if (_readDirty) readFlushSoon();
+      SSD.toast(tc("已读记录没能保存：" + readFailReason(w),
+                   "Read marks were not saved: " + readFailReason(w)),
+        { duration: 8000, actionText: tc("重试", "Retry"), onAction: retryReadBatch });
+      return false;
+    });
+  }
+
+  function readFlush() {
+    if (_readTimer) { clearTimeout(_readTimer); _readTimer = 0; }
+    if (!_readDirty) return _readChain;
+    _readChain = _readChain.then(function () {
+      if (!_readDirty) return;
+      // 快照当前这批：提交期间新标的进 _readBatch，成功后按它判要不要再来一次
+      var batch = _readBatch;
+      _readBatch = {};
+      _readDirty = false;
+      if (!Object.keys(batch).length) return;
+      return submitRead(batch, true);
+    }).catch(function (e) {
+      // 走到这里是提交前的同步异常（metaPut 自己的失败已经在 submitRead 里处理）
+      _readFailed = null;
+      SSD.toast(tc("已读记录没能保存：" + ((e && e.message) || e),
+                   "Read marks were not saved: " + ((e && e.message) || e)),
+        { duration: 8000 });
+    });
+    return _readChain;
+  }
+
   function readMark(endpoint, sceneId) {
     var st = readStore(), now = Date.now();
-    st.marks[sceneKey(endpoint, sceneId)] = now;
+    var k = sceneKey(endpoint, sceneId);
+    st.marks[k] = now;
+    _readBatch[k] = now;
+    _readDirty = true;
     pruneRead(st);   // 顺手清过期项（§6.4 兜底）
-    try { localStorage.setItem(READ_KEY, JSON.stringify(st)); } catch (_) {}
+    readFlushSoon();
   }
   function readMarkAll(pairs) {
     pairs.forEach(function (p) { readMark(p[0], p[1]); });
+    readFlush();     // 批量标记（一键已读/整组翻完）一次提交，不等 1.5 秒
+  }
+
+  // 场景弹窗在主 JS 里，关闭时用这个入口把攒着的已读记录提交掉
+  SSD.dpReadFlush = readFlush;
+  // 离开页面/切到后台也别把攒着的丢掉（异步请求发不完，但能发一条是一条）
+  window.addEventListener("pagehide", function () { try { readFlush(); } catch (_) {} });
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "hidden") { try { readFlush(); } catch (_) {} }
+  });
+
+  // 首次进页面：**服务端是唯一真相**（用户 2026-12-01 定：失败就丢、不补传）。
+  // 服务端有数据就整份接管，本机多出来的那些不合并、不上传 —— 否则「失败了
+  // 但下次打开页面又悄悄写进去」，那条错误提示就成了谎话。
+  // 唯一例外是**升级迁移**：服务端文件从没写过（rev 0 且空），本机却有旧版
+  // localStorage 的已读，说明这是这批数据第一次上服务器，上传一次并落一个
+  // 一次性标记；此后无论成败都不再走这条路。
+  var READ_SEEDED_KEY = "SSD:dp:read.seeded.v1";
+  function readBootstrap() {
+    return metaGet("read").then(function (r) {
+      if (!r) return;
+      metaSetRev("read", r.rev);
+      var sm = (r.data && r.data.marks) || {};
+      var local = readStore();
+      var localKeys = Object.keys(local.marks || {});
+      if (!Object.keys(sm).length && localKeys.length && !readSeeded()) {
+        markReadSeeded();
+        _readBatch = {};
+        localKeys.forEach(function (k) { _readBatch[k] = local.marks[k]; });
+        _readDirty = true;
+        readFlush();
+        return;
+      }
+      if (localKeys.length && Object.keys(sm).length) {
+        console.info("[SSD] read: server wins, dropped " + localKeys.length + " local mark(s)");
+      }
+      _readCache = { marks: Object.assign({}, sm) };
+      _readBatch = {};
+      _readDirty = false;
+      try { localStorage.setItem(READ_KEY, JSON.stringify(_readCache)); } catch (_) {}
+      if (_dp.refs.page) { try { render(); } catch (_) {} }
+    }).catch(function (e) {
+      SSD.toast(tc("已读记录读取失败：" + ((e && e.message) || e), "Could not read the read marks: " + ((e && e.message) || e)),
+        { duration: 8000 });
+    });
+  }
+  function readSeeded() {
+    try { return localStorage.getItem(READ_SEEDED_KEY) === "1"; } catch (_) { return true; }
+  }
+  function markReadSeeded() {
+    try { localStorage.setItem(READ_SEEDED_KEY, "1"); } catch (_) {}
   }
 
   // 未读数（关注演员的新场景 − 已读）→ "ssd:unread-changed"（§10：导航角标
@@ -2888,23 +3396,30 @@
   function batchIgnoreSelected() {
     var items = _dp.sel.items.slice();
     if (!items.length || !SSD.dpIgnore) return;
-    var sceneKeys = [], perfKeys = [], dropped = 0, failed = 0, already = 0;
+    var sceneKeys = [], perfKeys = [], dropped = 0, failed = 0, already = 0, firstErr = "", stale = false;
+    // 串行提交（2026-12-01 起忽略也写服务器）：并发会各带旧 rev 互相撞 stale
+    var chain = Promise.resolve();
     items.forEach(function (it) {
-      if (selKind(it) === "performer") {
-        var p = it.performer || {};
-        if (SSD.dpIgnore.isPerformerIgnored(it.endpoint, p.stashId)) { already++; return; }
-        var rp = SSD.dpIgnore.ignorePerformer({
-          endpoint: it.endpoint, stashId: p.stashId, name: p.name, image: p.image,
-          aliases: p.aliases, country: p.country, birthdate: p.birthdate, gender: p.gender,
+      chain = chain.then(function () {
+        if (selKind(it) === "performer") {
+          var p = it.performer || {};
+          if (SSD.dpIgnore.isPerformerIgnored(it.endpoint, p.stashId)) { already++; return; }
+          return SSD.dpIgnore.ignorePerformer({
+            endpoint: it.endpoint, stashId: p.stashId, name: p.name, image: p.image,
+            aliases: p.aliases, country: p.country, birthdate: p.birthdate, gender: p.gender,
+          }).then(function (rp) {
+            if (rp && rp.ok) perfKeys.push(rp.key);
+            else { failed++; if (!firstErr) { firstErr = (rp && rp.error) || ""; stale = !!(rp && rp.stale); } }
+          });
+        }
+        if (SSD.dpIgnore.isSceneIgnored(it.endpoint, it.scene && it.scene.id)) { already++; return; }
+        return SSD.dpIgnore.ignoreScene(it).then(function (r) {
+          if (r && r.ok) { sceneKeys.push(r.key); dropped += r.dropped || 0; }
+          else { failed++; if (!firstErr) { firstErr = (r && r.error) || ""; stale = !!(r && r.stale); } }
         });
-        if (rp && rp.ok) perfKeys.push(rp.key); else failed++;
-        return;
-      }
-      if (SSD.dpIgnore.isSceneIgnored(it.endpoint, it.scene && it.scene.id)) { already++; return; }
-      var r = SSD.dpIgnore.ignoreScene(it);
-      if (r && r.ok) { sceneKeys.push(r.key); dropped += r.dropped || 0; }
-      else failed++;
+      });
     });
+    chain.then(function () {
     exitSel();
     try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
     if (!sceneKeys.length && !perfKeys.length) {
@@ -2912,46 +3427,69 @@
       SSD.toast(already
         ? tc("选中的 " + already + " 项都已在忽略列表里，无需重复忽略",
              "Selected " + already + " items are already ignored")
-        : tc("忽略失败：浏览器存储写不进去（可能已满）",
-             "Ignore failed: browser storage rejected the write"), { duration: 6000 });
+        : SSD.dpIgnore.failText({ error: firstErr, stale: stale }), { duration: 8000 });
       return;
     }
     var parts = [];
     if (sceneKeys.length) parts.push(tc(sceneKeys.length + " 部场景", sceneKeys.length + " scenes"));
     if (perfKeys.length) parts.push(tc(perfKeys.length + " 位演员", perfKeys.length + " performers"));
     var msg = tc("已忽略 ", "Ignored ") + parts.join(tc("、", " / ")) +
-      (failed ? tc(" · " + failed + " 项失败", " · " + failed + " failed") : "");
+      (failed ? tc(" · " + failed + " 项没存上", " · " + failed + " failed to save") : "");
     if (dropped) msg += tc(" · 超出上限，淘汰最旧 " + dropped + " 条",
                            " · cap reached, dropped " + dropped + " oldest");
     SSD.toast(msg, {
       actionText: tc("撤销", "Undo"),
       duration: 6000,
       onAction: function () {
-        sceneKeys.forEach(function (k) { SSD.dpIgnore.remove("scenes", k); });
-        perfKeys.forEach(function (k) { SSD.dpIgnore.remove("performers", k); });
+        var undo = Promise.resolve(), bad = 0;
+        sceneKeys.forEach(function (k) {
+          undo = undo.then(function () { return SSD.dpIgnore.remove("scenes", k).then(function (r) { if (!r.ok) bad++; }); });
+        });
+        perfKeys.forEach(function (k) {
+          undo = undo.then(function () { return SSD.dpIgnore.remove("performers", k).then(function (r) { if (!r.ok) bad++; }); });
+        });
+        undo.then(function () {
+          if (bad) SSD.toast(SSD.dpIgnore.failText({ error: tc(bad + " 条没恢复", bad + " could not be restored") }), { duration: 8000 });
+        });
         try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
       },
+    });
     });
   }
 
   // ── 批量关注（用户 2026-10-29）：只对选中的演员生效 ─────────────────────
+  // 关注要写服务器，改成串行：并发写会让后一条带旧 rev 撞 stale。
   function batchFollowSelected() {
     var items = _dp.sel.items.filter(function (it) { return selKind(it) === "performer"; });
     if (!items.length) return;
-    var n = 0;
-    items.forEach(function (it) {
+    var todo = items.filter(function (it) {
       var p = it.performer || {};
-      if (!p.stashId || followHas(p.stashId)) return;
-      followToggle({
-        stashId: p.stashId, endpoint: it.endpoint || "", name: p.name || "",
-        image: p.image || null, localId: p.localId || null,
-      });
-      n++;
+      return p.stashId && !followHas(p.stashId);
     });
-    exitSel();
-    emitUnread();
-    SSD.toast(n ? tc("已关注 " + n + " 位演员", "Following " + n + " performer(s)")
-                : tc("这些演员都已关注", "Already following"));
+    if (!todo.length) {
+      exitSel();
+      emitUnread();
+      SSD.toast(tc("这些演员都已关注", "Already following"));
+      return;
+    }
+    var n = 0, failed = 0, chain = Promise.resolve();
+    todo.forEach(function (it) {
+      var p = it.performer || {};
+      chain = chain.then(function () {
+        return followToggle({
+          stashId: p.stashId, endpoint: it.endpoint || "", name: p.name || "",
+          image: p.image || null, localId: p.localId || null,
+        }).then(function (on) { if (on) n++; else failed++; });
+      });
+    });
+    chain.then(function () {
+      exitSel();
+      emitUnread();
+      var msg = n ? tc("已关注 " + n + " 位演员", "Following " + n + " performer(s)")
+                  : tc("没有关注成功", "Nothing was followed");
+      if (failed) msg += tc("，" + failed + " 位保存失败", ", " + failed + " failed to save");
+      SSD.toast(msg);
+    });
   }
 
   // ── 批量入库（§9）───────────────────────────────────────────────────────
@@ -4016,24 +4554,26 @@
                 "Ignore this performer (restore from the ignore records)"),
       aria: tc("忽略这位演员", "Ignore this performer"),
       onConfirm: function () {
-      var r = SSD.dpIgnore.ignorePerformer({
+      SSD.dpIgnore.ignorePerformer({
         endpoint: endpoint, stashId: p.stashId, name: p.name, image: p.image, aliases: p.aliases,
         country: p.country, birthdate: p.birthdate, gender: p.gender,
-      });
+      }).then(function (r) {
       if (!r.ok) {
-        SSD.toast(tc("忽略失败：浏览器存储写不进去", "Ignore failed: storage rejected the write"),
-          { duration: 6000 });
+        SSD.toast(SSD.dpIgnore.failText(r), { duration: 8000 });
         return;
       }
       try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
       SSD.toast(tc("已忽略「" + (p.name || "") + "」", "Ignored: " + (p.name || "")), {
         actionText: tc("撤销", "Undo"),
         onAction: function () {
-          SSD.dpIgnore.remove("performers", r.key);
+          SSD.dpIgnore.remove("performers", r.key).then(function (u) {
+            if (!u.ok) SSD.toast(SSD.dpIgnore.failText(u), { duration: 8000 });
+          });
           try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
         },
       });
       if (typeof after === "function") after();
+      });
       },
     });
   }
@@ -4433,10 +4973,15 @@
       heartHTML(followHas(pf.stashId)));
     heartBtn.type = "button";
     heartBtn.addEventListener("click", function () {
-      var on = followToggle({ stashId: pf.stashId, endpoint: endpoint, name: pf.name, image: pf.image, localId: pf.localId });
-      heartBtn.className = "ssd-dp-btn" + (on ? " loved" : "");
-      heartBtn.innerHTML = heartHTML(on);
-      emitUnread();
+      if (heartBtn.disabled) return;
+      heartBtn.disabled = true;
+      followToggle({ stashId: pf.stashId, endpoint: endpoint, name: pf.name, image: pf.image, localId: pf.localId })
+        .then(function (on) {
+          heartBtn.disabled = false;
+          heartBtn.className = "ssd-dp-btn" + (on ? " loved" : "");
+          heartBtn.innerHTML = heartHTML(on);
+          emitUnread();
+        });
     });
     acts.appendChild(heartBtn);
     var tabBtn = el("button", "ssd-dp-btn", tc("发现 Tab", "Discover tab"));
@@ -4465,13 +5010,15 @@
       var igRestore = el("button", "ssd-dp-btn primary", tc("恢复显示", "Restore"));
       igRestore.type = "button";
       igRestore.addEventListener("click", function () {
-        var rr = SSD.dpIgnore.remove("performers", SSD.dpIgnore.key(endpoint, pf.stashId));
-        if (!rr.ok) {
-          SSD.toast(tc("恢复失败：浏览器存储写不进去", "Restore failed: storage rejected the write"),
-            { duration: 6000 });
-          return;
-        }
-        try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
+        igRestore.disabled = true;
+        SSD.dpIgnore.remove("performers", SSD.dpIgnore.key(endpoint, pf.stashId)).then(function (rr) {
+          igRestore.disabled = false;
+          if (!rr.ok) {
+            SSD.toast(SSD.dpIgnore.failText(rr), { duration: 8000 });
+            return;
+          }
+          try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
+        });
       });
       igbox.appendChild(igRestore);
       c.appendChild(igbox);
@@ -4810,9 +5357,13 @@
       unfBtn.setAttribute("aria-label", unfBtn.title);
       unfBtn.addEventListener("click", function (e) {
         e.stopPropagation();
-        followToggle(f);
-        emitUnread();
-        render();
+        if (unfBtn.disabled) return;
+        unfBtn.disabled = true;
+        followToggle(f).then(function () {
+          unfBtn.disabled = false;
+          emitUnread();
+          render();
+        });
       });
       rightBox.appendChild(unfBtn);
       head.appendChild(rightBox);
@@ -4963,14 +5514,15 @@
   }
 
   function restoreIgn(kind, key) {
-    var r = SSD.dpIgnore.remove(kind, key);
-    if (!r.ok) {
-      SSD.toast(tc("恢复失败：浏览器存储写不进去", "Restore failed: storage rejected the write"), { duration: 6000 });
-      return false;
-    }
-    try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
-    render();
-    return true;
+    return SSD.dpIgnore.remove(kind, key).then(function (r) {
+      if (!r.ok) {
+        SSD.toast(SSD.dpIgnore.failText(r), { duration: 8000 });
+        return false;
+      }
+      try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
+      render();
+      return true;
+    });
   }
 
   // 卡片点开：快照详情（不请求 box —— 已下架的片反查必然失败）
@@ -5070,7 +5622,11 @@
     var ok = el("button", "ssd-dp-btn primary", tc("恢复显示", "Restore"));
     ok.type = "button";
     ok.addEventListener("click", function () {
-      if (restoreIgn(kind, row.key)) shutdown();
+      ok.disabled = true;
+      restoreIgn(kind, row.key).then(function (done) {
+        ok.disabled = false;
+        if (done) shutdown();
+      });
     });
     acts.appendChild(ok);
     var no = el("button", "ssd-dp-btn ghost", tc("关闭", "Close"));
@@ -5111,15 +5667,17 @@
     var yes = el("button", "ssd-dp-btn primary", tc("恢复 " + n + (isScene ? " 部" : " 位"), "Restore " + n));
     yes.type = "button";
     yes.addEventListener("click", function () {
-      var r = SSD.dpIgnore.restoreAll(kind);
-      shutdown();
-      if (!r.ok) {
-        SSD.toast(tc("恢复失败：浏览器存储写不进去", "Restore failed: storage rejected the write"), { duration: 6000 });
-        return;
-      }
-      try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
-      _dp.page = 1;
-      render();
+      yes.disabled = true;
+      SSD.dpIgnore.restoreAll(kind).then(function (r) {
+        shutdown();
+        if (!r.ok) {
+          SSD.toast(SSD.dpIgnore.failText(r), { duration: 8000 });
+          return;
+        }
+        try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
+        _dp.page = 1;
+        render();
+      });
     });
     acts.appendChild(yes);
     var no = el("button", "ssd-dp-btn ghost", tc("取消", "Cancel"));
@@ -5166,6 +5724,7 @@
         var res;
         try { res = SSD.dpIgnore.importJSON(String(rd.result || "")); }
         catch (e) { res = { ok: false, error: (e && e.message) || String(e), added: 0, skipped: 0 }; }
+        Promise.resolve(res).then(function (res) {
         if (!res.ok) {
           SSD.toast(tc("导入失败：", "Import failed: ") + (res.error || ""), { duration: 6000 });
           return;
@@ -5187,6 +5746,7 @@
         SSD.toast(tc("导入 " + res.added + " 条 · 已有 " + res.skipped + " 条",
                      res.added + " imported · " + res.skipped + " already present") + note,
           { duration: note ? 8000 : 5000 });
+        });
       };
       rd.onerror = function () { SSD.toast(tc("读取文件失败", "Could not read the file")); };
       rd.readAsText(f);
@@ -6005,14 +6565,23 @@
           ? cur.filter(function (x) { return x !== o.value; })
           : cur.concat([o.value]);
         if (!next.length) return;                 // 兜一层，正常由 disabled 挡住
-        if (!dpSetPrefs({ genderFilter: next })) return;
-        syncGBtns();
-        // 纯本地重算：场景数据还在 SWR 缓存里（只重跑过滤管线，不重查源站）。
-        // 热门演员榜的缓存 key 里带性别集合，会按新偏好自己取一份。
-        _dp.d = {}; _dp.err = {}; _dp.fetchedAt = 0; _dp.page = 1;
-        if (SSD.pollFollowed) SSD.pollFollowed(true);
-        ensureData(viewDataKeys(_dp.view));
-        render();
+        b.disabled = true;
+        metaPut("gender", { filter: next }).then(function (r) {
+          b.disabled = false;
+          if (!r.ok) {
+            if (r.stale) { metaReload("gender"); metaStaleToast("gender"); }
+            else metaFailToast("gender", r);
+            return;
+          }
+          if (!dpSetPrefs({ genderFilter: next })) return;
+          syncGBtns();
+          // 纯本地重算：场景数据还在 SWR 缓存里（只重跑过滤管线，不重查源站）。
+          // 热门演员榜的缓存 key 里带性别集合，会按新偏好自己取一份。
+          _dp.d = {}; _dp.err = {}; _dp.fetchedAt = 0; _dp.page = 1;
+          if (SSD.pollFollowed) SSD.pollFollowed(true);
+          ensureData(viewDataKeys(_dp.view));
+          render();
+        });
       });
       gCtl.appendChild(b);
       gBtns[o.value] = b;
@@ -7437,6 +8006,10 @@
   // ═══ init ════════════════════════════════════════════════════════════════
   function init() {
     console.log("[SSD] discover.js v" + (SSD.version || "?") + " loaded");
+    followBootstrap();    // 共享关注名单：服务端优先，空则上传本机这份（论坛 #63）
+    genderBootstrap();    // 性别偏好同理（跨设备一致，不再跟着浏览器走）
+    ignoreBootstrap();    // 忽略名单同理
+    readBootstrap();      // 已读记录：并集合并，空则上传本机这份
     migratePreviewPref(); // 旧「预告不提醒」开关 → 新「预告也计入提醒」（用户 2026-10-27）
     sweepBadDpKeys();     // 坏键兜底清理（用户 2026-11-27 回归 F6）
     purgeOldCacheVersions(); // 升 v4 后旧的 .v1/.v2/.v3 缓存（只占配额、不再被读）

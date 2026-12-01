@@ -237,4 +237,12 @@ pathname 没变，Stash 路由认为没动，卡片 DOM 不重建。
 - **计数口径**：顶部「N 位关注 · N 部未读」按分组逐个算 `notifyItems()` 累加，分组头
   文案同步；两者都只在 `paintFollowCounts()` 一处写。
 - 验法：`probe_follow_read_inplace.js` / `probe_follow_order_freeze.js` /
-  `probe_follow_mark_all.js`；造未读用 `clear_read_mirror.js` + `reset_read_marks.py`。
+  `probe_follow_mark_all.js` / `probe_follow_mark_all_modal.js`（弹窗开着点「全部已读」）/
+  `probe_follow_mobile_swipe.js`（移动端横滑换片）；造未读用 `clear_read_mirror.js` +
+  `reset_read_marks.py`。
+- **多看一条的入口都走同一份读标记**：弹窗箭头、键盘 `→`、移动端横滑都是
+  `modalNavStep` → 同一条 `readMark` 路径，所以「点开不重建」的修正对四类入口同时生效。
+- **元数据撞车不盲写**：关注 / 忽略 / 性别 / 已读四份元数据都带 `rev`，写时带上本地
+  `rev`；服务端发现对不上就回 `stale` + 最新数据，插件回拉覆盖本地并提示「另一台设备
+  刚改过…，请再操作一次」。验法：`probe_follow_meta_stale.js`（用
+  `SSD.dpMeta.setRev` 造落后 rev，不动磁盘文件）。

@@ -105,11 +105,20 @@ MSYS_NO_PATHCONV=1 python stash_dev.py eval \
 | `probe_follow_read_inplace.js` | **四段一趟跑完**：网格点卡 → 弹窗箭头 → 键盘 `→` → 列表模式点封面。每段都断言「卡片/行节点仍在文档里」（旧版点一张就整页 render，节点会游离）、红框 −1、组头「N 部未读」−1、顶部计数 −1、分组顺序不变。`ok` 为总判定 | 会把点开的几条标已读 |
 | `probe_follow_order_freeze.js` | 顺序快照：挑一组「未读全在首屏且读完会按名称换位」的分组 → 用 `SSD.dp.readMark` 一次读空 → 强行两次重渲染，断言组序逐位不变 → 点「关注」tab，断言落到算出来的已读档位次（`expectedIndexAfterRead`）。没有合适分组时给 hint，不硬判 | 把该组未读全部标已读 |
 | `probe_follow_mark_all.js` | 「全部已读」：按钮常驻 DOM（点击后 `display:none` 但节点还在）+ 点后立即重排 = 「有作品按名称」+「暂无新作品垫底」+ 顶部 0 部未读 + 组头全为已读。未读为 0 时直接给 hint 不硬判 | 清空关注页未读 |
+| `probe_follow_mark_all_modal.js` | 弹窗开着时点「全部已读」：红框全清、组头不再出现「部未读」、按钮 `display:none` 但节点仍在 DOM、组序按快照不变、弹窗外层存活且照常关闭、关闭后无残留红框。**点完必须重查按钮节点**（显式动作会重建列表） | 清空关注页未读 |
+| `probe_follow_mobile_swipe.js` | 移动端（`--vsize 390x844`）弹窗横滑：左滑换到下一部（标题+封面签名变化）且红框 −1、原卡节点仍在文档、弹窗不关；右滑回原片（签名一致）；纵向为主的斜滑不翻；起点在剧照轮播区不接管。触点必须带 `clientX/clientY`（见 PITFALLS） | 把点开的那条标已读 |
+| `probe_follow_meta_stale.js` | 关注元数据撞 stale：把客户端 `follow` rev 调成旧值后调 `followToggle` → 弹 stale toast、rev 重新对齐、本地 store 被覆盖成服务端版本、关注状态与分组数不变、两边关注集合一致 | 只写本地副本；服务端这次写入被 rev 拒绝 |
 | `clear_read_mirror.js` | 造未读态第一步：删浏览器镜像 `SSD:dp:read.v1`，返回 `marksBefore` | 只删这一个键 |
 | `reset_read_marks.py` | 造未读态第二步：备份 `meta-read.json` 后把 `marks` 清成 `{}`、`rev+1`；`--dry-run` 只看现状，`--restore <备份>` 写回。备份落在同目录 `meta-read.bak-<时间>.json` | 改服务端已读标记 |
 
 > 造未读的标准三步：`clear_read_mirror.js` → `reset_read_marks.py` → 重载关注页。
 > 只清服务端会把本机镜像当种子回传，顺序反了测不出未读。
+
+## 设置页
+
+| 脚本 | 验什么 | 会写数据吗 |
+|---|---|---|
+| `probe_settings_switches.js` | 5 个开关逐个开→关：都能写进 `SSD:dp:prefs` / `SSD:dp:notify`、关回后语义还原、重建设置页后勾选与存储一致、390 宽无横向溢出。「并排」开关只要求 `mergeTrendPreview` 回原样（`order`/`rows` 按设计不回滚）。开关名匹配是中文文案，英文界面下只判翻转/还原 | 临时改 prefs，原地还原 |
 
 ## 弹窗与按钮
 

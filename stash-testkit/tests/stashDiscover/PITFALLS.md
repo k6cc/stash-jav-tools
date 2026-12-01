@@ -419,6 +419,14 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
   都「活着」，测出来永远是假通过（本轮差点据此宣布地址栏问题已修好）。
 - **移动端地址栏收起/展开只会改视口高度**：用 `Emulation.setDeviceMetricsOverride` 只改
   height 即可复现，`resize` 事件照常触发、`innerWidth` 不变。（第九轮）
+- **合成 `TouchEvent`/`Touch` 在这台 Chrome 上触发不了横滑**：`new TouchEvent("touchstart",
+  {touches:[new Touch({...})]})` 派发得出去，但处理器读 `e.touches[0]` 拿不到可用触点，
+  表现为「怎么滑都不翻」。改用普通 `new Event(type)` + `Object.defineProperty(e, "touches"/
+  "targetTouches"/"changedTouches", {value:[…]})` 即可。
+- **触点必须带 `clientX/clientY`**：处理器读的是 `clientX/clientY`，探针只给 `{x, y}` 时
+  `dx` 变 `NaN`，而 `NaN` 的所有比较都是 false —— 纵向判定、阈值判定全部失守，最后一路落到
+  `modalNavStep(dx > 0 ? -1 : 1)` 的「前进」分支。症状是**左滑/右滑/斜滑全都往前翻**，
+  红框每次 −1，非常像全部通过。判「翻没翻」也别只看计数：要比弹窗标题 + 封面图 src 的签名。
 
 ## 弹窗翻页（第十轮）
 
@@ -482,6 +490,15 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
   `querySelector`，或用「没有 body 才点」的 `ensureOpen()` 写法。
 - **弹窗标题里的「1 / 14」是剧照序号**，不是翻页序列长度；别拿它判断 `_modalNav.list.length`，
   要看翻页能不能继续（`next.disabled` 或红框是否跟着减）。
+- **显式动作（「全部已读」/开关/reread）点完必须重查节点**：这几处都走 `render()`，按钮、
+  组头、设置行当场重建。拿旧引用判 `display` / `checked` 只会得到 `""` 或对不上，
+  「按钮没藏起来」「开关没写」这类结论多半是探针拿了游离节点。关卡开着的「全部已读」也一样：
+  列表重建但弹窗外层活着，所以「弹窗还在」不能当成「没重建」。
+- **stale 分支可以不下手改文件就测**：`SSD.dpMeta.setRev("follow", rev - 1)` 让本地 rev 落后，
+  再调 `followToggle` 就必然撞 stale（服务端 rev 恒 ≥ 1），弹出「另一台设备刚改过…」并回拉
+  服务端版本。不用外部改 `meta-follow.json` 的 rev，也不怕和页面加载时序打架。
+- **设置页的「热门与即将发布并排一行」只在一侧生效**：开启时把 `order`/`rows` 对齐成成对相邻，
+  关闭时**不回滚**这两项。拿整份 prefs 做「点两次等于没点」的断言会永久误报，得把这两个键排除。
 
 ## 底部留白 / 滚轮透传（第十二轮）
 

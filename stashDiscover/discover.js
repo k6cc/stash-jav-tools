@@ -1928,24 +1928,29 @@
   // 不做离线队列、不做后台重试 —— 「看着成功其实没写」比慢一点糟得多。
   // 客户端本体在主 JS（SSD.dpMeta）：忽略按钮在原生场景页也会用，那边没加载
   // 本模块也得能写。这里只做转发，rev 表是同一张。
+  // 只存两种语言的原文，用到时再 tc —— 这里写成 tc(...) 会在模块加载那一刻就把语言
+  // 定死，结果中文提示里嵌进英文名（「另一台设备刚改过Follow」，用户 2026-12-02 撞到）
   var META_LABEL = {
-    follow: tc("关注", "Follow"), ignore: tc("忽略", "Ignore"),
-    gender: tc("性别偏好", "Gender filter"), read: tc("已读记录", "Read marks"),
+    follow: ["关注", "Follow"], ignore: ["忽略", "Ignore"],
+    gender: ["性别偏好", "Gender filter"], read: ["已读记录", "Read marks"],
   };
+  function metaLabel(name) {
+    var pair = META_LABEL[name];
+    return pair ? tc(pair[0], pair[1]) : name;
+  }
 
   function metaGet(name) { return SSD.dpMeta.get(name); }
   function metaPut(name, data) { return SSD.dpMeta.put(name, data); }
   function metaReload(name) { return SSD.dpMeta.reload(name); }
   function metaSetRev(name, rev) { SSD.dpMeta.setRev(name, rev); }
   function metaFailToast(name, r) {
-    var label = META_LABEL[name] || name;
-    SSD.toast(tc(label + "没能保存：" + ((r && r.error) || "未知原因") + "（这次修改没有生效）",
-      label + " was not saved: " + ((r && r.error) || "unknown") + " — the change did not apply"),
+    SSD.toast(tc(metaLabel(name) + "没能保存：" + ((r && r.error) || "未知原因") + "（这次修改没有生效）",
+      metaLabel(name) + " was not saved: " + ((r && r.error) || "unknown") + " — the change did not apply"),
       { duration: 8000 });
   }
   function metaStaleToast(name) {
-    SSD.toast(tc("另一台设备刚改过" + (META_LABEL[name] || name) + "，已同步最新版本，请再操作一次",
-      "Another device just changed " + (META_LABEL[name] || name) + " — synced the latest, please try again"),
+    SSD.toast(tc("另一台设备刚改过" + metaLabel(name) + "，已同步最新版本，请再操作一次",
+      "Another device just changed " + metaLabel(name) + " — synced the latest, please try again"),
       { duration: 7000 });
   }
 

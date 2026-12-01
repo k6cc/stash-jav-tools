@@ -634,3 +634,58 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
   60ms 时 `display:flex` + 「Whisparr | 推送质量档案 | 读取中…」，约 1s 后变 none。
 - 代价：配置了 Whisparr 的人要等一次请求才看到这一组（Whisparr 连不上时实测 2.4s），
   是事后插入而非闪烁；同一页面会话内 `_wsp` 有缓存，第二次进设置页不再等。
+
+## 场景缓存搬进 IndexedDB + gzip（2026-12-01 实测）
+
+- **迁移只用布尔护栏会假 miss**：`migrateLocalCaches` 原来用 `_cacheMigrated` 置位，第二个并发读
+  看到已置位就直接 `idbGet`，可这时迁移还没写完 → 读到空 → 判定冷启动 → 白拉全量（实测重载后
+  卡住 >60s）。所有调用必须共用**同一个 Promise**（`_cacheMigrateP`），别用布尔。
+- **`idbPut` 拿 `req.result` 当成功信号会静默吞写**：db 为 null（IndexedDB 被禁用/被浏览器拒）时
+  也返回 true，写入根本没落盘，且 localStorage 那边又已经被清掉 —— 页面重载就全空。
+  用 `idbTx` 返回 `{value}` 包一层，判断 `!!r`。
+- **`CompressionStream` 不支持就别假装压缩了**：gzip 不了就存原文并让 `gz=false`（探针里那几条
+  `gz:false` 的记录就是这种，属正常，不是 bug）。别把 ArrayBuffer 塞进 localStorage（只收字符串，
+  base64 还要再涨 33%）。
+- **`IDB_CAP_BYTES=32MB` 是按 `bytes` 字段算的，不是按实际占用**：淘汰按 `at` 最旧清到 80%，
+  清完要复核总量，否则一直贴着上限跑。
+- **`cacheInvalidate` 必须等 Promise**：`refreshAll` 里不等它写完就重拉，会读到刚被清掉的旧值
+  （表现为点刷新后先闪一下旧数据再变新）。验收看 IDB 里 `at` 有没有前进，不看 UI。
+- 验法：`probe_cache_idb.py`（落点/gzip/冷启动耗时）、`probe_cache_idb_fallback.py`（IDB 禁用 →
+  localStorage 回退 → 恢复后自动迁回）。
+
+## 共享元数据写盘与已读提交失败（2026-12-01 实测）
+
+- **服务端是唯一真相，别在客户端做合并兜底**：`readBootstrap` 旧写法把本地标记并进服务端、并把
+  本地独有的上传 —— 服务器一次写失败（用户看到的「没存上」）后，下次进页面又被别的设备/自己的
+  旧镜像悄悄补回去，等于偷偷重试了一批已经声明作废的标记。现在只做一次升级迁移（服务端 rev 0 且
+  `marks` 空 + 本机有旧数据 + `SSD:dp:read.seeded.v1` 未置位），之后本地一律跟服务端走。
+- **失败要「整批作废」，不是「留着下次再发」**：`_readBatch` 里的键必须同时从内存 store 和
+  `SSD:dp:read.v1` 删掉（`dropReadBatch`），只保留 `_readFailed` 给「重试」按钮用。只删内存不删
+  镜像、或只标记不删，都会在下次 flush 时被重放。
+- **错误文案要能让人判断该干什么**：`timeout/aborted` → 「请求超时，服务器没有响应」；
+  `WinError 32/33、EBUSY、busy/locked` → 「服务器上的文件被占用，写入被拒绝」；`WinError 5、
+  EACCES、EPERM` → 「服务器上的文件没有写权限」。前端 `readFailReason()` 与后端
+  `_oserror_reason()` 两处都要映射，否则只会弹一句 `unknown error`。
+- **`do_meta_put` 里 `meta_save` 抛异常会把插件操作整个打断**：改用 try/except 包住并
+  `emit_error`，让前端拿到可读文案。文件被 qBittorrent/杀软占住时真会抛（Windows）。
+- **stale（rev 冲突）只重来一次**：并集合并后再失败就按失败处理，别循环 —— 两个设备同时写时会
+  在这打转，实测能把页面卡在 flush 里。
+- **正常保存不要加提示**：卡片红框消失就是「已读」的含义，成功再弹 toast 反而噪音（用户 2026-12-01 明确）。
+- 验法：`probe_read_fail.py`（失败/不补发/重试三支一次跑完，结束自清 `meta-read.json`）。
+- **演员页 nav 要轮询等**：`/performers/<id>` 会被 SPA 弹到 `/scenes`，9 秒时 `a.nav-link` 还是
+  空数组，直接断言「没有发现 tab」会误判成功能坏了。等 `a.nav-link.ssd-nav-link` 出现（约 11s）再测。
+- **`runPluginOperation` 读元数据走 GraphQL 会 422**：`{runPluginOperation(plugin_id:"stashDiscover",
+  args:{mode:"get",name:"ignore"})}` 直接 Unprocessable Entity，探针里别这么取；本机直接读
+  `E:\stashAPP\plugin-data\stashDiscover\meta-<name>.json` 的 `rev`/`data` 最省事也最真实。
+
+## 探针自身的两个坑（2026-12-01 scripts 治理时踩到）
+
+- **只 restore 服务端/内存、不 restore localStorage 镜像 → 忽略记录会回写**：2.9.3 起忽略/关注/性别/已读
+  以 `plugin-data/meta-*.json` 为准，但页面仍把镜像留在 `SSD:dp:ignore.v1`、`SSD:dp:follow.v1`、
+  `SSD:dp:read.v1`；探针若只 `restoreAll()` + `SSD.dpMeta.put()`，下次加载会按镜像把假记录灌回服务端
+  （实测 40 条灌进去、清完又从镜像回来 10 条）。收尾要双边清：`SSD.dpMeta.put("ignore",{scenes:{},performers:{},trimmed:0})`
+  **并** `localStorage.removeItem("SSD:dp:ignore.v1")`，最后核对 `meta-ignore.json` 的 `rev` 不再增长。
+- **断言写死默认值 → 假红/假绿**：默认排序取用户偏好（可能是 `title` 而非 `date-desc`），默认范围可能是
+  `since` 而非 `all`；缓存键版本也随 `CACHE_KEY_VER` 走（现 `popular.v6`）。探针应在进入前抓基线
+  （`startSort`、`prefs.popRange`），再断言「切回后等于基线」，别直接比对常量。同理，缓存已在 IDB，
+  仍读 localStorage 的探针会拿到 `{}` 并「看起来通过」——这类假通过比失败更危险。

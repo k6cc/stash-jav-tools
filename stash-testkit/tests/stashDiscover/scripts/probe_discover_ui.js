@@ -6,7 +6,9 @@
   const qa = (x, r) => Array.from((r || document).querySelectorAll(x));
   const R = (e) => { const b = e.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.top), Math.round(b.width), Math.round(b.height)]; };
   const page = () => q(".ssd-dp-page");
-  const tab = (n) => qa(".ssd-dp-tab", page()).find((t) => t.textContent.trim() === n);
+  const TAB_ALIAS = { Overview: ["总览", "Overview"], Following: ["关注", "Following"], Latest: ["最新", "Latest"],
+    Trending: ["热门", "Trending"], Performers: ["发现演员", "Discover performers"], Studios: ["工作室", "Studios"] };
+  const tab = (n) => qa(".ssd-dp-tab", page()).find((t) => (TAB_ALIAS[n] || [n]).indexOf(t.textContent.trim()) !== -1);
 
   const out = { vw: innerWidth, docW: document.documentElement.scrollWidth, clientW: document.documentElement.clientWidth };
 
@@ -34,7 +36,7 @@
 
   // 日期控件（Trending › Popular + since）
   tab("Trending").click(); await s(2000);
-  const pop = qa(".ssd-dp-tab", page()).filter((t) => t.textContent.trim() === "Popular");
+  const pop = qa(".ssd-dp-tab", page()).filter((t) => /Popular|累计/.test(t.textContent.trim()));
   if (pop.length) pop[0].click();
   for (let i = 0; i < 30; i++) { await s(600); if (q(".ssd-range-dp .ssd-range-sel")) break; }
   const sel = q(".ssd-range-dp .ssd-range-sel");

@@ -1,13 +1,41 @@
 // tags 索引化 + 3 图 + totalSeen 的往返验证（走真实 cacheWrite / cacheRead 路径）
+// 2.9.3 起缓存在 IndexedDB（ssdDiscoverCache / cache）：本脚本从 IDB 读、往 IDB 写，
+// 复原时写回普通字符串（gz=false），读取端两种 payload 都认。
 (async () => {
   const out = {};
-  const findKey = () => {
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (/^SSD:dp:[^:]+:trending\.v\d+$/.test(k)) return k;
-    }
-    return null;
+  const idb = {
+    open: () => new Promise((res, rej) => {
+      const r = indexedDB.open("ssdDiscoverCache", 1);
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    }),
+    async all() {
+      const db = await this.open();
+      const recs = await new Promise((res, rej) => {
+        const q = db.transaction("cache").objectStore("cache").getAll();
+        q.onsuccess = () => res(q.result || []);
+        q.onerror = () => rej(q.error);
+      });
+      db.close();
+      return recs;
+    },
+    async put(rec) {
+      const db = await this.open();
+      await new Promise((res, rej) => {
+        const t = db.transaction("cache", "readwrite");
+        t.objectStore("cache").put(rec);
+        t.oncomplete = () => res(true);
+        t.onerror = () => rej(t.error);
+      });
+      db.close();
+    },
+    async text(rec) {
+      const p = rec.payload;
+      if (typeof p === "string") return p;
+      return await new Response(new Blob([p]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+    },
   };
+  const findRec = async () => (await idb.all()).find((r) => /:trending\.v\d+$/.test(r.key)) || null;
 
   // ── 1. 强制拉一次 trending → 内部走 cacheWrite ──
   out.stage = 'fetch';
@@ -15,9 +43,10 @@
   out.fetchedItems = (t1.items || []).length;
   out.fetchTrim = t1.cacheTrim;
 
-  const key = findKey();
-  if (!key) return JSON.stringify({ err: 'no trending cache key' });
-  const raw = localStorage.getItem(key);
+  const rec = await findRec();
+  if (!rec) return JSON.stringify({ err: 'no trending cache key (IDB)' });
+  const key = rec.key;
+  const raw = await idb.text(rec);
   const e = JSON.parse(raw);
   const sc0 = e.scenes[0] || {};
   out.payload = {
@@ -66,7 +95,7 @@
   out.newBytes = raw.length;
   out.savedBytes = legacyStr.length - raw.length;
   out.savedPct = (100 * (1 - raw.length / legacyStr.length)).toFixed(1) + '%';
-  localStorage.setItem(key, legacyStr);
+  await idb.put(Object.assign({}, rec, { payload: legacyStr, gz: false, bytes: legacyStr.length, at: Date.now() }));
   let legacyOut = {};
   try {
     const t3 = await SSD.dp.getTrendingData();
@@ -83,8 +112,10 @@
   out.legacy = legacyOut;
 
   // ── 4. 复原成新格式（别把测试数据留在用户缓存里）──
-  localStorage.setItem(key, raw);
-  const check = JSON.parse(localStorage.getItem(key));
-  out.restored = { tagDictIsArray: Array.isArray(check.tagDict), bytes: localStorage.getItem(key).length };
+  await idb.put(Object.assign({}, rec, { payload: raw, gz: false, bytes: raw.length, at: Date.now() }));
+  const back = (await findRec()) || {};
+  const check = JSON.parse(await idb.text(back));
+  out.restored = { tagDictIsArray: Array.isArray(check.tagDict), bytes: raw.length, gz: back.gz === true };
   return JSON.stringify(out, null, 1);
 })()
+

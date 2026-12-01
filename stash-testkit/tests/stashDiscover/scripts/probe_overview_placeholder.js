@@ -24,16 +24,42 @@
 
   var skelNow = !!document.querySelector(".ssd-dp-sec .is-skel");
   if (!skelNow) {
+    // 2.9.3 起场景缓存在 IndexedDB（ssdDiscoverCache / cache），清 IDB 里的缓存记录即可；
+    // localStorage 里如果还留着同 key（写失败回退），一并清掉。
     var killed = [];
+    var lsKilled = 0;
     for (var i = 0; i < localStorage.length; i++) {
       var k = localStorage.key(i);
-      if (SCENE_CACHE.test(k)) killed.push(k);
+      if (SCENE_CACHE.test(k)) { localStorage.removeItem(k); lsKilled++; }
     }
-    killed.forEach(function (k) { localStorage.removeItem(k); });
+    try {
+      var db = await new Promise(function (res, rej) {
+        var r = indexedDB.open("ssdDiscoverCache", 1);
+        r.onsuccess = function () { res(r.result); };
+        r.onerror = function () { rej(r.error); };
+      });
+      var recs = await new Promise(function (res, rej) {
+        var q = db.transaction("cache").objectStore("cache").getAll();
+        q.onsuccess = function () { res(q.result || []); };
+        q.onerror = function () { rej(q.error); };
+      });
+      var keys = recs.filter(function (r) { return SCENE_CACHE.test(r.key); }).map(function (r) { return r.key; });
+      if (keys.length) {
+        await new Promise(function (res, rej) {
+          var t = db.transaction("cache", "readwrite");
+          keys.forEach(function (kk) { t.objectStore("cache").delete(kk); });
+          t.oncomplete = function () { res(true); };
+          t.onerror = function () { rej(t.error); };
+        });
+      }
+      db.close();
+      killed = keys;
+    } catch (e) { killed = []; }
     return JSON.stringify({
       stage: "cleaned",
       killed: killed.length,
-      hint: "缓存已清，重跑同一条命令即可采到骨架态",
+      lsKilled: lsKilled,
+      hint: "缓存已清（IDB），重跑同一条命令即可采到骨架态",
     });
   }
 

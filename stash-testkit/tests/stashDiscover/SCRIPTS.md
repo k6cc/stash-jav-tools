@@ -25,6 +25,8 @@ MSYS_NO_PATHCONV=1 python stash_dev.py eval \
 
 - 结果是**一段 JSON**，探针各自带 `stage` 字段，卡在哪一步一眼看得出。
 - **发现页路由是 `/plugins/stashDiscover`**；写成 `/plugins/k6cc/stashDiscover` 打开是空壳（`.ssd-dp-tab` 一个都没有）。
+- **已忽略管理页必须带查询串**：`--path "/plugins/stashDiscover?view=ignored"`，否则 `probe_ignored_page.js` 找不到 `.ssd-dp-ignsearch input` 直接抛异常。
+- **tab 文案是中文**（页面切中英时也变），探针里别再按 `"Latest"` 精确匹配：`probe_discover_ui.js` / `probe_cache_semantics.js` 已改成中英别名表（`总览/关注/最新/热门/发现演员/工作室`）。
 - 演员页相关探针用 `--path /`（直接 `/performers/<id>` 会被 SPA 弹回首页，探针内部自己 `pushState`）。
 - 移动端布局加 `--vsize 390x844`；`shot` 子命令也支持 `--vsize`。
 - 断言前必须等元素出现（异步渲染/预载/回填），点击后立刻读 DOM 拿到的是中间态。
@@ -49,11 +51,11 @@ MSYS_NO_PATHCONV=1 python stash_dev.py eval \
 | `probe_search_scroll.js` | 点「搜索资源」后滚到底、渲染后抬头对齐、每条结果带索引器标签 | 否 |
 | `probe_search_btns.js` | 搜索结果行内五类按钮（ghost / tonal / ok / err）+ 低匹配折叠条 | 否，灌假结果 |
 | `probe_cache_tags_index.js` | `cacheWrite` → `cacheRead` 往返：下标逐位还原、老格式兼容、`totalSeen` | 重写缓存条目，结束复原 |
-| `probe_cache_trim_setup.js` | **前置**：把 trending 缓存人为裁到 10 条（`totalSeen` 不动） | 是，只动缓存 |
-| `probe_cache_trim_chip.js` | 「缓存不完整」chip 出现 → 点击 → 重拉后消失（须先跑 setup） | 是，走刷新重拉 |
+| `probe_cache_trim_chip.js` | **自包含**（原先分两步的 setup 脚本 2026-12-01 已并入本支）：IDB 里把 trending 裁到 10 条（`totalSeen` 保 100、刷新 `fetchedAt`）→ 先切总览再切热门逼一次取数 → 读 DOM `.ssd-dp-cachetrim` chip，同时用 `SSD.dp.getTrendingData({})` 做数据层兜底（`cacheTrim:{kept:10,seen:100}`、`items:10`）→ 点 chip（无 chip 则 `force:true` 重拉）→ 恢复 100 条、`trimmed:false`、`gz:true`。**注意**：同一会话 tab 数据常驻内存，chip 多数不出现，只能靠数据层断言；跨会话重载会被页面写回满量缓存，故不能拆成「跑两遍」 | 是，走刷新重拉；结束时缓存已复原为满量 |
 | `probe_localstorage.js` | localStorage 配额上限、各键占用、版本孤儿清单 | 临时写入后删除，不动既有键 |
-| `probe_cache_compress.js` | 缓存体积与压缩路线：最大缓存键的字符/UTF-8 字节、gzip 后字节与 base64 字符数、压缩/解压/JSON.parse/IndexedDB(Blob)/localStorage 耗时、4000 场景外推。**字符数 ≠ 字节数**（日文 3 字节）；`localStorage` 只收字符串，gzip 后要 base64（再涨 33%）。结构压缩（字符串化/列式）的对比数在 `changelog.md` 实测表里，本脚本不复跑 | 只读 localStorage；IndexedDB 用临时库 `ssd_probe`，跑完 close 并删除 |
-| `probe_popular_subtab.js` | K3 累计热度子 tab：子 tab 行两个／点「累计热度」条数=per_page 上限、排序锁 `hot` 且禁用、范围下拉存在且默认 `all`／缓存键 `…:popular.v3` 的 tag 与数据一致（**`tag = 起始日 \|\| "all"`**：同一起始日的「近一周」与「自某日起」共用缓存，Phase 20 起不再带范围前缀；最小 release_date = cutoff）／范围改 7 重查写新 tag／切回「近期热门」排序回 `date-desc`、范围控件消失 | 会写 `popular` 缓存（可复用），不写偏好，结束切回「近期热门」+范围 `all` |
+| `probe_cache_idb.py` | **2.9.3 起的缓存落点**：`ssdDiscoverCache` 里几条记录、`gz` 是否 true、总字节；localStorage 里应**没有** `SSD:dp:<host>:<family>.v6` 这类缓存键；强制刷新后 `fromCache=network`，重载后 `fromCache=fresh` 且 **14ms 级**出数。三行输出 = `after-force` / `cold-fresh` / `idb` | 会真拉一轮源站、覆盖该源缓存（可复用），不动偏好与库 |
+| `probe_cache_idb_fallback.py` | IDB 被禁用时的回退：`indexedDB` 打成 undefined → 重载 → 强制刷新，缓存应落回 `SSD:dp:<host>:<family>.v6`；移除注入再重载，旧键进 IDB、localStorage 清空、`fromCache=fresh`（验 `migrateLocalCaches` 与 `_cacheMigrateP` 单例） | 同上一支：覆盖该源缓存 |
+| `probe_popular_subtab.js` | K3 累计热度子 tab（走 `?view=trending`）：子 tab 行两个：`["近期热门","累计热度"]`／点「累计热度」条数=per_page 上限、排序锁 `hot` 且禁用、范围下拉存在且值=进入前的 `prefs.popRange`（缺省 `all`）／缓存键 `…:popular.v6` 的 tag 与数据一致（**`tag = 起始日 \|\| "all"`**；最小 release_date = cutoff）／范围改 7 重查写新 tag／切回「近期热门」排序回到**进入前抓到的 `startSort`**、范围控件消失。**断言是相对基线**：默认排序是用户偏好里的 `title` 不一定是 `date-desc`，默认范围也可能是 `since`，写死会假红 | 会写 `popular` 缓存（可复用），不写偏好，结束切回「近期热门」 |
 
 ## 演员页「发现」tab
 
@@ -66,6 +68,7 @@ MSYS_NO_PATHCONV=1 python stash_dev.py eval \
 | `probe_tab_select.js` | tab 的多选入口 / 点选 / 全选 / 批量忽略 + 撤销 / Esc 退出（含勾选圈 24px 断言） | 写忽略记录，测完还原 |
 | `probe_ignored_show.js` | 全被忽略 → 空态入口 → 8 卡 8 徽章 + chip → 恢复隐藏 | 写忽略记录，按前后差集删 |
 | `probe_reignore.js` | 已忽略的场景再忽略一次：幂等 / 不抛异常 / 撤销不误删更早记录 | 写忽略记录，按差集还原 |
+| `probe_ignore_sync_offpage.py` | **关掉发现页后 tab 仍然能用**：把 `enableDiscoverPage` 写成 `"false"` + `reloadPlugins` → 打开 `/performers/<id>` → 等「发现」tab 出现（页面会被 SPA 弹到 `/scenes`，**必须轮询等 `a.nav-link.ssd-nav-link`**，9 秒时 nav 还是空的）→ 断言页面里没有 `discover.js` 但仍有点击 tab 与 `SSD.dpMeta` → 点 tab 出 40 张卡 → 忽略一条 → 服务端 `meta-ignore.json` 的 `rev` 前进且 `scenes` 里有该键 → 撤销 → 配置还原 | **改插件配置 `enableDiscoverPage`（结束还原）**、写一条 `meta-ignore` 测试记录（结束撤销） |
 
 ## 性别偏好（D15 豁免 / D16 查询输入 / T8 入库剪枝）
 
@@ -84,6 +87,17 @@ MSYS_NO_PATHCONV=1 python stash_dev.py eval \
 | `probe_ign_export.js` | 快照字段、`IGN_TEXT_CAP` 截断、导出结构、导入握手与无效条目计数 | **会临时清空 `ignore.v1`**，跑完还原 |
 | `probe_ignored_page.js` | `?view=ignored`：搜索 / 切 tab / 分页 / 单条恢复 / 还原全部 / 淘汰提示 / 渲染耗时 | 自动还原 `ignore.v1` |
 
+## 共享元数据（plugin-data）与已读提交
+
+四份元数据（`follow` / `ignore` / `gender` / `read`）写在
+`<Stash 配置目录>/plugin-data/stashDiscover/meta-<name>.json`，服务端是唯一真相。
+读 `meta-read.json` 的 `rev` 与 `marks` 就能判断某次写入有没有真的落盘，比看 UI 可靠。
+
+| 脚本 | 验什么 | 会写数据吗 |
+|---|---|---|
+| `probe_meta_writethrough.py` | **四份元数据的写穿一次跑完**：`SSD.dpMeta` 在不在 / `rev` 表现状；`followToggle` 开→关（成功才落本地）；单条忽略 → 导入一条 → 导出里两条都在 → `restoreAll` 清零；`readMark`+`dpReadFlush` 写进 `meta-read.json`（`rev` 前进、`marks` 里有那条）。末段把演示用过的那条已读标记从服务端删掉 | **会写 `meta-follow` / `meta-ignore` / `meta-read`**，结束自清（`TEST999` 取关、场景清零） |
+| `probe_read_fail.py` | **已读失败口径三支一次跑完**：① `dpMeta.put` 打失败桩 → 标记后 flush，出**一条** toast 且带原因（`超时` / `文件被占用`）、`actionText=重试`、本地镜像与 `read.v1` 里那条已撤掉；② 恢复真 put + 派发 `pagehide` + 再 flush → 服务端 `rev` 不变、`serverHas=false`、无新 toast（**不补传**）；③ 再失败一次后调用 toast 的 `onAction` → `rev` 前进、`serverHas=true`。末段把 `meta-read.json` 清回 `{marks:{}}`、置 `SSD:dp:read.seeded.v1` | **会写 `meta-read.json` 与 `SSD:dp:read.v1`**，结束自清 |
+
 ## 弹窗与按钮
 
 | 脚本 | 验什么 | 会写数据吗 |
@@ -93,7 +107,6 @@ MSYS_NO_PATHCONV=1 python stash_dev.py eval \
 | `probe_modal_acts.js` | 场景弹窗四颗按钮分类配色、文案层与图标层分离、跨容器圆角字号 | 只读 |
 | `probe_import_dialog.js` | 入库弹窗三分支 + 字段开关持久化（`import.v1`） | 只开不确认，还原 `import.v1` |
 | `probe_perf_detail_cache.js` | 演员详情冷 1 请求 / 热 0 请求 / 入库预览 0 请求 | 只读 |
-| `probe_perf_box_queries.js` | 弹层与入库两条 box query 的体积与耗时对比 | 只读 |
 | `probe_calendar_menu.js` | 「自某日起」自绘日历卡（Phase 13 起整套用原生 react-datepicker 的类名）：`div.react-datepicker` 与绝对定位、卡片 212 宽、表头 56/6px 起、月份+年份居中 ±2px、read-view 字号字重、翻月按钮 32×32 贴边且本体 9×9/2.67px、星期 `Su..Sa` 与 24×24、日格 24×24、选中 `--selected` 与 `rgb(33,107,165)`、月份菜单原生类名/12 项/底色吃主题/`✓` span/不越出卡片、切月切年、Esc、按钮按下态回弹。34 条断言，`ok` 为总判定 | 只读（不点「确定」） |
 | `probe_calendar_border.js` | 日历卡的主题边线（O4）：表头下边线与月/年下拉边框都是 `rgb(48,64,77)`（不再是库默认 `rgb(174,174,174)`）、表头底色仍吃主题 `rgb(57,75,89)`；同一趟重量几何防回退（卡 212×209 / 表头 56 / 日格 24 / 箭头 32 / 选中 `rgb(33,107,165)`）。结构断言用 `probe_calendar_menu.js`，这条只管配色与不回退 | 只读（只点开日历，不点「确定」） |
 
@@ -137,7 +150,7 @@ python stash_dev.py gql "$(cat /e/Temp/stash-jav-tools/stash-testkit/tests/stash
 
 | 脚本 | 用途 |
 |---|---|
-| `probe_tpdb_api.py` | TPDB REST 语义的**唯一事实来源**：批量 deepObject、uuid→整数 id、`site_operation`、分页上限。改 `tpdb*` 前先跑 |
+| `probe_tpdb_api.py` | TPDB REST 语义的**唯一事实来源**：批量 deepObject、uuid→整数 id、`site_operation`、分页上限。改 `tpdb*` 前先跑。**必须带位置参数** `batch\|ids\|sites\|stab\|all`（如 `python probe_tpdb_api.py all`），不带会 `argparse` 报错退出 rc=2 —— 批量跑器里容易被误判成 FAIL |
 | `node_tpdb_harness.js` | 在 Node 里加载插件的 TPDB 适配层跑真实源，不起 UI 也能验；`--only` 单跑用例，`TPDB_DEBUG=1` 打请求日志 |
 | `verify_add_to_library.py` | 「加入库」全链路（演员建档 → 工作室 → 标签 → sceneCreate → 封面候选链），`--source stashdb\|javstash\|theporndb`，默认 dry-run，`--apply` 写库，`--cleanup` 删场景 |
 | `probe_inlib_title.js` | K7「按标题认在库中」的**纯函数**回归（不写库）：归一化／去演员名／near（整词包含或词重合 ≥60%）／含数字词守卫（Part 2 vs Part 3）／纯演员名 weak（要时长+日期都接近）／`byTitle` 的日期 14 天与时长 90s 两条门槛。读 `SSD.titleMatch`，`ok` 为总判定 |
@@ -150,4 +163,7 @@ python stash_dev.py gql "$(cat /e/Temp/stash-jav-tools/stash-testkit/tests/stash
 `probe_ignore_scene.js`、`probe_ignore_poll_stub.js`、`probe_ignore_ui.js`（忽略三处生效点，见 [SEMANTICS.md](SEMANTICS.md)「忽略记录」）、
 `probe_ignore_performer.js`（查询摘除，见 [FEATURES.md](FEATURES.md)「忽略演员三处链路」）、
 `probe_cache_shape.js`（读时 shape 校验，见 [SEMANTICS.md](SEMANTICS.md)「本地存储」）、
-`probe_drill_layout.js`、`probe_unread_drill.js`（钻取分页与已读，对应功能已稳定）。
+`probe_drill_layout.js`、`probe_unread_drill.js`（钻取分页与已读，对应功能已稳定）、
+`probe_cache_trim_setup.js`（2026-12-01 并入 `probe_cache_trim_chip.js`：同一页面会话里裁完立刻断言，拆两趟会被关页写回冲掉）、
+`probe_cache_compress.js`（一次性体积/压缩方案测量，结论在 `changelog.md` 实测表；现在再跑只会读到遗留旧键 `binge.source.*`）、
+`probe_perf_box_queries.js`（一次性 box query 体积测量，已被 `probe_perf_detail_cache.js` 的请求计数覆盖）。

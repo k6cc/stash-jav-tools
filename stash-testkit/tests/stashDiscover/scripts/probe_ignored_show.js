@@ -41,7 +41,7 @@
     await sleep(300);
     q(".ssd-tabsel-ignore").click();
     await sleep(1400);
-    const panelTitle = (q(".ssd-panel-title, .ssd-state-title") || {}).textContent || "";
+    const panelTitle = (q(".ssd-dp-state, .ssd-panel-title") || {}).textContent || "";
     out.allIgnored = {
       total: total,
       cards: pane.querySelectorAll(".ssd-scene-card").length,
@@ -73,7 +73,7 @@
     await sleep(900);
     out.hidden = {
       cards: pane.querySelectorAll(".ssd-scene-card").length,
-      title: (q(".ssd-panel-title, .ssd-state-title") || {}).textContent || "",
+      title: (q(".ssd-dp-state, .ssd-panel-title") || {}).textContent || "",
       chipGone: !q(".ssd-window-row"),
     };
   } catch (e) {
@@ -87,3 +87,4 @@
   }
   return JSON.stringify(out);
 })()
+

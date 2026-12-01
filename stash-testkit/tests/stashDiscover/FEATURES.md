@@ -114,7 +114,7 @@
 
 - 失败降级为 `null` 且不写缓存：弹层不显示那几行标签、入库退成最小档案。
 - 渲染只读不改源对象（`perfFieldValues` 是纯读），所以缓存复用不会产生差异。
-- 回归：`probe_perf_detail_cache.js`（冷 1 请求 / 热 0 请求 / 入库 0 请求）；`probe_perf_box_queries.js` 量两条 query 的体积。
+- 回归：`probe_perf_detail_cache.js`（冷 1 请求 / 热 0 请求 / 入库 0 请求）。
 - **本机连测多次后 stashdb/javstash 会返回 `blocked`**（HTTP 429 一类），不是代码问题，隔一会儿再跑。
 
 ## 返回键关闭弹窗（v2.6.0，2026-10-30）
@@ -187,7 +187,7 @@ pathname 没变，Stash 路由认为没动，卡片 DOM 不重建。
   `title` 写「只存下最新 N 部（共拉到 M 部）」。
 - 点击 = `doRefresh()`（清该源三族缓存后重拉），重拉成功 chip 自动消失。
 - 老条目没有 `totalSeen` → 当完整、不显示；不需要升 `fmt`。
-- 回归：`probe_cache_trim_setup.js`（把缓存裁到 10 条）→ `probe_cache_trim_chip.js`（出现 → 点击 → 消失）。
+- 回归：`probe_cache_trim_chip.js`（自包含：裁 IDB trending 到 10 条 → 切 tab 逼取数 → chip 出现 → 点击/重拉 → 恢复满量）。
 
 ## 搜索结果容器统一（2026-11-09 实测）
 

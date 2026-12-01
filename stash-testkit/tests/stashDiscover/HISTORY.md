@@ -212,3 +212,44 @@
 - **O1** 偏好写失败一次性 toast（会话内只提示一次）；**O3** TPDB 下 trending tab 补「无热度榜」悬停说明；**O4** 日历卡表头与月下拉边线改 `var(--bs-border-color,#30404d)`。
 
 机制细节见 PITFALLS「测试方法」「数据与标识」「浏览器与 JS」「CSS 特异性」；一次性验证记录见 `_archive/stashdiscover-v2.8.11-validation.md`；脚本见 SCRIPTS.md「回归与故障注入」。
+## v2.9.4 元数据上服务端 + 缓存搬 IndexedDB（2026-11-30 ~ 12-01，2026-12-01 发版）
+
+起因：论坛 #63 要求关注名单跨设备同步。分两阶段。
+
+- **Phase A 共享元数据**：关注 / 忽略 / 性别偏好 / 已读四份写
+  `plugin-data/stashDiscover/meta-<name>.json`（各带 `rev`，临时文件 + `fsync` + `os.replace`；
+  坏 JSON 改名 `.bad-<ts>`，单份 4MB 上限）。前端共享通道放在**主 JS**（`SSD.dpMeta`），因为原生场景页
+  的忽略按钮也要用、那时发现页模块没加载；`SSD.ignoreSync` 由 `activateTab` 触发、5 分钟节流。
+- **发现页可关但同步不能停**：`enableDiscoverPage=false` 时 `discover.js` 完全不注入，忽略名单首屏同步
+  因此挪进主 JS（`ignoreSyncShared`），`discover.js` 只做转发 —— 否则关了发现页，演员页 tab 不再同步。
+- **Phase B 缓存**：`discover.js` 新增 IndexedDB + gzip 层（`gzip→idbPut→清 localStorage→32MB 淘汰`）、
+  首次读自动迁移旧的 `.v6` localStorage 键；8 个读点与 4 条调用链改成 Promise，5 个写点仍不等待。
+  键版本没升，旧缓存直接接管。
+- **已读失败口径（用户 12-01 定）**：失败即整批作废（内存 + `read.v1` 一起删），只弹一次带原因
+  （超时 / 文件被占用 / 无写权限）的提示，只有点 toast 的「重试」才重发；关弹窗、`pagehide`、重开页面
+  一律不补传。`readBootstrap` 改服务端唯一真相，只保留一次升级迁移。成功不弹提示（红框消失即已读）。
+- **后端不再让写盘异常崩插件**：`do_meta_put` try/except + `_oserror_reason()` 把 Windows 文件占用
+  翻成人话；`dpMetaCall` 自带 30s `AbortController`（不再借用 `callGQL`）。
+- 演员页 tab 的「临时查看已忽略」保留，验证路径：忽略 1 条 → 搜该片名 → 空态按钮 → 点开恢复 40 张 →
+  `restoreAll('scenes')` 归零。
+
+机制与坑见 PITFALLS「场景缓存搬进 IndexedDB + gzip」「共享元数据写盘与已读提交失败」，数据层见
+SEMANTICS「缓存与共享元数据的落点」，脚本见 SCRIPTS.md「发现页」「共享元数据（plugin-data）与已读提交」。
+
+### scripts 目录治理（2026-12-01，随 v2.9.3 收尾）
+
+v2.9.3 换了缓存落点与部分 UI 文案/类名后，`scripts/` 里有探针「跑得过但测的不是当前实现」。清了一遍：
+
+- **静态扫漂移**：57→60 支脚本全部在 SCRIPTS.md 有引用，无漏索引；脚本引用的 50 个 `SSD.*` API 全部仍存在；
+  真正失效的只有 6 个已消失的 `.ssd-*` 类名、1 支还在按英文 `"Trending"` 精确匹配 tab、以及 5 支仍读
+  localStorage 缓存的（缓存已进 IDB，这类会**假通过**：拿到 `{}` 直接返回）。
+- **5 支改成 IDB 语义并实跑验值**：`probe_cache_tags_index.js`（内联 IDB 读写 + `DecompressionStream("gzip")`）、
+  `probe_cache_trim_chip.js`（合并原 setup，自包含一趟做完）、`probe_overview_placeholder.js`（骨架态改删 IDB 记录）、
+  `probe_ignored_page.js` / `probe_ignored_show.js` / `probe_range_window.js` / `probe_calendar_border.js`（选择器与别名）。
+- **断言改成相对基线**：`probe_popular_subtab.js` 原来写死「排序回 `date-desc`、范围默认 `all`」，而默认值是用户偏好
+  （实测 `title` / `since`），现改为进入前抓 `startSort` + `prefs.popRange` 再比；缓存键版本同步到 `popular.v6`。
+- **清掉 3 支**：`probe_cache_trim_setup.js`（并入 chip）、`probe_cache_compress.js`（一次性测量，且现在只能读到遗留旧键）、
+  `probe_perf_box_queries.js`（被 `probe_perf_detail_cache.js` 的请求计数覆盖），全部登记进 SCRIPTS「文档提到但已不在目录」。
+- **两处误报澄清**：`probe_tag_missing_text.js` 是 node 单测（`node probe_tag_missing_text.js zh|en`）、
+  `probe_tpdb_api.py` 必须带位置参数 `batch|ids|sites|stab|all`，批量跑器里会被当成 FAIL。
+- 踩到并写进 PITFALLS「探针自身的两个坑」：只 restore 服务端不清 localStorage 镜像会让忽略记录回写；断言写死默认值会假红。

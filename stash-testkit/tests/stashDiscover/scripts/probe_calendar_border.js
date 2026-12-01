@@ -5,7 +5,7 @@
   const q = (x, r) => (r || document).querySelector(x);
   const qa = (x, r) => Array.from((r || document).querySelectorAll(x));
   const log = [];
-  const tab = qa(".ssd-dp-tab").find((t) => t.textContent.trim() === "Trending");
+  const tab = qa(".ssd-dp-tab").find((t) => /^(热门|Trending)$/.test(t.textContent.trim()));
   if (tab) tab.click();
   await s(2500);
   const btn = q(".ssd-range-dp .ssd-range-cal");
@@ -53,3 +53,4 @@
     log,
   });
 })();
+

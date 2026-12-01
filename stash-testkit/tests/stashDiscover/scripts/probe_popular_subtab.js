@@ -19,15 +19,35 @@
   const head = () => ((q(".ssd-dp-headrow") || {}).innerText || "").replace(/\s+/g, " ").trim();
   const sortVal = () => (q(".ssd-dp-tools select") || {}).value;
   const sortBtn = () => (q(".ssd-dp-tools select") || {});
-  const popCaches = () => {
+  // 2.9.3 起缓存进了 IndexedDB（ssdDiscoverCache / cache），payload 可能是 gzip 的 ArrayBuffer
+  const idbAll = async () => {
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open("ssdDiscoverCache", 1);
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    const recs = await new Promise((res, rej) => {
+      const q = db.transaction("cache").objectStore("cache").getAll();
+      q.onsuccess = () => res(q.result || []);
+      q.onerror = () => rej(q.error);
+    });
+    db.close();
+    return recs;
+  };
+  const idbText = async (rec) => {
+    const p = rec && rec.payload;
+    if (p == null) return "";
+    if (typeof p === "string") return p;
+    return await new Response(new Blob([p]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+  };
+  const popCaches = async () => {
     const arr = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (!/:popular\./.test(k)) continue;
+    for (const rec of await idbAll()) {
+      if (!/:popular\./.test(rec.key)) continue;
       let e = {};
-      try { e = JSON.parse(localStorage.getItem(k)) || {}; } catch (_) {}
+      try { e = JSON.parse(await idbText(rec)) || {}; } catch (_) {}
       const d = (e.scenes || []).map((s) => s.release_date).filter(Boolean).sort();
-      arr.push({ key: k, tag: e.sinceIsoDate, n: (e.scenes || []).length, min: d[0], max: d[d.length - 1] });
+      arr.push({ key: rec.key, tag: e.sinceIsoDate, n: (e.scenes || []).length, min: d[0], max: d[d.length - 1] });
     }
     return arr;
   };
@@ -39,11 +59,15 @@
     return false;
   };
 
+  const prefsAtStart = (function () { try { return JSON.parse(localStorage.getItem("SSD:dp:prefs") || "{}"); } catch (_) { return {}; } })();
   try {
     for (let i = 0; i < 16; i++) {
       await sleep(1200);
       if (!q(".ssd-dp-loading")) break;
     }
+    const startSort = sortVal();
+    out.startSort = startSort;
+    out.wantRange = prefsAtStart.popRange || "all";
     out.stage = "subs";
     out.subs = subs().map((b) => (b.textContent || "").trim());
     if (subs().length !== 2) throw new Error("subtab row missing: " + out.subs.join("/"));
@@ -60,7 +84,7 @@
       rangeVal: (q(".ssd-range-dp select") || {}).value,
       cards: document.querySelectorAll(".ssd-dp-card, .ssd-scene-card").length,
     };
-    out.caches = popCaches();
+    out.caches = await popCaches();
 
     out.stage = "range7";
     const rs = q(".ssd-range-dp select");
@@ -70,7 +94,7 @@
       rs.dispatchEvent(new Event("change", { bubbles: true }));
       await waitHead(/共\s*\d+/, 50);
       await sleep(1200);
-      out.range7 = { head: head().slice(0, 40), caches: popCaches() };
+      out.range7 = { head: head().slice(0, 40), caches: await popCaches() };
     }
 
     out.stage = "back";
@@ -93,8 +117,8 @@
       out.pop.sort === "hot" &&
       out.pop.disabled === true &&
       out.pop.hasRange === true &&
-      out.pop.rangeVal === "all" &&
-      out.backToTrending.sort === "date-desc" &&
+      out.pop.rangeVal === out.wantRange &&
+      out.backToTrending.sort === out.startSort &&
       out.backToTrending.disabled === false &&
       out.backToTrending.hasRange === false;
   } catch (e) {
@@ -107,3 +131,6 @@
   }
   return JSON.stringify(out);
 })()
+
+
+

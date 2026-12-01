@@ -5,7 +5,9 @@
   const q = (x, r) => (r || document).querySelector(x);
   const qa = (x, r) => Array.from((r || document).querySelectorAll(x));
   const page = () => q(".ssd-dp-page") || document.body;
-  const tab = (name) => qa(".ssd-dp-tab").find((t) => t.textContent.trim() === name);
+  const TAB_ALIAS = { Overview: ["总览", "Overview"], Following: ["关注", "Following"], Latest: ["最新", "Latest"],
+    Trending: ["热门", "Trending"], Performers: ["发现演员", "Discover performers"], Studios: ["工作室", "Studios"] };
+  const tab = (name) => qa(".ssd-dp-tab").find((t) => (TAB_ALIAS[name] || [name]).indexOf(t.textContent.trim()) !== -1);
   const cards = () => qa(".scene-card", page());
   const title = () => (cards().length ? (cards()[0].innerText || "").replace(/\s+/g, " ").slice(0, 28) : "");
   const sel = () => q(".ssd-range-dp .ssd-range-sel");

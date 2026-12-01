@@ -45,7 +45,7 @@
     return false;
   };
   const dirBtn = () =>
-    Array.from(document.querySelectorAll(".ssd-tab-toolbar button, .ssd-tab-pane button"))
+    Array.from(document.querySelectorAll(".filtered-list-toolbar button, .ssd-tab-pane button"))
       .find((b) => /降序|升序|Ascending|Descending|最多人匹配/i.test(b.title || ""));
 
   try {
@@ -147,4 +147,5 @@
   }
     return JSON.stringify(out);
 })()
+
 

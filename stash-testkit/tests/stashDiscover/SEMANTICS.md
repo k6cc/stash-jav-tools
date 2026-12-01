@@ -101,7 +101,7 @@ MSYS_NO_PATHCONV=1 python stash_dev.py eval \
 ```
 
 - **配额**：已经用了 719k 字符时，写入 4,000,000 成功、5,000,000 抛 `QuotaExceededError` → 上限约 **5.24M 字符**（与 `CACHE_BUDGET_CHARS` 注释一致）。探针会临时写入再删，不动既有键。
-- **键位语义**：场景缓存是 `SSD:dp:<host>:<family>.v3`（`cacheKey`）；已读 / 关注 / 未读 / 轮询（`read.v1` `follow.v1` `unread.v1` `poll.v1`）都是**全局键**，无 host 前缀。
+- **键位语义**：场景缓存是 `SSD:dp:<host>:<family>.v3`（`cacheKey`；2.9.3 起这条键在 IndexedDB 里，见下一节）；已读 / 关注 / 未读 / 轮询（`read.v1` `follow.v1` `unread.v1` `poll.v1`）都是**全局键**，无 host 前缀。
 - **`cacheInvalidate(host)` 删的是 `SSD:dp:<host>:` 前缀的全部键**（刷新按钮 / 切源时调用）。任何「不能丢」的数据都不能带 host 前缀，否则一点刷新就没了。
 - **升级孤儿实测 580,525 字符**（占插件存储 698,846 的 83%）：`javstash:newScenes.v2` 410,160、`javstash:studios.v2` 98,368、`theporndb:trending.v2` 36,567、`javstash:trending.v2` 35,061。成因：`cacheWrite` 只清「同 host + 同 family」的旧版本键，某个源升级后再没被访问过，旧条目就永久滞留。
 - **孤儿判定不能用 `.v\d+$`**：`owned.v1` / `linked.v1` / `follow.v1` / `unread.v1` / `poll.v1` / `trendingPerf.v1` 的 `.v1` 是各自存储的版本号，不跟 `CACHE_FMT` 走，按后缀粗暴匹配会误删用户数据。只认 `SSD:dp:<host>:{newScenes|trending|studios}.v<N>`。
@@ -111,6 +111,30 @@ MSYS_NO_PATHCONV=1 python stash_dev.py eval \
 - **读时 shape 校验**：`saneCacheEntry()` 逐条丢弃坏场景（非对象 / id 不是非空字符串），全部坏才当 miss。探针 `probe_cache_shape.js`：混入 `{title}`/`null`/`42`/`{id:""}` 后仍走 `fresh` 且好条目全留；全部坏则返回 `fromCache:"network"`，两种情况都不抛异常。
 - **`stash_dev.py eval` 踩坑**：`cmd_eval` 原先用同步 `Runtime.evaluate`，返回 Promise 的表达式会被序列化成 `{}`。已改为走 `eval_async`（`awaitPromise:true`），async 探针才能拿到真实值。
 - **演员页发现 tab 的工具栏：只有 `ssdDisplayMode`（grid|list）落 localStorage**（2026-11-15 实测）。排序字段/方向、每页个数、搜索词、卡片大小滑块**都不落盘**；它们只活在内存快照 `_tabSnap`（`stashDiscover.js` `TAB_SNAP_TTL_MS` = 10 分钟）里，随 `currentPage`/`cachedMissing` 一起存、离开演员页再回来还原，刷新即回默认（40 / 日期）。实测量法：改 perPage=80 + 排序「标题」→ localStorage 键列表前后完全一致 → 重启浏览器后 UI 回默认。
+
+## 缓存与共享元数据的落点（2.9.3 起，2026-12-01 实测）
+
+**场景缓存搬进 IndexedDB，键名不变**：库 `ssdDiscoverCache` / store `cache` / `keyPath=key`，
+记录 `{key, host, family, at, bytes, gz, payload}`，`key` 仍是 `SSD:dp:<host>:<family>.v6`。
+`payload` 优先 gzip 成 ArrayBuffer（`gz=true`），浏览器不给 `CompressionStream` 就存原文（`gz=false`）。
+localStorage 里只留「写失败的回退」，正常情况下缓存键一个都不该有。
+
+- 实测：javstash `newScenes` 335,594 字节（≈原 JSON 的 1/4）、`trending` 59,588 字节；六条记录合计 658KB。
+- 冷启动 `fromCache=fresh` 出数 **14ms**（同一份数据走 localStorage 时代是百毫秒级）。
+- 上限 `IDB_CAP_BYTES=32MB`，按 `at` 最旧淘汰到 80%；`IDB` 整个被禁用时写回
+  `SSD:dp:<host>:<family>.v6`，IDB 恢复后下次启动自动迁回（`migrateLocalCaches`）并删旧键。
+- 键版本仍是 `.v6`：搬仓不改格式，旧缓存接管、不清用户数据。
+
+**四份共享元数据写在 plugin-data**：`<Stash 配置目录>/plugin-data/stashDiscover/meta-<name>.json`，
+`name ∈ follow | ignore | gender | read`，每份 `{rev, data}`，临时文件 + `fsync` + `os.replace`。
+插件操作 `meta_get` / `meta_put`（参数扁平 `{mode,name,rev,data}`），`rev` 不匹配回
+`{ok:false, stale:true, rev, data}` 让调用方合并后重写。
+读 `meta-read.json` 的 `rev` 与 `marks` 是判断「到底写进去没有」的最快方式。
+
+- 设置、未读计数、轮询时间戳继续留在浏览器；元数据不再以本地为准。
+- 已读失败 = **整批作废**：这一批从内存与 `SSD:dp:read.v1` 一起撤掉，弹一次带原因（超时 / 文件被占用 /
+  无写权限）的提示，只有点「重试」才重发；关弹窗、`pagehide`、重开页面都不补传。
+- 成功不弹提示：卡片未读红框消失本身就是「已读」。
 
 ## 忽略记录（`SSD:dp:ignore.v1`，2026-10-29 实测）
 

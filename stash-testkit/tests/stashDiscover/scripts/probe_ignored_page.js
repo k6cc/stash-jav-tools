@@ -36,7 +36,12 @@
     window.dispatchEvent(new CustomEvent("ssd:ignore-changed"));
     await sleep(400);
 
-    out.headerCount = (document.querySelector(".ssd-dp-igncount") || {}).textContent;
+    const ignCount = () => {
+      const b = document.querySelector(".ssd-dp-igntabs .ssd-dp-tab.on") ||
+        document.querySelector(".ssd-dp-igntabs .ssd-dp-tab");
+      return b ? b.textContent.trim() : "";
+    };
+    out.headerCount = ignCount();
     out.cards = document.querySelectorAll(".ssd-dp-igcard").length;
     out.trimNotice = (document.querySelector(".ssd-dp-igntrim") || {}).textContent;
     out.pagerBtns = document.querySelectorAll(".ssd-dp-pager .ssd-dp-pg").length;
@@ -48,7 +53,7 @@
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await sleep(350);
     out.searchHits = document.querySelectorAll(".ssd-dp-igcard").length;
-    out.searchCountText = (document.querySelector(".ssd-dp-igncount") || {}).textContent;
+    out.searchCountText = ignCount();
 
     // 切到演员 tab：保留搜索词、重置页码
     document.querySelectorAll(".ssd-dp-igntabs .ssd-dp-tab")[1].click();

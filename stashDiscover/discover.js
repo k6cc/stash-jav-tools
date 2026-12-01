@@ -1845,6 +1845,12 @@
     refreshKeys: [],     // 本轮要重取的数据集（固定四个：刷新语义就是整页重拉）
     refreshPending: null, // 还没落地的数据集标记；null = 不在刷新中
     refreshNote: null,   // 页头后缀 { text, until, fail }
+    // 首屏/切视图的加载态（用户 2026-12-02）：刷新那套 refreshing 只在点按钮时才置，
+    // 首次安装或旧版本升上来缓存全冷时页头是空白的。这里按「当前视图依赖」单独记账：
+    // booting 里是还没落地的数据集，bootTotal 是本轮依赖数（页头写「加载中 n/N」）
+    booting: {},
+    bootTotal: 0,
+    dsAt: {},          // 各数据集自己的 fetchedAt；整视图就绪才并进 fetchedAt
     followOpenKey: null, // 关注分组展开态（会话级；单一 key = 手风琴，最多展开一位）
     // 关注页分组顺序快照（用户 2026-12-02）：读完一组不该当场沉底 —— 那会把正在
     // 看的分组从视窗里换走。快照在「重新取数 / 重进关注页 / 全部已读 / 关注变动」
@@ -2789,6 +2795,50 @@
     return n;
   }
 
+  // 首屏加载态（用户 2026-12-02）：刷新那套只对手动刷新生效，首屏/切视图必须另记一笔，
+  // 否则冷启动十几秒页头什么也不写（relTime(0) 是空串）。这里只数「当前视图依赖」。
+  function bootMark(k) {
+    if (_dp.refreshing) return;                 // 手动刷新有自己的 n/N，别两套叠着写
+    // 新一轮（上一批已经全部落地）从零开始数：否则单条重试会显示成「3/4」
+    if (!bootPendingCount()) _dp.bootTotal = 0;
+    if (!_dp.booting[k]) _dp.booting[k] = true;
+    _dp.bootTotal = Math.max(_dp.bootTotal || 0, bootPendingCount());
+  }
+  function bootDone(k) {
+    if (_dp.booting[k]) delete _dp.booting[k];
+  }
+  function bootPendingCount() { return Object.keys(_dp.booting || {}).length; }
+  // 清数据重取（换源 / 改窗口 / 重置设置）：时间戳和首屏记账一起清，
+  // 否则页头会挂着上一轮的时间，新请求也不计入「加载中 n/N」
+  function resetDataState() {
+    _dp.d = {}; _dp.err = {}; _dp.fetchedAt = 0;
+    _dp.dsAt = {}; _dp.booting = {}; _dp.bootTotal = 0;
+    _dp.page = 1;
+  }
+  // 本轮首屏收尾：依赖全部 settle 且确实有失败时，把失败口径写进页头。
+  // 以前只有 doRefresh 的收尾会 setRefreshNote({fail})，首屏失败就变成「刚更新 + 全错误框」。
+  function finishBoot() {
+    if (_dp.refreshing || bootPendingCount()) return;
+    var keys = viewDataKeys(_dp.view);
+    if (!keys.length) return;
+    var failed = keys.filter(function (k) { return !!_dp.err[k]; }).length;
+    if (failed) {
+      setRefreshNote({ text: tc(failed + "/" + keys.length + " 失败", failed + "/" + keys.length + " failed"), fail: true });
+    }
+  }
+  // 页头时间只在「这页依赖全部成功落地」时才前进：以前 Math.max 任一数据集落地就盖章，
+  // 会出现「刚刚更新」挂着、主场景卡还在骨架（用户 2026-12-02 实测 2s 盖章 / 6.1s 才有卡）
+  function stampFetchedAt() {
+    var keys = viewDataKeys(_dp.view);
+    if (!keys.length) return;
+    var pending = keys.some(function (k) { return !!_dp.loading[k]; });
+    var anyErr = keys.some(function (k) { return !!_dp.err[k]; });
+    if (pending || anyErr) return;
+    var at = 0;
+    keys.forEach(function (k) { at = Math.max(at, _dp.dsAt[k] || 0); });
+    if (at) _dp.fetchedAt = Math.max(_dp.fetchedAt, at);
+  }
+
   // 页头状态文字的唯一出口：syncChrome 与每分钟的相对时间定时器都走它，
   // 两处各写一份必然互相覆盖。
   function statusText() {
@@ -2796,6 +2846,13 @@
       var keys = _dp.refreshKeys || [];
       return tc("更新中 " + refreshDoneCount() + "/" + keys.length,
         "Updating " + refreshDoneCount() + "/" + keys.length);
+    }
+    // 首屏/切视图：优先报加载进度，别让页头空着（冷启动实测空白 20s+）
+    var bp = bootPendingCount();
+    if (bp) {
+      var total = Math.max(_dp.bootTotal || 0, bp);
+      return tc("加载中 " + Math.max(0, total - bp) + "/" + total,
+        "Loading " + Math.max(0, total - bp) + "/" + total);
     }
     var base = relTime(_dp.fetchedAt);
     var note = _dp.refreshNote;
@@ -2868,20 +2925,27 @@
       if (_dp.d[k] && !force) return;
       // force（点重试 / 刷新）必须能压过上一次还挂着的请求：无条件
       // `if (_dp.loading[k]) return` 会让"上一次没回来时的重试"变成空操作。
-      if (_dp.loading[k] && !force) return;
+      // 上一次还挂着的请求：不再发，但要把这一条算进首屏加载态 ——
+      // 否则切视图时（例如总览正在拉 latest，切到关注）页头会空白到请求回来为止
+      if (_dp.loading[k] && !force) { bootMark(k); return; }
       if (_dp.err[k] && !force) return; // 出错后等用户重试，不自动循环
       var seq = _dataSeq[k] = (_dataSeq[k] || 0) + 1;
       _dp.loading[k] = true; _dp.err[k] = null;
       if (k === "latest") _dp.progress = null;
+      bootMark(k);
       started = true;
       DATASETS[k]({ force: !!force, prio: !!prio, onProgress: k === "latest" ? updateFetchProgress : null }).then(function (r) {
-        if (_dataSeq[k] !== seq) return;
+        // 被更新的一轮接管时也要摘掉自己的首屏标记，否则页面会永远停在「加载中 n/N」
+        if (_dataSeq[k] !== seq) { bootDone(k); finishBoot(); return; }
         _dp.d[k] = r; _dp.loading[k] = false;
         if (k === "latest") { _dp.progress = null; _dp.followSeq = null; }
-        _dp.fetchedAt = Math.max(_dp.fetchedAt, r.fetchedAt || 0);
+        _dp.dsAt[k] = r.fetchedAt || 0;
+        stampFetchedAt();
         if (k === "latest") { _dp.boxes = r.boxes || []; syncSourceSelect(); }
         // 本轮刷新记账要在 syncChrome 之前（afterDataset 里就会读进度和文案）
         if (_dp.refreshPending) delete _dp.refreshPending[k];
+        bootDone(k);
+        finishBoot();
         clearFailNoteIfRecovered();
         emitUnread();
         afterDataset(k);
@@ -2893,16 +2957,19 @@
           _dp.d[k] = fresh;
           // SWR 回填也是一次换数据：分组顺序跟着新数据重排
           if (k === "latest") _dp.followSeq = null;
-          _dp.fetchedAt = Math.max(_dp.fetchedAt, fresh.fetchedAt || 0);
+          _dp.dsAt[k] = fresh.fetchedAt || _dp.dsAt[k] || 0;
+          stampFetchedAt();
           if (k === "latest") { _dp.boxes = fresh.boxes || []; syncSourceSelect(); }
           afterDataset(k);
         });
       }).catch(function (e) {
-        if (_dataSeq[k] !== seq) return;
+        if (_dataSeq[k] !== seq) { bootDone(k); finishBoot(); return; }
         _dp.loading[k] = false;
         if (k === "latest") _dp.progress = null;
         _dp.err[k] = e;
         if (_dp.refreshPending) delete _dp.refreshPending[k];
+        bootDone(k);
+        finishBoot();
         afterDataset(k);
       });
     });
@@ -6611,7 +6678,7 @@
           syncGBtns();
           // 纯本地重算：场景数据还在 SWR 缓存里（只重跑过滤管线，不重查源站）。
           // 热门演员榜的缓存 key 里带性别集合，会按新偏好自己取一份。
-          _dp.d = {}; _dp.err = {}; _dp.fetchedAt = 0; _dp.page = 1;
+          resetDataState();
           if (SSD.pollFollowed) SSD.pollFollowed(true);
           ensureData(viewDataKeys(_dp.view));
           render();
@@ -6683,7 +6750,7 @@
           "保存失败：本地存储已满，请先在设置里「重置」清出空间。",
           "Could not save: local storage is full — reset the settings to free space first."));
       }
-      _dp.d = {}; _dp.err = {}; _dp.fetchedAt = 0; _dp.page = 1;
+      resetDataState();
       // 角标按当前数据源统计（单源口径），切源后立即重算一次
       if (SSD.pollFollowed) SSD.pollFollowed(true);
       ensureData(viewDataKeys(_dp.view));
@@ -6706,7 +6773,7 @@
       if (v > 3650) v = 3650;
       inpW.value = String(v);
       dpSetPrefs({ recentDays: v });
-      _dp.d = {}; _dp.err = {}; _dp.fetchedAt = 0; _dp.page = 1;
+      resetDataState();
       if (SSD.pollFollowed) SSD.pollFollowed(true);
       ensureData(viewDataKeys(_dp.view));
       render();
@@ -7075,7 +7142,7 @@
     reset.addEventListener("click", function () {
       try { localStorage.removeItem(LS_PREFIX + "prefs"); } catch (_) {}
       _dp.sort = "date-desc"; _dp.page = 1;
-      _dp.d = {}; _dp.err = {}; _dp.fetchedAt = 0;
+      resetDataState();
       if (_dp.refs.sort) _dp.refs.sort.value = "date-desc";
       if (_dp.refs.perPage) _dp.refs.perPage.value = "24";
       ensureData(viewDataKeys(_dp.view));
@@ -7517,6 +7584,8 @@
     // 重进关注页 = 一次显式进入：重新按读状态分档排序（用户 2026-12-02）。
     // 页内的读状态变化不再重排，靠 _dp.followSeq 冻住顺序。
     if (view === "follow") _dp.followSeq = null;
+    // 换视图 = 换依赖集合：上一屏没落地的集合别算进新视图的「加载中 n/N」
+    _dp.booting = {}; _dp.bootTotal = 0;
     ensureData(viewDataKeys(view));
     render();
     try { var root = _dp.refs.content; if (root && root.closest(".ssd-dp-page")) window.scrollTo({ top: 0, behavior: "smooth" }); } catch (_) {}
@@ -7536,7 +7605,7 @@
       sel.setAttribute("aria-label", tc("数据源", "Source"));
       sel.addEventListener("change", function () {
         dpSetPrefs({ source: sel.value });
-        _dp.d = {}; _dp.err = {}; _dp.fetchedAt = 0; _dp.page = 1;
+        resetDataState();
         // 角标按当前数据源统计（单源口径），切源后立即重算一次
         if (SSD.pollFollowed) SSD.pollFollowed(true);
         ensureData(viewDataKeys(_dp.view));

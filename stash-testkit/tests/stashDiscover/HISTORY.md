@@ -278,17 +278,26 @@ v2.9.3 换了缓存落点与部分 UI 文案/类名后，`scripts/` 里有探针
   用到时才 `tc`；`metaFailToast` / `metaStaleToast` 两处改走它。
 - 回归：`probe_follow_meta_stale.js`，toast 现为「另一台设备刚改过关注，已同步最新版本，请再操作一次」。
 
-### 首屏状态链路（2026-12-02 分析，未改代码）
+### 首屏加载态与失败口径（2026-12-02，未发版）
 
 冷启动（首次安装 / 旧版本升上来）三条现象：页头十几秒空白、失败时页头仍说「刚刚更新」、
 「刚刚更新」出现后卡片还要几秒才出来。三条同一处缺口：首屏路径没有状态机。
 
-- `_dp.refreshing` 只在 `doRefresh()` 里置，`ensureData()` 不维护 → 首屏没有「更新中 n/N」；
-  `relTime(0)` 返回空串 → 刷新按钮旁边一片空白。
-- 首屏失败只写 `_dp.err[k]` 与模块错误框，`setRefreshNote({fail})` 只在刷新收尾里调用 →
-  用 `boxes_break.gql` 冷启动复现：页头「刚刚更新」，六个模块五个错误框。
-- `fetchedAt` 取 max，任一数据集落地就盖章 → 实测 2s 就「刚刚更新」，`latest` 骨架撑到 6.1s。
-- 冷启动请求数正常（`/graphql` 6 次，`queryScenes`×3），20–29s 是代理链路的单次延迟，不是重复拉取。
-- 探针：`clear_plugin_cache.js` + `probe_cold_start_status.js` / `probe_cold_start_reqs.js`；
-  机制细节见 PITFALLS「首屏状态文案」。
+- **加 `_dp.booting` / `bootTotal`**：`ensureData` 起止按「当前视图依赖」记在途数据集，
+  `statusText` 优先输出「加载中 n/N」；`switchView` 清空重数，`resetDataState()`（换源/改窗口/
+  重置设置）一并清时间戳。上一次请求还挂着时也记一笔，切视图不会空白到请求回来。
+- **首屏失败落页头**：`finishBoot()` 在本视图依赖全部 settle 后用 `setRefreshNote({fail})`
+  写「N/M 失败」，不再出现「刚刚更新 + 模块全错误框」。
+- **时间戳只在整视图就绪时前进**：新增 `_dp.dsAt` 记每条数据集自己的 `fetchedAt`，
+  `stampFetchedAt()` 要求本视图依赖无在途、无错误才并进 `_dp.fetchedAt`。
+- **不加重试**：仍由用户点「重试」；429 退避与超时口径不动。网络波动只影响慢，不触发额外请求。
+- 回归：冷启动时序（加载中 1/4 → 2/4 → 刚刚更新，且只在模块齐了之后）、断源冷启动（2/4 失败）、
+  冷启动中切视图（加载中 0/1）、status_refresh、refresh_scroll、read_inplace、mark_all_modal、
+  batch_select、settings_switches、meta_stale 全过。
+
+### 首屏状态链路分析（2026-12-02，当日随后修复，留档）
+
+冷启动三条现象的初始定位：`_dp.refreshing` 只在 `doRefresh()` 里置；首屏失败只写 `_dp.err[k]`；
+`fetchedAt` 取 max，任一数据集落地就盖章。冷启动请求数正常（`/graphql` 6 次，`queryScenes`×3），
+20–29s 是代理链路的单次延迟，不是重复拉取。修法见上一条。
 

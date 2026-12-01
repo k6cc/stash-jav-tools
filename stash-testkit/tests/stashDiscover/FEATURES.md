@@ -246,3 +246,17 @@ pathname 没变，Stash 路由认为没动，卡片 DOM 不重建。
   `rev`；服务端发现对不上就回 `stale` + 最新数据，插件回拉覆盖本地并提示「另一台设备
   刚改过…，请再操作一次」。验法：`probe_follow_meta_stale.js`（用
   `SSD.dpMeta.setRev` 造落后 rev，不动磁盘文件）。
+
+## 首屏加载态与页头状态（2026-12-02）
+
+- **页头文案只有一个出口**：`statusText()` 按「手动刷新 `更新中 n/N`」→「首屏 `加载中 n/N`」→
+  失败/结果后缀 → 相对时间的顺序取值。首屏与切视图的进度来自 `_dp.booting`（在途数据集）
+  和 `bootTotal`，与刷新那套 `refreshing/refreshPending` 互不覆盖 —— 首屏不会把刷新按钮 disable。
+- **失败不再说「刚刚更新」**：首屏依赖全部 settle 后由 `finishBoot()` 写「N/M 失败」
+  （`refreshNote.fail`，常驻到下次成功）；模块错误框与页头口径一致。
+- **时间戳只在整视图就绪时前进**：每条数据集自己的时间进 `_dp.dsAt`，`stampFetchedAt()`
+  在本视图无在途、无错误时才并进 `_dp.fetchedAt`。所以「刚刚更新」出现时卡片已经在了。
+- **换源 / 改窗口 / 重置设置**走 `resetDataState()`：数据、时间、首屏记账一起清，页头不会挂着
+  上一轮时间。
+- 验法：`clear_plugin_cache.js` → `probe_cold_start_status.js`（应看到 加载中 1/4 → … →
+  刚刚更新，且模块全亮后才出现时间）；请求数用 `probe_cold_start_reqs.js`。

@@ -517,20 +517,22 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
 - **入库只清场景，别清演员**：同源演员按 stash_id 复用，只有缺的才新建 —— 新建的会留在
   库里（`findPerformers.count` 会涨）。删演员会误伤测试前就存在的同源记录，宁可留着。
 
-## 首屏状态文案（2026-12-02 实测，待修）
+## 首屏状态文案（2026-12-02 实测，当日已修）
 
-- **冷启动页头是空白**：`_dp.refreshing` 只在 `doRefresh()` 里置位，首屏的 `ensureData()`
-  不碰它；`statusText()` 只有 `refreshing` 时才给「更新中 n/N」，其余走 `relTime(fetchedAt)`，
-  而 `relTime(0)` 返回空串。所以首次安装 / 旧版本升上来、缓存全冷时，刷新按钮旁边十几秒
-  什么都没有 —— 不是样式丢字，是没有任何状态在写。
-- **首屏失败不会留下失败后缀**：`ensureData()` 的 catch 只写 `_dp.err[k]` 和模块错误框；
-  `setRefreshNote({fail:true})` 只出现在 `doRefresh → pollSettled` 里。用 `boxes_break.gql`
-  冷启动复现：页头「刚刚更新」，六个模块五个是错误框 —— 和 F4 修过的那条自相矛盾同源，
-  只是首次加载这条路没覆盖到。
-- **`fetchedAt` 取 max，任一数据集落地就盖章**：总览四个数据集并行，`trendingPerf` 往往先回，
-  页头立刻「刚刚更新」，而 `latest`（主场景卡）还在骨架里。实测时间线：0s 空白 + 全骨架 →
-  2s「刚刚更新」+ latest 骨架 → 6.1s 才有卡。判断「整页就绪」得看本视图依赖是否全部
-  settle，不能看 `Math.max`。
+- **页头文案只有一个出口 `statusText()`**：现在顺序是「手动刷新 n/N」→「首屏加载中 n/N」→
+  失败/结果后缀 → 相对时间。别再在别处直接写 `refs.updated.textContent`，两个方向会互相覆盖。
+- **首屏加载态与刷新态必须分开记**：`_dp.refreshing` 只属于点按钮那一轮（还带 disable 按钮、
+  模块降暗的语义）；首屏/切视图用 `_dp.booting` + `bootTotal`。混用会让首屏把刷新按钮 disable
+  掉，或者刷新时页头被首屏计数顶掉。
+- **`fetchedAt` 不能取「任一数据集落地」**：各数据集自己的时间放 `_dp.dsAt[k]`，
+  `stampFetchedAt()` 只在当前视图依赖全部成功、无在途时才并进 `_dp.fetchedAt`。
+  退回去就是「刚刚更新挂着、主场景卡还在骨架」。
+- **失败后缀不能只写在 doRefresh 里**：首屏 `finishBoot()`（依赖全部 settle 后）也要按
+  `N/M 失败` 写 `setRefreshNote({fail})`；否则 `boxes_break.gql` 冷启动时页头说「刚刚更新」、
+  模块全是错误框。
+- **上一次请求还挂着时也要记账**：`ensureData` 遇到 `_dp.loading[k]` 不发新请求，但必须
+  `bootMark(k)`（切视图时尤其明显），否则页头空白到那条请求回来。被新 seq 接管的旧请求
+  返回时要 `bootDone(k)`，否则页面永远停在「加载中」。
 - **冷启动慢先量请求，别先怀疑重复拉取**：冷启动 `/graphql` 正常 6 次
   （`configuration` / `stats` / `runPluginOperation` / `queryScenes`×每个 box 各一次），
   实测 20–29s 才回来的那条是走代理的 `queryScenes`，不是插件重复发。用

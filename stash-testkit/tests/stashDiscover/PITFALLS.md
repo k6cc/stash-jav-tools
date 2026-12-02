@@ -799,6 +799,26 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
 - 验法：`measure_home_timeline.py chain --phases baseline`（`p0` 只该有一条）、
   `probe_costar_avatar_batch.py`（别名 vs 逐条）、`probe_cold_start_reqs.js`（请求账）。
 
+## 数据缓存统一进 IDB（2026-12-02 实测）
+
+`owned.v1` / `linked.v1` / `trendingPerf.g:<性别集合>` / `coAvatar.vN` 从 localStorage 搬进
+`ssdDiscoverCache` 之后，几个必须知道的前提：
+
+- **异步化只到 `loadLinkedOwned`**：它是唯一读 owned/linked 的地方，本来就返回 Promise，所以搬家
+  没改动调用方；但如果以后有人在 `filterPipeline` 里直接读这份快照，会拿不到（已不在 localStorage）。
+- **`_localDirty` 仍要先判**：入库后置脏跳过 owned 读，这个顺序不能挪到 `Promise.all` 之后，
+  否则「刚入库的片还挂在最新里」会回来（现在写成 `_localDirty ? Promise.resolve(null) : idbJsonGet(...)`）。
+- **写盘失败不再被字符预算挡掉**：超 1.2M 字符只 `warnOnce` 一行日志，实际照样写 IDB（32MB 上限统一淘汰）。
+  以前拒绝写会表现为「每次打开都重跑一遍本地全量查询」，日志里那句 `owned.v1 skipped` 不要再当正常现象。
+- **旧键一读到就搬**：`idbJsonGet` 命中 IDB 就正常走；没命中才去看同名的 localStorage 键，
+  读到了先 `idbJsonPut`（写成功才删旧键，IDB 被禁用时旧键留着继续用）。`init()` 里还有一遍
+  `migrateSmallCaches` 扫残留（四个家族、任意 host）。
+- **`cacheInvalidate(host)` 现在会连 owned/linked/trendingPerf 一起删**：这是「刷新」的语义
+  （重拉库内状态），别在别处误用它——只想丢场景数据的话用 `cacheWrite` 前的那次 `coAvatarInvalidate`。
+- **主 JS 两处小映射仍是 localStorage**：`ssd.box.epAlt`（端点等价写法）与 TPDB 编号映射在
+  `stashDiscover.js` 里被同步读取（fetch 前改写端点、演员页也可能用到），而 `discover.js` 不保证
+  在这些页面注入；异步化要把整条请求路径改成 await，收益只有几百字节，故保留。
+
 ## 探针自身的两个坑（2026-12-01 scripts 治理时踩到）
 
 - **只 restore 服务端/内存、不 restore localStorage 镜像 → 忽略记录会回写**：2.9.3 起忽略/关注/性别/已读

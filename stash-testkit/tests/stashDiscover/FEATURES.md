@@ -120,7 +120,7 @@
   库内演员不进 box 查询，直接用本地 `/performer/<id>/image` + `birthdate` 算年龄。
 - **发现页「共同出演」头像不是逐卡一条**：源站不支持按一批 ID 查演员，改用**一条别名查询**把
   一屏 ID 塞进去（96 位/条，`p0…p95` 是 GraphQL 响应键）。补到的图另存独立缓存
-  `SSD:dp:<host>:coAvatar.vN`（TTL 12h，与场景缓存同代；按源累计 200 位 ≈ 25KB），
+  `SSD:dp:<host>:coAvatar.vN`（IDB 里、TTL 12h、与场景缓存同代；按源累计 200 位 ≈ 25KB），
   补不到或源上本就没图就保留字母占位，不当失败重试。
 - **本机连测多次后 stashdb/javstash 会返回 `blocked`**（HTTP 429 一类），不是代码问题，隔一会儿再跑。
 

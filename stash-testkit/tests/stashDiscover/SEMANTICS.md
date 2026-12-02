@@ -132,10 +132,25 @@ localStorage 里只留「写失败的回退」，正常情况下缓存键一个�
 - **`coAvatar` 是独立一族、独立键**：`SSD:dp:<host>:coAvatar.v7`，`{fmt:1, fetchedAt, map:{stashId:url}}`，
   TTL = `CACHE_TTL_MS`（12h，跟场景缓存同代），按源累计 cap 200（≈25KB）。
   `cacheWrite(newScenes)` 之前同步作废它，`cacheInvalidate(host)` 也一并清；它不占场景缓存的
-  payload 预算，也不进 IndexedDB（体积小、同步读更省事）。别把它当「其他列表的演员头像源」复用。
+  payload 预算。别把它当「其他列表的演员头像源」复用。
 - **批级暂存（内存，不落盘）**：整屏分几批 `queryScenes` 时，成功的批放进 `_batchStore`
   （TTL 10min / cap 60 / 按 host+查询签名），失败的批不写缓存、不渲染；重试只补失败批，
   进度从暂存命中数起跳。它是「重试体验」的实现细节，不是新的一层缓存。
+
+**2026-12-02：数据缓存全部收进同一个 IDB store，localStorage 只留偏好与页面状态**。
+`owned.v1` / `linked.v1`（入库键集合、库内演员快照）、`trendingPerf.g:<性别集合>`（热门演员榜）、
+`coAvatar.vN` 原先各自走 localStorage，现在都落到 `ssdDiscoverCache/cache`（键名不变、仍可 gzip），
+统一用一对通用读写 `idbJsonGet(key, maxAge, host, family)` / `idbJsonPut()`：读不到就退回旧
+localStorage 键并把那条搬进来删掉；`init()` 里再扫一遍残留（`migrateSmallCaches`）。
+
+- 验收：页面加载后 localStorage 的 `SSD:dp:*` 只剩 `prefs` / `import.v1` / `notify` /
+  `follow.v1` / `read.v1` / `read.seeded.v1` / `ignore.v1` / `unread.v1` / `poll.v1`
+  （偏好与服务端镜像/页面状态，同步读、不能异步化；另有 `ssdDisplayMode`、`ssd.banned` 这类
+  不带前缀的开关键）；IDB 里能看到 7 条以上记录：场景四族（`.v7`）+ `owned` + `linked` +
+  `trendingPerf` + `coAvatar`。
+- 不再按字符预算拒写：`LOCAL_OWNED_BUDGET` 只留作异常大的提示（IDB 侧由 32MB 上限统一淘汰）。
+- 主 JS 里还有两处小映射（`ssd.box.epAlt` 端点等价写法、TPDB 编号映射）留在 localStorage：
+  它们在任何页面（含演员页）都可能被同步读到，异步化得不偿失，见 PITFALLS「首页查询链路」末条。
 
 **四份共享元数据写在 plugin-data**：`<Stash 配置目录>/plugin-data/stashDiscover/meta-<name>.json`，
 `name ∈ follow | ignore | gender | read`，每份 `{rev, data}`，临时文件 + `fsync` + `os.replace`。

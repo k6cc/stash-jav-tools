@@ -317,6 +317,13 @@ v2.9.3 换了缓存落点与部分 UI 文案/类名后，`scripts/` 里有探针
   串行链，每遍渲染各自回填）。两条都记进 PITFALLS「首页查询链路」。
 - 验法：`measure_home_timeline.py chain --phases baseline`（`p0` 一条、每条 `queryScenes` 头像 0B）、
   `probe_costar_avatar_batch.py`、批级失败注入脚本（阶段 A 只给错误、阶段 B 只补 1 条）。
+- **数据缓存统一进 IDB（同日追改，用户定「只有页面偏好留 localStorage」）**：`coAvatar` 先搬，
+  随后把 `owned.v1`（入库键集合）、`linked.v1`（库内演员快照）、`trendingPerf.g:<性别集合>`
+  一起搬；键名不变、统一走新的 `idbJsonGet/idbJsonPut`，旧 localStorage 键首次读到就迁走并删除，
+  `init()` 再加一遍 `migrateSmallCaches` 扫残留。localStorage 只剩偏好（`prefs`/`import.v1`/
+  `notify`）与服务端镜像/页面状态（`follow`/`read`/`ignore`/`unread`/`poll`）。
+  实测：冷启动 180 场景/123 演员、`p0` 一条 914ms、共演 7 张卡全有图；IDB 里 7 族记录齐全
+  （场景四族 `.v7` + owned + linked + trendingPerf + coAvatar，除迁移进来的那份外都 gz）。
 
 ### 首屏状态链路分析（2026-12-02，当日随后修复，留档）
 

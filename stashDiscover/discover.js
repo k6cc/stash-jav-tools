@@ -972,6 +972,9 @@
       if (n) console.info("[SSD] cache: migrated " + n + " localStorage entr" + (n === 1 ? "y" : "ies") + " into IndexedDB");
       return n;
     }).catch(function () { return 0; });
+    // 必须回传：首次调用若返回 undefined，调用方的 .then 直接 TypeError → 走
+    // localStorage 回退（新版已清空）→ 当未命中 → 第一个数据集白拉一遍全量。
+    return _cacheMigrateP;
   }
 
   // 把上层场景列表投影成可落盘 payload（演员 perfIndex 去重、标签 tagDict 下标、

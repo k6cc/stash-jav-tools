@@ -725,6 +725,13 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
 - **迁移只用布尔护栏会假 miss**：`migrateLocalCaches` 原来用 `_cacheMigrated` 置位，第二个并发读
   看到已置位就直接 `idbGet`，可这时迁移还没写完 → 读到空 → 判定冷启动 → 白拉全量（实测重载后
   卡住 >60s）。所有调用必须共用**同一个 Promise**（`_cacheMigrateP`），别用布尔。
+- **`migrateLocalCaches()` 末尾漏 `return _cacheMigrateP` = 每次开页首个缓存读者必 miss**：
+  首次调用返回 `undefined`，`cacheReadAny` 的 `.then` 抛 `TypeError: Cannot read properties of
+  undefined (reading 'then')` → `.catch(legacy)` 回落到已清空的 localStorage → 当未命中 →
+  第一个数据集白拉全量。现象很有迷惑性：只有**每次开页最先读的那个家族**中招（总览是
+  `trending`，重进多一条 218KB 的 TRENDING；直接进「最新」页则是最新全量），后面的家族都正常。
+  2026-12-02 回归时抓请求栈才定位到（`initiator.parent.callFrames` 能看到 `bgRefresh`），
+  临时加 `console.info` 打印 catch 的 `e.stack` 是最快确认手段。
 - **`idbPut` 拿 `req.result` 当成功信号会静默吞写**：db 为 null（IndexedDB 被禁用/被浏览器拒）时
   也返回 true，写入根本没落盘，且 localStorage 那边又已经被清掉 —— 页面重载就全空。
   用 `idbTx` 返回 `{value}` 包一层，判断 `!!r`。

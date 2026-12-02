@@ -324,6 +324,11 @@ v2.9.3 换了缓存落点与部分 UI 文案/类名后，`scripts/` 里有探针
   `notify`）与服务端镜像/页面状态（`follow`/`read`/`ignore`/`unread`/`poll`）。
   实测：冷启动 180 场景/123 演员、`p0` 一条 914ms、共演 7 张卡全有图；IDB 里 7 族记录齐全
   （场景四族 `.v7` + owned + linked + trendingPerf + coAvatar，除迁移进来的那份外都 gz）。
+- **回归当场抓到一个 bug 并修掉（2026-12-02）**：`migrateLocalCaches()` 末尾漏了
+  `return _cacheMigrateP`，首次调用返回 `undefined` → 调用方 `.then` 抛 TypeError →
+  回退 localStorage（新版已空）→ 命不中 → 每次开页第一个读缓存的家族白拉一遍。表现：
+  总览热重进多 1 条 TRENDING（218KB / 100 部），直接进「最新」页则是整份全量。补上 return 后
+  热重进 0 条源站请求、卡片 1.08s 出来；冷启动仍是 5 条 `queryScenes`（头像 0B）+ `p0` 一条。
 
 ### 首屏状态链路分析（2026-12-02，当日随后修复，留档）
 

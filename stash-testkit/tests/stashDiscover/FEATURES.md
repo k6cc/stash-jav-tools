@@ -268,5 +268,9 @@ pathname 没变，Stash 路由认为没动，卡片 DOM 不重建。
 - **页头时间只算主数据集**（`SECONDARY_DATASETS`，目前只有 `popular`）：累计热度自己的更新时间
   写在子 tab 行右侧 `.ssd-dp-subtime`（纯文字 `relTime`，无前缀、无独立刷新按钮，切范围即手动刷新），
   也不计入首屏「加载中 n/N」。停在累计热度时页头保持主数据时间不变。
+- **刷新会连当前次级榜单一起重取**：`doRefresh()` 取「四族主数据集 + 当前视图的 `viewDataKeys`」
+  去重后一起 force 拉（停在累计热度时是 5 条，页头显示 `更新中 n/5`）。因为 `refreshAll()`
+  本来就会清掉该源的全部缓存，只重取四族的话会出现「缓存已清、累计热度卡片和时间都不动，
+  只有重进才重拉」——看着像没刷新（用户 2026-12-02）。
 - 验法：`clear_plugin_cache.js` → `probe_cold_start_status.js`（应看到 加载中 1/4 → … →
   刚刚更新，且模块全亮后才出现时间）；请求数用 `probe_cold_start_reqs.js`。

@@ -352,3 +352,20 @@ v2.9.3 换了缓存落点与部分 UI 文案/类名后，`scripts/` 里有探针
 全过程页头恒为「30 分钟前更新」（无「加载中」跳动），子 tab 右侧「刚刚更新」；切近期热门时间消失、切回恢复；
 回总览、整页 reload 后页头仍是主数据时间。
 
+**同日追补（用户：点了刷新就得真重拉）**：`doRefresh()` 的刷新键由「固定四族」改成
+「四族 + 当前视图 `viewDataKeys`」去重，停在累计热度时页头显示 `更新中 n/5`，POPULARITY 真发 1 条、
+`data-at` 前进、子 tab 回到「刚刚更新」；四族与累计热度都失败才写失败口径。
+改前的表现是「缓存已经清了，累计热度列表和时间却都不动」，只有重进页面才重拉，看着像刷新没生效。
+
+### 旧版本升级的缓存口径（2026-12-02，仅确认 + 留档，无代码改动）
+
+- 场景四族（`newScenes/trending/popular/studios`）与 `coAvatar` 的键带 `.vN`，本轮 `CACHE_KEY_VER` 已从 6 升到 7；
+  升级后首次打开 `sweepOrphanCaches()` 会同步清掉 localStorage 里的 `.v6`，再异步清 IDB 同名孤儿，
+  所有数据按新版本重拉一遍——这是可接受的行为（用户 2026-12-02）。
+- **关注 / 已读 / 忽略不会被清**：它们不在 `CACHE_KEY_TAIL_RE` 的五族白名单里，键也不带 host
+  （`SSD:dp:follow.v1` / `read.v1` / `ignore.v1`），而 `cacheInvalidate(host)` 只删
+  `SSD:dp:<host>:` 前缀；服务端 `plugin-data/stashDiscover/meta-*.json` 是权威副本。
+- 实测（测试实例）：塞两个假的 `...:newScenes.v6` / `...:trending.v6` 后 reload → `.v6` 清零；
+  `follow.v1`（1264B）/`read.v1`（421B）字节数与内容一致，`meta-follow.json` mtime 不变，
+  关注页仍「5 位关注 · 55 部未读」。
+

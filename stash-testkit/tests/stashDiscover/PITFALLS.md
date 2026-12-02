@@ -851,3 +851,17 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
   0 请求。要逼真查询必须**删键 + reload 页面**；反过来，验证「命中缓存不查源站」时也别只看 IDB 有没有键，
   要在页面注入 `window.fetch` 计数（`Network.requestWillBeSent` 里按 `postData` 匹配 POPULARITY 会漏）。
 
+
+## 刷新与升级（2026-12-02）
+
+- **刷新只重取固定四族 → 次级榜单缓存清空却不动**：`refreshAll()` 按 host 清掉全部缓存（含 `popular.v7`），
+  但 `doRefresh()` 的刷新键原来写死 `viewDataKeys("overview")`，不含 `popular`。停在累计热度页点刷新会出现
+  「列表、时间都不变，缓存已经没了」——用户看到的就是「点了没反应」，只有切范围或重进才重拉。
+  刷新键要取「四族 + 当前视图 `viewDataKeys`」去重，且必须 `force`（内存里还有旧数据）。
+- **升级不需要迁移代码**：缓存键自带 `.vN`，`CACHE_KEY_VER` 一升，`sweepOrphanCaches()` 首次加载就清掉
+  localStorage 的旧版本键并异步清 IDB 孤儿，全部按新版重拉。**前提是新数据的家族名必须进
+  `CACHE_KEY_TAIL_RE` 白名单**，否则旧版本键既不会被读也不会被清（白占配额）。
+- **用户数据必须留在白名单外**：`follow.v1` / `read.v1` / `ignore.v1` / `owned.v1` / `linked.v1` / `trendingPerf.*`
+  的版本号是各自的，不能跟着缓存版本升。它们也不带 host，所以 `cacheInvalidate(host)` 的
+  `SSD:dp:<host>:` 前缀删不到；服务端 `plugin-data/stashDiscover/meta-*.json` 是权威副本。
+  升级验证别只看 key 列表，要比对 localStorage 镜像字节数 + meta 文件 mtime + 关注页「N 位关注 · M 部未读」。

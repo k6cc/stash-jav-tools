@@ -192,7 +192,7 @@ pathname 没变，Stash 路由认为没动，卡片 DOM 不重建。
 - 触发：`cacheRead` 发现 `scenes.length < totalSeen`（`totalSeen` 是 `cacheWrite` 裁剪前写进去的条数）。
 - 位置：计数行 `.ssd-dp-pcount` 右侧的小胶囊 `.ssd-dp-cachetrim`，文案「缓存不完整」/`Cache incomplete`，
   `title` 写「只存下最新 N 部（共拉到 M 部）」。
-- 点击 = `doRefresh()`（清该源三族缓存后重拉），重拉成功 chip 自动消失。
+- 点击 = `doRefresh()`（清该源全部缓存后重拉四族 + 当前视图的次级榜单），重拉成功 chip 自动消失。
 - 老条目没有 `totalSeen` → 当完整、不显示；不需要升 `fmt`。
 - 回归：`probe_cache_trim_chip.js`（自包含：裁 IDB trending 到 10 条 → 切 tab 逼取数 → chip 出现 → 点击/重拉 → 恢复满量）。
 

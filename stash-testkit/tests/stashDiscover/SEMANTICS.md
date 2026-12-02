@@ -219,7 +219,8 @@ country/birthdate/gender`），每个都有明确的读取点（卡片 / 弹窗 
   这是分层，不是重复。**场景详情不做短时缓存**（用户 2026-10-30 明确否掉），每次打开请求一次。
 - 演员侧是另一回事：`boxPerfDetail` 有 10 分钟缓存，因为弹层和入库预览要的是同一份全字段。
 - 刷新按钮 = `cacheInvalidate(host)`（删该源全部缓存键）+ `invalidateLocalMemos()` + 清图片失败
-  负缓存，然后四个数据集 `ensureData(keys, true, prio, quiet)` 绕过缓存重拉。`quiet` = 旧内容原地
+  负缓存，然后「四族主数据集 + 当前视图的次级榜单」`ensureData(keys, true, prio, quiet)` 绕过缓存重拉。
+  停在累计热度页时键数是 5（多一条 `popular`），`quiet` = 旧内容原地
   留着、模块不换骨架，数据到了就地换；`_dp.d / _dp.fetchedAt` **不清零**（只有失败的那一份才摘掉，
   模块换成「错误 + 重试」）。
 
@@ -230,7 +231,8 @@ country/birthdate/gender`），每个都有明确的读取点（卡片 / 弹窗 
 三个信号代替：
 
 - 页头 `statusText()` 是唯一出口（`syncChrome` 与每分钟的相对时间定时器都走它，各写一份必然互相覆盖）：
-  `更新中 2/4` → 结束后 `刚刚更新 · +3` / `· 无新增`，失败则 `· 2/4 失败`。
+  `更新中 2/4`（停在累计热度时 `2/5`，分母 = `refreshKeys.length`）→ 结束后
+  `刚刚更新 · +3` / `· 无新增`，失败则 `· 2/4 失败`。
   **结果类后缀 10 秒后自动退回纯时间**（`REFRESH_NOTE_MS`）；失败类不带 `until`、常驻到下次
   全部成功（`clearFailNoteIfRecovered`），否则模块内错误框被重试掉后页头仍挂着失败。
 - 总览按模块降到 `.5` + 图标换成模块色散射圈（`--ssd-mod-c`，`svg` 与 `::before` 共用），
@@ -243,17 +245,18 @@ country/birthdate/gender`），每个都有明确的读取点（卡片 / 弹窗 
 
 ## 缓存过期后的首屏与页头时间（2026-11-15 实测）
 
-- 新鲜期：场景三族（`newScenes` / `trending` / `studios`）12h；热门演员榜 `trendingPerf.v1` **6h**，
+- 新鲜期：场景四族（`newScenes` / `trending` / `popular` / `studios`）12h；热门演员榜 `trendingPerf.v1` **6h**，
   是独立键、独立 TTL。
 - SWR 覆盖三条：`latest` / `trending` / `studios` 都会「先出 7 天内的旧缓存 + 后台静默重拉」。
   以前只有 `latest` 有，另两条过期就直接空等网络（实测工作室模块空白 6s 才出卡）。
 - 后台那次的结果通过 `res.refresh` 交回 `ensureData` 回填（替换 `_dp.d[k]` + 就地换模块），
   当前页不用重进就能更新；以前只写缓存、界面永远停在旧数据。
-- **页头「x 前更新」= `max(各数据集 fetchedAt)`，但 `getTrendingPerformers` 的返回对象里没有
-  `fetchedAt`**，所以热门演员榜不参与这个数字（实测：三族 3h 前、trendingPerf 13h → 重取完成，
+- **页头「x 前更新」= `max(主数据集 fetchedAt)`**：`SECONDARY_DATASETS`（目前只有 `popular`）不参与，
+  累计热度的时间只写在它自己那行（「发行时间」下拉右侧）。`getTrendingPerformers` 的返回对象里没有
+  `fetchedAt`，所以热门演员榜同样不参与这个数字（实测：三族 3h 前、trendingPerf 13h → 重取完成，
   文案始终「3 小时前更新」）。要让它进统计得先补字段。
 - 因此「没点刷新、十几秒后文案变『刚刚』」只可能来自 latest / trending / studios 里的一条走了网络
-  （过期、回看窗口变了、换了数据源、刚清过缓存）。
+  （过期、回看窗口变了、换了数据源、刚清过缓存）；停在累计热度页时页头不会因为拉榜单而变。
 
 ## Jackett 结果的来源索引器（2026-10-30）
 

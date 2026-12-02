@@ -346,6 +346,7 @@ v2.9.3 换了缓存落点与部分 UI 文案/类名后，`scripts/` 里有探针
 - `bootPendingCount()` 同样过滤：拉累计热度时页头不闪「加载中 0/1」，加载反馈由内容区骨架负责。
 - 子 tab 行右侧新增 `.ssd-dp-subtime`（`data-at` + `relTime`），纯文字「刚刚更新 / N 小时前更新」，
   **不加「榜单：」前缀、不给独立刷新按钮、不加提示文案**；`render()` 末尾与每分钟定时器各 `syncSubTime()` 一次。
+  （位置当日又改成紧贴「发行时间」下拉右侧，见本节末尾追补。）
 - 缓存照旧 12h（`popular.v7` 键里存的是范围 tag，换范围覆盖同键重查），命中则不查源站。
 
 实测（部署到 `E:\stashAPP\plugins\k6cc\stashDiscover`）：删 `popular.v7` 后点累计热度 → 真发 1 条 POPULARITY，

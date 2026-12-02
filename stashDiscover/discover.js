@@ -939,7 +939,7 @@
   }
 
   // 旧 localStorage 缓存也是用户等过的数据（换个源重拉要几十秒），第一次用新版
-  // 时整批搬进 IDB 再删旧键；只搬当前键版本的四个家族，别碰用户数据。
+  // 时整批搬进 IDB 再删旧键；只搬当前键版本的五个家族（场景四族 + coAvatar），别碰用户数据。
   // 只跑一次，且并发调用必须等同一次「同一个 Promise」：早先只用一个布尔护栏，
   // 第二个读进来看到已置位就直接去 idbGet，迁移还没写完 → 命中失败 → 白拉全量。
   var _cacheMigrateP = null;
@@ -1986,7 +1986,7 @@
     boxes: [],        // 已配置 stash-box（数据源下拉）
     refreshing: false,
     // 本轮刷新的进度与结果（页头文案 + 模块降暗都读这三个）
-    refreshKeys: [],     // 本轮要重取的数据集（固定四个：刷新语义就是整页重拉）
+    refreshKeys: [],     // 本轮要重取的数据集：四族主数据集 + 当前视图的次级榜单
     refreshPending: null, // 还没落地的数据集标记；null = 不在刷新中
     refreshNote: null,   // 页头后缀 { text, until, fail }
     // 首屏/切视图的加载态（用户 2026-12-02）：刷新那套 refreshing 只在点按钮时才置，
@@ -2993,7 +2993,7 @@
   }
 
   // 累计热度自己的更新时间：节点上是 data-at，按它重算「刚刚 / N 分钟前」。
-  // 页头时间不参与（见 SECONDARY_DATASETS），这里只更新子 tab 行右侧那一个节点。
+  // 页头时间不参与（见 SECONDARY_DATASETS），这里只更新「发行时间」下拉右侧那一个节点。
   function syncSubTime() {
     var n = document.querySelector(".ssd-dp-subtime");
     if (!n) return;
@@ -8218,7 +8218,7 @@
     // 刚建出来的模块要补刷新态：syncChrome 跑在 renderContent 之前，那时还没有
     // 这些节点（刷新中切回总览，会看到模块全亮着却写着「更新中」）
     syncBusyMarks();
-    // 子 tab 行右侧的「累计热度更新时间」跟内容一起重建，这里补一次
+    // 子 tab 行里的「累计热度更新时间」跟内容一起重建，这里补一次
     syncSubTime();
   }
 

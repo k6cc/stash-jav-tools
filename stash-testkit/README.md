@@ -97,7 +97,8 @@ stash-testkit/
 
 - **javstash 直抓必须镜像 Stash 客户端头**：`ApiKey: <key>` + `User-Agent: stash/1.0.0`，裸 urllib 403。key 从 `configuration.stashBoxes`（老版本 `configuration.general.stashBoxes`）按 endpoint 取。
 - **javstash 的 403 带 `error code: 1010` 就是缺 UA，不是 key 失效**：前置 Cloudflare 按 UA 指纹拦，同机同 id 补上 UA 立即 200（SceneBackfill `fetch_durations` 踩过，日志里还会把该端点冷却 30 分钟，容易误判成「源站挂了」）。走 Stash 内置 stash-box scraper 通道（Go 客户端自带 UA）没这个问题。
-- **javstash 限流敏感**：连发请求 5 分钟级 read timeout；探测单请求 + 45s timeout + 请求间 sleep。
+- **javstash 限流敏感**：连发请求 5 分钟级 read timeout；探测单请求 + 45s timeout + 请求间 sleep。**大量单条请求（约 250 条 / 75 秒）后会整体拒绝（Failed to fetch），约 10 分钟才恢复**；脚本 UA 直接 403，量测要在浏览器页面上下文里跑。
+- **javstash 的演员头像是「全部头像」且不能裁**：`performer{images{url}}` 人均 10 张、最多 59 张，占列表响应体约七成，`images` 不接受 `first / per_page / page / filter`。源站也不支持「按一批 ID 查演员」（`PerformerQueryInput` 没有 `ids`，只有单条 `findPerformer`），批量补头像只能用 GraphQL 别名把 N 个 `findPerformer` 塞进一条查询（96 位≈8.7KB/1.8–4.7s）。别在批量场景查询里带演员头像。详见 `tests/stashDiscover/PITFALLS.md`「首页查询链路」。
 - **stashdb.org 本机匿名访问被拒**：只能经本地 stash `stash_box_endpoint` 代理。
 - **box tag 网页 URL**：`endpoint 去 /graphql 尾 + "/tags/" + remote_site_id`，三 box 同构。
 - **stash-box `findPerformer` 有 `birth_date` + `country`**：country 是 ISO 3166-1 alpha-2 两字码（如 JP），直接可查（javstash 实测）。

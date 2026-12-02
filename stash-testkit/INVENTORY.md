@@ -42,6 +42,8 @@
 | 真实 Chrome 播放 HLS / A/B | `tests/binge/scripts/hls_chrome_probe.py` | `python hls_chrome_probe.py --scene 244 --seconds 150 [--seek 600] [--engine native\|hlsjs]` |
 | 探 tagCreate 幽灵 id 边界 | `tests/nfoSceneParser/scripts/probe_ghost_id.py` | 直发原始 mutation，确认钩子合并时不返回已删 tag 的 id |
 | 验 stashDiscover 性别偏好三条链路（D15 豁免 / D16 查询输入 / T8 入库剪枝） | `tests/stashDiscover/scripts/probe_gender_plan.js`、`probe_gender_query_ids.py` | D15+T8：`page_eval.py probe_gender_plan.js --path /performers/8`（或 `/plugins/stashDiscover`）；D16：先 `start_chrome.py --port 9222` 再 `python probe_gender_query_ids.py --host stashdb.org`。判据与副作用见 `tests/stashDiscover/SCRIPTS.md` |
+| 量首页查询链路（各请求耗时体积、超时不重试、慢链路） | `tests/stashDiscover/scripts/measure_home_timeline.py` | `python measure_home_timeline.py chain --base http://127.0.0.1:9999 --phases baseline,hold40,net2000 --out E:/Temp/chain.json`（只读库，会清插件缓存；读法见 `tests/stashDiscover/PITFALLS.md`「首页查询链路」） |
+| 量「一批演员 ID 一条请求取头像」的耗时体积，对照逐条 | `tests/stashDiscover/scripts/probe_costar_avatar_batch.py` | `python probe_costar_avatar_batch.py --sizes 12,48,96 --skip-single`（只读；不加 `--skip-single` 会真打几百条请求，源站随后整体拒绝几分钟） |
 | 查 DB 孤儿（只读） | 直连 sqlite3 | 见 `README.md` 硬约束"DB 直写前停实例" |
 
 ## 硬约束（每条都踩过，别再踩）

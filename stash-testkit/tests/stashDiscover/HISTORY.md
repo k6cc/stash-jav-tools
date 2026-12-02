@@ -295,6 +295,29 @@ v2.9.3 换了缓存落点与部分 UI 文案/类名后，`scripts/` 里有探针
   冷启动中切视图（加载中 0/1）、status_refresh、refresh_scroll、read_inplace、mark_all_modal、
   batch_select、settings_switches、meta_stale 全过。
 
+### 首页链路瘦身 + 共同出演头像（2026-12-02，未发版）
+
+来源是一份交接文档（另一会话的参考实现），逐条核过之后只采纳了可复现的部分，其余口径被用户推翻重定。
+
+- **批量场景查询去头像**：`BOX_SCENE_FIELDS` 改 `performers{as performer{id name gender}}`，实测 5 条
+  `queryScenes` 的 `image urls 0B`（原先演员头像占响应体约七成，整屏 2.83MB → 0.80MB）。
+- **35s 超时保留，只做「超时后不再残次重试」**：`retryWaitFor` 带上本次 timeout 参与判定，
+  `now + BOX_SOFT_RETRY_MS + tmo >= ctx.deadline` 就直接放弃。拒绝过 15s 档（会被掐在下载中途），
+  体积下来了也不调。失败态实测 46.2s → 35.0s。
+- **共演头像一条别名查询补齐**：源站没有按批 ID 查演员的入口，用 `p0…pN` 把 N 个 `findPerformer`
+  写进一条查询（96 位/条，实测 8.7KB、1.8–4.7s）。独立缓存 `coAvatar.v7`（TTL 12h、cap 200）。
+  明确不做逐卡补图、不做失败标记、不拿 `boxPerfDetail` 当共演头像源。
+- **场景弹窗点演员名的头像顺手填上**：复用 `boxPerfDetail`（本来就查年龄/国籍），一次请求取齐；
+  库内演员走本地头像 + `birthdate` 算年龄，不再打源站。
+- **批级失败隔离**：任一批 `queryScenes` 失败 → 整批不写缓存、页面只给错误 + 重试；已成功批留内存
+  暂存（10min / 60 条），重试只补失败批，进度从命中数起跳。实测重试后只有 1 条 `queryScenes`。
+- **缓存整族升 `.v7`**（场景 + `coAvatar`），不升会读到「一半条目有头像」的过渡数据。未升插件版本、未发布。
+- 上线前踩掉的两个自造 bug：`coAvatarInvalidate` 放到 `cacheWrite().then` 会被异步写延后、删掉刚补好的
+  头像（改成写之前同步作废）；多遍渲染 + 「本会话问过」标记导致重进页面头像永远补不上（改成按 host
+  串行链，每遍渲染各自回填）。两条都记进 PITFALLS「首页查询链路」。
+- 验法：`measure_home_timeline.py chain --phases baseline`（`p0` 一条、每条 `queryScenes` 头像 0B）、
+  `probe_costar_avatar_batch.py`、批级失败注入脚本（阶段 A 只给错误、阶段 B 只补 1 条）。
+
 ### 首屏状态链路分析（2026-12-02，当日随后修复，留档）
 
 冷启动三条现象的初始定位：`_dp.refreshing` 只在 `doRefresh()` 里置；首屏失败只写 `_dp.err[k]`；

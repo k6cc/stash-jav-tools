@@ -763,6 +763,42 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
   args:{mode:"get",name:"ignore"})}` 直接 Unprocessable Entity，探针里别这么取；本机直接读
   `E:\stashAPP\plugin-data\stashDiscover\meta-<name>.json` 的 `rev`/`data` 最省事也最真实。
 
+## 首页查询链路：去头像 / 别名批量补图 / 批级失败（2026-12-02 实测）
+
+**源站没有「按一批 ID 查演员」的入口**。javstash 侧只有 `findPerformer(id)`（单条）、
+`queryPerformers`（34 个入参，**没有 ids**）、`searchPerformers`、`queryExistingPerformer`。
+所以「一屏共演头像」只能把 N 个 `findPerformer` 写成 GraphQL **别名**塞进一条查询：
+`query{ p0:findPerformer(id:"…"){id images{url}} p1:… }`。`p0…p95` 是响应键（alias），
+不是演员别名；换 `a0/f0` 一样。
+
+- **实测（浏览器页面上下文、插件同口径 3 并发 / 300ms）**：12 位逐条 3838ms（单条 p50 418ms）、
+  别名一条 567ms / 1733B；96 位别名一条 8745B、请求体 7388B、1780–4661ms；96 位逐条 29.1–29.7s。
+  混 1 个不存在的 UUID 只让该位为 `null`，`errors` 为空。
+- **脚本 UA 直接 403**：源站前置按 UA 指纹拦，必须在调试浏览器的**页面上下文**里发（探针用 CDP
+  `Runtime.evaluate`），裸 urllib / node fetch 一律 403。
+- **连续约 250 条 / 75 秒后整体拒绝（Failed to fetch），约 10 分钟才恢复**。所以「逐条补图」这条路
+  在真实库里直接把用户按在地上摩擦；量具跑逐条对照也要按这个上限收着（`--skip-single`）。
+- **演员头像占响应体约七成**：`performer{images{url}}` 人均 10 张、最多 59 张；`images` 不接受
+  `first / per_page / page / filter`，也没有单数 `image` 字段。列表查询（`queryScenes` 批量）
+  只该带 `id/name/gender`，头像另用别名查询补 —— 实测 5 条 `queryScenes` 里 `image urls 0B`。
+- **`BOX_TIMEOUT_HEAVY` 不能因为体积降了就调小**：慢链路的时间花在下载响应体（2.83MB → 0.80MB），
+  15s 档会被掐断在下载中途。35s 保留，只保证「超时即失败、不再残次重试」（46.2s → 35.0s）。
+- **同一批失败要能只补失败的那批**：整屏分几批 `queryScenes` 时，任一批失败就整批不写缓存、不渲染
+  （all-or-nothing），但**已成功的批留在内存暂存**，点重试只发失败批、进度从命中数起跳。
+  实测：2 批失败 → 页面只有「无法连接 / 重试」、零部分数据；点重试后**只有 1 条 `queryScenes`**。
+- **多遍渲染 + 「本会话问过」标记 = 头像永远补不上**：页面一次加载会渲染好几遍（缓存先出、数据到了
+  再出）。若补图用「全局 asked 集合」去重，后几遍渲染看到「问过了」直接跳过，第一遍那条请求的结果
+  只打到**已经被替换掉的旧卡片**上 —— 现象是重进页面共演卡一直是字母占位图，而缓存里明明有图。
+  做法：补图请求按 host 串成一条链（同一 host 不并发），每遍渲染都等这条链落地后再从 map 回填
+  **自己这遍的卡片**。判据：热缓存重进后卡片 `src` 是 `https://javstash.org/images/...`，
+  且 `coAvatar` 键的 `fetchedAt` 有前进就说明确实重查过（场景刷新会一起换，属预期）。
+- **共演头像缓存的失效要跟场景缓存同代**：`coAvatar` 是独立键（`SSD:dp:<host>:coAvatar.vN`，
+  TTL 12h = `CACHE_TTL_MS`、按源累计 cap 200 ≈ 25KB），但 `cacheWrite(newScenes)` 必须**在写之前**
+  同步把它作废。放进 `.then` 会被 gzip + IndexedDB 的异步写延后，把刚补好的头像删掉（实测第一次跑
+  缓存键直接为空）。
+- 验法：`measure_home_timeline.py chain --phases baseline`（`p0` 只该有一条）、
+  `probe_costar_avatar_batch.py`（别名 vs 逐条）、`probe_cold_start_reqs.js`（请求账）。
+
 ## 探针自身的两个坑（2026-12-01 scripts 治理时踩到）
 
 - **只 restore 服务端/内存、不 restore localStorage 镜像 → 忽略记录会回写**：2.9.3 起忽略/关注/性别/已读

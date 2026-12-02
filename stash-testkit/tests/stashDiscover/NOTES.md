@@ -30,6 +30,8 @@
 | 改总览加载态 / 骨架占位 / 模块刷新 | `PITFALLS.md`「布局与尺寸基线」末两条 + `scripts/probe_overview_placeholder.js` |
 | 改分页 / 「到底了」判定 | `PITFALLS.md`「业务逻辑」`count` 两条 + `scripts/probe_tab_paging.js` |
 | 排查「点了没反应 / 请求太多 / 哪个查询最贵」 | `scripts/probe_req_dist.js`（按查询签名聚合次数与字节） |
+| 量冷启动各请求的耗时与体积、扣请求验超时、限速验慢链路 | `scripts/measure_home_timeline.py chain`（阶段与读法见 `SCRIPTS.md`「首屏冷启动」、`PITFALLS.md`「首页查询链路」） |
+| 改「按一批演员 ID 取数据」/ 头像补图 / 排查源站整体拒绝 | `PITFALLS.md`「首页查询链路」+ `scripts/probe_costar_avatar_batch.py` |
 | 跑一轮回归 | `SCRIPTS.md` 按板块挑脚本 |
 
 ## scripts/ 目录

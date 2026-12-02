@@ -125,6 +125,18 @@ localStorage 里只留「写失败的回退」，正常情况下缓存键一个�
   `SSD:dp:<host>:<family>.v6`，IDB 恢复后下次启动自动迁回（`migrateLocalCaches`）并删旧键。
 - 键版本仍是 `.v6`：搬仓不改格式，旧缓存接管、不清用户数据。
 
+**`.v7`（2026-12-02）只改了缓存里的内容，不改落点**：批量 `queryScenes` 不再带演员头像
+（`performers{as performer{id name gender}}`），所以 `perfIndex` 里的头像只剩 TPDB 与旧缓存才有；
+不升版会读到「一半条目有图、一半没有」的过渡数据，故整族升到 `.v7`（场景缓存与 `coAvatar` 一起）。
+
+- **`coAvatar` 是独立一族、独立键**：`SSD:dp:<host>:coAvatar.v7`，`{fmt:1, fetchedAt, map:{stashId:url}}`，
+  TTL = `CACHE_TTL_MS`（12h，跟场景缓存同代），按源累计 cap 200（≈25KB）。
+  `cacheWrite(newScenes)` 之前同步作废它，`cacheInvalidate(host)` 也一并清；它不占场景缓存的
+  payload 预算，也不进 IndexedDB（体积小、同步读更省事）。别把它当「其他列表的演员头像源」复用。
+- **批级暂存（内存，不落盘）**：整屏分几批 `queryScenes` 时，成功的批放进 `_batchStore`
+  （TTL 10min / cap 60 / 按 host+查询签名），失败的批不写缓存、不渲染；重试只补失败批，
+  进度从暂存命中数起跳。它是「重试体验」的实现细节，不是新的一层缓存。
+
 **四份共享元数据写在 plugin-data**：`<Stash 配置目录>/plugin-data/stashDiscover/meta-<name>.json`，
 `name ∈ follow | ignore | gender | read`，每份 `{rev, data}`，临时文件 + `fsync` + `os.replace`。
 插件操作 `meta_get` / `meta_put`（参数扁平 `{mode,name,rev,data}`），`rev` 不匹配回

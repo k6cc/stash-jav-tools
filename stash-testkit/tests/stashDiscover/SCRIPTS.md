@@ -119,10 +119,11 @@ MSYS_NO_PATHCONV=1 python stash_dev.py eval \
 
 | 脚本 | 验什么 | 会写数据吗 |
 |---|---|---|
-| `clear_plugin_cache.js` | 冷启动第一步：清 IndexedDB `ssdDiscoverCache` 全部 store + localStorage 里遗留的 `SSD:dp:*:*.v5/v6`、`binge.source.*`；不动 prefs / 关注 / 已读 | 只清数据缓存 |
-| `measure_home_timeline.py` | 首页查询链路实测（cold / reload / tab / click 四种模式）：注入 fetch 钩子记录每条 `/graphql` 的起止、耗时、批参数（perf / per_page / page / sort / date）与源站，同时每 0.5s 采页头文案与卡片数。cold 会清数据缓存 | 只清数据缓存（cold 模式） |
+| `clear_plugin_cache.js` | 冷启动第一步：清 IndexedDB `ssdDiscoverCache` 全部 store + localStorage 里遗留的 `SSD:dp:*:*.v5/v6`、`binge.source.*`；不动 prefs / 关注 / 已读（**`coAvatar` 键随 `newScenes` 一起换，不用单独清**） | 只清数据缓存 |
+| `measure_home_timeline.py` | 首页查询链路实测，五种模式。`cold / reload / tab / click`：注入 fetch 钩子记录每条 `/graphql` 的起止、耗时、批参数（perf / per_page / page / sort / date）、源站与响应体字节，同时每 0.5s 采页头文案与卡片数。`chain --phases baseline,hold40,net2000 --out <json>`：每个阶段清缓存后冷启动总览并打印可读报告 —— 报告按「主机名:查询名」聚合次数/最长耗时，`queryScenes` 逐条列单场景字段构成与「演员名 / 性别 / 头像地址各占多少字节」，`p0` 这类别名查询单独一行（一条请求 = 一屏共演头像）。`holdN` 扣住发往源站的 `queryScenes` N 秒，用来验「超时即失败、不再残次重试」。注意其 `CLEAR_CACHE` 版本正则要与插件 `CACHE_KEY_VER` 同步（现 `.v7`） | 只清数据缓存（cold / chain） |
 | `probe_cold_start_status.js` | 冷启动时间线：每 400ms 采一次「页头状态文案 vs 6 个总览模块（okN/skel/ERR/empty）」，只记变化。用来抓「首屏十几秒页头空白」和「页头已说刚刚更新、latest 还是骨架」 | 否 |
 | `probe_cold_start_reqs.js` | 冷启动请求账：40s 内 `/graphql` 与插件后端次数、按查询名聚合、首末时间。正常约 6 次 `/graphql`（configuration / stats / runPluginOperation / queryScenes×每个 box） | 否，只包 `fetch` |
+| `probe_costar_avatar_batch.py` | 共同出演头像能否一条请求补齐：按 `--sizes 12,48,96` 每组量「逐条 findPerformer（并发 3、间隔 300ms）」与「一条查询 N 个别名 findPerformer」的墙钟 / 单条耗时 / 请求体与响应体字节 / 取到几位，外加「别名里混 1 个坏 ID」是否只该位为 null。请求在调试浏览器的页面上下文里发（脚本 UA 直接 403）；9222 不在线会自己起浏览器。`--skip-single` 只跑别名那侧 | 否。**逐条对照会真打 N×repeat 条请求，合计约 250 条后源站整体拒绝几分钟**，那时加 `--skip-single` |
 
 > 标准跑法两步：`clear_plugin_cache.js`（--settle 4）→ 同一路由再跑观察脚本（`--settle 1`，
 > 让脚本在首屏还没落地时就开始采样）。两次是独立浏览器会话，但 profile 里的缓存状态是连续的。

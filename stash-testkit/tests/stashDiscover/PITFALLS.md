@@ -528,8 +528,11 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
   `stampFetchedAt()` 只在当前视图依赖全部成功、无在途时才并进 `_dp.fetchedAt`。
   退回去就是「刚刚更新挂着、主场景卡还在骨架」。
 - **失败后缀不能只写在 doRefresh 里**：首屏 `finishBoot()`（依赖全部 settle 后）也要按
-  `N/M 失败` 写 `setRefreshNote({fail})`；否则 `boxes_break.gql` 冷启动时页头说「刚刚更新」、
-  模块全是错误框。
+  `N/M 失败` 写 `setRefreshNote({fail})`，但只在**真的没数据**的失败上（`! _dp.d[k]`）——
+  有旧数据时改为保留旧卡 + `markStale`，别用「N/M 失败」盖掉「缓存 N 天 · 更新失败」的软提示。
+- **删数据不等于重绘**：`doRefresh` 失败分支以前 `cacheInvalidate()` + `delete _dp.d[k]` 却不重绘，
+  DOM 里 19 张卡仍全亮可点，切一下视图才突然变空（异步 reload 才暴露）。判定「刷新失败视觉」时
+  必须看切视图前后是否一致、卡还能不能点开。
 - **上一次请求还挂着时也要记账**：`ensureData` 遇到 `_dp.loading[k]` 不发新请求，但必须
   `bootMark(k)`（切视图时尤其明显），否则页头空白到那条请求回来。被新 seq 接管的旧请求
   返回时要 `bootDone(k)`，否则页面永远停在「加载中」。

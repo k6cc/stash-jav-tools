@@ -1975,6 +1975,11 @@
     view: "overview", // overview|follow|latest|trending|preview|performers|studios|settings|perfFilter|studioFilter
     d: {},            // 数据集缓存: latest(=getDiscoverData) trending studios trendingPerf
     err: {},          // 数据集错误（重试可清）
+    // 手动/静默刷新失败、手里还有旧数据的数据集（2026-12-02）：数据保留、模块常驻
+    // 降暗 + 页头「刷新失败」，直到这一集成功或重开页面（缓存已在开刷时清掉）。
+    // 以前是失败即 delete _dp.d[k]，但 DOM 不会当场重绘 —— 结果是「数据没了、卡片
+    // 还亮着可点」，看着像刚刷新过，切个视图又突然全空。
+    stale: {},
     loading: {},      // 数据集加载中标记
     progress: null,   // latest 拉取进度 {done,total}（4a，仅加载态文案）
     fetchedAt: 0,     // 数据集最新 fetchedAt（页头相对时间）
@@ -2965,9 +2970,10 @@
   // 清数据重取（换源 / 改窗口 / 重置设置）：时间戳和首屏记账一起清，
   // 否则页头会挂着上一轮的时间，新请求也不计入「加载中 n/N」
   function resetDataState() {
-    _dp.d = {}; _dp.err = {}; _dp.fetchedAt = 0;
+    _dp.d = {}; _dp.err = {}; _dp.stale = {}; _dp.fetchedAt = 0;
     _dp.dsAt = {}; _dp.booting = {}; _dp.bootTotal = 0;
     _dp.page = 1;
+    setRefreshNote(null);
   }
   // 本轮首屏收尾：依赖全部 settle 且确实有失败时，把失败口径写进页头。
   // 以前只有 doRefresh 的收尾会 setRefreshNote({fail})，首屏失败就变成「刚更新 + 全错误框」。
@@ -2975,9 +2981,20 @@
     if (_dp.refreshing || bootPendingCount()) return;
     var keys = viewDataKeys(_dp.view);
     if (!keys.length) return;
-    var failed = keys.filter(function (k) { return !!_dp.err[k]; }).length;
-    if (failed) {
-      setRefreshNote({ text: tc(failed + "/" + keys.length + " 失败", failed + "/" + keys.length + " failed"), fail: true });
+    var failedKeys = keys.filter(function (k) { return !!_dp.err[k]; });
+    if (!failedKeys.length) return;
+    var blank = 0;
+    failedKeys.forEach(function (k) {
+      if (!_dp.d[k]) { blank++; return; }
+      // 有旧数据、只是这一轮没拉到：按「刷新失败」弱提示，卡片照常亮着，
+      // 别用「N/M 失败」这种加载失败口径（用户 2026-12-02）
+      _dp.err[k] = null;
+      markStale(k, true);
+    });
+    if (blank) {
+      setRefreshNote({ text: tc(blank + "/" + keys.length + " 失败", blank + "/" + keys.length + " failed"), fail: true });
+    } else if (!_dp.refreshNote || !_dp.refreshNote.fail) {
+      markStale(failedKeys[0], true);
     }
   }
   // 页头时间只在「这页依赖全部成功落地」时才前进：以前 Math.max 任一数据集落地就盖章，
@@ -3024,13 +3041,27 @@
     // 失败类不带 until（常驻到下次成功），结果类 10 秒后自动退回纯时间
     var live = !!note && (!note.until || Date.now() <= note.until);
     if (!live) return base;
-    // 回归 F4：「updated just now · 2/4 failed」自相矛盾 —— 这轮明明没更新成。
-    // 失败期间只报失败口径，把上次成功的时间戳挪到后面当参照（没有就不写）
     if (note.fail) {
-      var clock = _dp.fetchedAt ? fmtClock(_dp.fetchedAt) : "";
-      return clock ? note.text + " · " + clock : note.text;
+      // 失败文案保持极短：页头一行不换行，窄屏也别把刷新按钮挤走（用户 2026-12-02）。
+      // 手动刷新失败 = 「刷新失败」；静默刷新失败 = 「缓存 2 天 · 更新失败」。
+      return note.text;
     }
     return base + " · " + note.text;
+  }
+
+  // 静默刷新失败时缓存有多旧：页头只用最短写法（2 天 / 3 小时），越长越挤
+  function staleAgeLabel() {
+    var at = 0;
+    Object.keys(_dp.stale || {}).forEach(function (k) {
+      if (_dp.stale[k] && _dp.dsAt[k] && (!at || _dp.dsAt[k] < at)) at = _dp.dsAt[k];
+    });
+    if (!at) return "";
+    var ms = Date.now() - at;
+    if (ms < 0) return "";
+    var h = Math.floor(ms / 3600000);
+    if (h < 1) h = 1; // 不到 1 小时按 1 小时报：页头只放得下「缓存 N 小时」，不写“刚刚”
+    if (h < 24) return tc(h + " 小时", h + "h");
+    return tc(Math.floor(h / 24) + " 天", Math.floor(h / 24) + "d");
   }
 
   function clearNoteTimer() {
@@ -3047,11 +3078,32 @@
       }, REFRESH_NOTE_MS);
     }
   }
+  // 刷新失败但手里有旧数据：保留 _dp.d、记一条 stale，模块常驻降暗 + 页头常驻
+  // 「刷新失败 / 缓存 X · 更新失败」。下一次这一集成功才清（clearStale）。
+  function markStale(k, soft) {
+    // true = 手动刷新失败（降暗 + 红字）；"soft" = 静默刷新失败（只给灰字，
+    // 不打扰：用户没点刷新，弱网下每次冷开都整页变灰太吵）
+    _dp.stale[k] = soft ? "soft" : true;
+    // 手动刷新失败的文案由调用方统一写一次（「刷新失败」），这里只补静默那份
+    if (soft && (!_dp.refreshNote || !_dp.refreshNote.fail)) {
+      var age = staleAgeLabel();
+      setRefreshNote({
+        text: age
+          ? tc("缓存 " + age + " · 更新失败", age + " cache · update failed")
+          : tc("更新失败", "Update failed"),
+        fail: true, soft: true,
+      });
+    }
+  }
+  function clearStale(k) {
+    if (_dp.stale[k]) delete _dp.stale[k];
+  }
   // 失败后缀要留到恢复为止：模块内错误框被重试掉了，页头就不该还挂着「2/4 失败」
   function clearFailNoteIfRecovered() {
     if (!_dp.refreshNote || !_dp.refreshNote.fail) return;
     var anyErr = Object.keys(_dp.err || {}).some(function (k) { return !!_dp.err[k]; });
-    if (!anyErr) setRefreshNote(null);
+    var anyStale = Object.keys(_dp.stale || {}).some(function (k) { return !!_dp.stale[k]; });
+    if (!anyErr && !anyStale) setRefreshNote(null);
   }
 
   // ── 数据编排（渐进加载：每个数据集到达即重渲染）──────────────────────────
@@ -3105,6 +3157,8 @@
         _dp.d[k] = r; _dp.loading[k] = false;
         if (k === "latest") { _dp.progress = null; _dp.followSeq = null; }
         _dp.dsAt[k] = r.fetchedAt || 0;
+        // 这一集拿到新的了：撤掉降暗标记，全部撤完页头失败字样自然消失
+        clearStale(k);
         stampFetchedAt();
         if (k === "latest") { _dp.boxes = r.boxes || []; syncSourceSelect(); }
         // 本轮刷新记账要在 syncChrome 之前（afterDataset 里就会读进度和文案）
@@ -3118,11 +3172,21 @@
         // 一直停在旧数据 —— 后台确实写进了缓存，但当前页要重进才看得到。
         if (r.refresh) r.refresh.then(function (fresh) {
           // 期间点了刷新 / 重试就作废：那一轮有自己的 seq，别用旧的盖新的
-          if (!fresh || _dataSeq[k] !== seq) return;
+          if (_dataSeq[k] !== seq) return;
+          if (!fresh) {
+            // bgRefresh 失败会 resolve 成 null（不是异常）：缓存和数据都留着，这一块
+            // 压暗 + 页头「缓存 2 天 · 更新失败」，下一次成功自动撤（用户 2026-12-02）
+            markStale(k, true);
+            clearFailNoteIfRecovered();
+            syncChrome();
+            return;
+          }
           _dp.d[k] = fresh;
           // SWR 回填也是一次换数据：分组顺序跟着新数据重排
           if (k === "latest") _dp.followSeq = null;
           _dp.dsAt[k] = fresh.fetchedAt || _dp.dsAt[k] || 0;
+          clearStale(k);
+          clearFailNoteIfRecovered();
           stampFetchedAt();
           if (k === "latest") { _dp.boxes = fresh.boxes || []; syncSourceSelect(); }
           afterDataset(k);
@@ -3181,17 +3245,37 @@
     latest: 1, preview: 1, trending: 1, studios: 1, follow: 1,
     performers: 1, perfFilter: 1, studioFilter: 1,
   };
+  // 这一块里有数据集是「刷新失败、正在显示旧数据」：模块常驻降暗，直到成功
+  function moduleStale(mod) {
+    // 「热门」模块两套数据（近期 / 累计热度）共用一块：任一份是旧的就压暗，
+    // 不跟当前子 tab 走 —— 刷新失败时切子 tab 也不该有一半亮着
+    var deps = mod === "trending" ? ["trending", "popular"] : moduleDeps(mod);
+    for (var i = 0; i < deps.length; i++) if (_dp.stale[deps[i]] === true) return true;
+    return false;
+  }
+  function viewHasStale() {
+    var keys = viewDataKeys(_dp.view);
+    for (var i = 0; i < keys.length; i++) if (_dp.stale[keys[i]] === true) return true;
+    return false;
+  }
   function syncBusyMarks() {
     var c = _dp.refs.content;
     if (!c) return;
     var on = !!(_dp.refreshing && _dp.refreshPending);
+    var stale = viewHasStale();
     if (_dp.view !== "overview") {
       c.classList.toggle("is-refreshing", on && !!DATA_VIEWS[_dp.view]);
+      c.classList.toggle("is-stale", stale && !!DATA_VIEWS[_dp.view]);
       return;
     }
     c.classList.remove("is-refreshing");
+    c.classList.remove("is-stale");
     c.querySelectorAll(".ssd-dp-sec[data-mod]").forEach(function (s) {
-      s.classList.toggle("is-busy", on && moduleWaiting(s.getAttribute("data-mod")));
+      var mod = s.getAttribute("data-mod");
+      // is-busy 会带转圈图标，只能表示「加载中」；旧数据压暗单独用 is-stale，
+      // 否则失败后模块标题还在转，看着像永远没加载完
+      s.classList.toggle("is-busy", !!(on && moduleWaiting(mod)));
+      s.classList.toggle("is-stale", !!(stale && moduleStale(mod)));
     });
   }
 
@@ -8029,13 +8113,27 @@
       pollSettled(keys, function () {
         _dp.refreshing = false;
         _dp.refreshPending = null;
-        // 确实没拿到的：摘掉旧数据，模块换成「错误 + 重试」—— 留着旧数据的话
-        // 用户看到的全是旧的，却以为刚刷新过
-        var failed = 0;
-        keys.forEach(function (k) { if (_dp.err[k]) { failed++; delete _dp.d[k]; } });
+        // 没拿到的：有旧数据就留着、模块常驻降暗（用户 2026-12-02：失败后卡片应
+        // 一直是灰的，直到重开页面才清空）；没有旧数据才留错误框给重试。
+        // 以前直接 delete _dp.d[k]，但 DOM 不会当场重绘 —— 卡片还亮着能点，看着像
+        // 刚刷新过，切个视图又突然全空，两种错都在。
+        var failed = 0, restore = [];
+        keys.forEach(function (k) {
+          if (!_dp.err[k]) { clearStale(k); return; }
+          failed++;
+          if (_dp.d[k]) {
+            // 保留数据 + 清掉 err，任何后续重绘（搜索/切视图/翻页）都还画旧卡
+            markStale(k, false);
+            _dp.err[k] = null;
+            restore.push(k);
+          }
+        });
+        // 失败时模块已被换成错误框（afterDataset）：把保留数据的这几块重建成旧卡，
+        // 再统一由 syncBusyMarks 压成降暗态
+        if (restore.length && _dp.view === "overview") refreshModules(restore);
         if (failed) {
-          // 异常优先于新增数，且常驻到下一次全部成功（模块内错误框被重试掉时一并清）
-          setRefreshNote({ text: tc(failed + "/" + keys.length + " 失败", failed + "/" + keys.length + " failed"), fail: true });
+          // 异常优先于新增数，且常驻到下一次全部成功（各集成功落地时 clearStale）
+          setRefreshNote({ text: tc("刷新失败", "Refresh failed"), fail: true });
         } else if (hasOld) {
           var added = 0;
           ["latest", "trending", "studios"].forEach(function (k) {
@@ -8292,6 +8390,10 @@
     if (refs.updated) {
       refs.updated.textContent = statusText();
       refs.updated.setAttribute("aria-busy", _dp.refreshing ? "true" : "false");
+      // 手动刷新失败染红（常驻到下次成功）；静默失败只留灰字，别在弱网下天天报警
+      var rn = _dp.refreshNote;
+      refs.updated.classList.toggle("is-fail", !!(rn && rn.fail && !rn.soft));
+      refs.updated.classList.toggle("is-soft", !!(rn && rn.fail && rn.soft));
       // 悬停可核验：文案只说「刚刚」，到底几点刷的靠这行，用户怀疑没刷新时能自己查
       if (_dp.fetchedAt) {
         refs.updated.title = tc("上次刷新 " + fmtClock(_dp.fetchedAt), "Last refresh " + fmtClock(_dp.fetchedAt));

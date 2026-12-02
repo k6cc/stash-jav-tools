@@ -2418,10 +2418,17 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
 /* 刷新中：本模块的卡片降到半透明（标题行不降，图标在那转）。
    数据集落地时整块重建 → 新元素没有 is-busy，同时挂 ssd-sec-brighten 淡入回来。 */
 .ssd-dp-sec.is-busy > *:not(.ssd-dp-sec-head) { opacity: .5; }
+/* 刷新失败、显示旧数据：同样压暗，但不带转圈（is-busy 的图标只表示加载中） */
+.ssd-dp-sec.is-stale > *:not(.ssd-dp-sec-head) { opacity: .5; }
 @keyframes ssd-sec-brighten { from { opacity: .5; } }
 .ssd-dp-sec.ssd-sec-brighten > *:not(.ssd-dp-sec-head) { animation: ssd-sec-brighten .22s ease-out; }
 /* 钻取视图没有模块头，刷新中整片降暗 */
 .ssd-dp-content.is-refreshing > * { opacity: .5; transition: opacity .2s; }
+/* 刷新失败、正在显示旧数据：保持和「刷新中」一样的降暗，直到成功或重开页面
+   （用户 2026-12-02：失败后卡片一直是灰的才算说清楚这屏不是最新的） */
+.ssd-dp-content.is-stale > * { opacity: .5; }
+.ssd-dp-updated.is-fail { color: var(--sx-re-tx); }
+.ssd-dp-updated.is-soft { color: var(--sx-tx3); }
 
 @media (prefers-reduced-motion: reduce) {
   .ssd-dp-sec.is-busy .ssd-dp-sec-title::before { animation: none; }

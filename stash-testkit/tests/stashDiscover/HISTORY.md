@@ -369,3 +369,7 @@ v2.9.3 换了缓存落点与部分 UI 文案/类名后，`scripts/` 里有探针
   `follow.v1`（1264B）/`read.v1`（421B）字节数与内容一致，`meta-follow.json` mtime 不变，
   关注页仍「5 位关注 · 55 部未读」。
 
+
+**同日再追补（用户：时间放到时间窗口下拉右侧）**：`.ssd-dp-subtime` 去掉 `margin-left:auto`，
+改为紧跟 `ssd-range` 之后（`headrow` 的 `gap:12px` 提供间距），翻页仍由它自己的 `margin-left:auto` 贴最右。
+实测桌面 1310px：下拉右边界 350 → 时间 362，同一行；420px 窄屏仍同一行（下拉 171 → 时间 183），翻页换行后贴右。

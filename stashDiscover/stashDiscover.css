@@ -3327,6 +3327,16 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   margin: 4px 0 12px;
 }
 .ssd-dp-headrow > .ssd-dp-tabs { margin-bottom: 0; }
+/* 累计热度自己的更新时间（用户 2026-12-02）：只在子 tab 行右侧报它自己的时间，
+   不参与页头「更新时间」窗口。靠右推到翻页左侧，翻页贴最右。 */
+.ssd-dp-subtime {
+  font-size: 12px;
+  color: var(--sx-tx3);
+  white-space: nowrap;
+  margin-left: auto;
+  text-align: right;
+}
+.ssd-dp-subtime + .ssd-dp-headrow-pager { margin-left: 10px; }
 .ssd-dp-headrow-pager {
   display: flex;
   align-items: center;

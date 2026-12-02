@@ -834,6 +834,20 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
   （实测 40 条灌进去、清完又从镜像回来 10 条）。收尾要双边清：`SSD.dpMeta.put("ignore",{scenes:{},performers:{},trimmed:0})`
   **并** `localStorage.removeItem("SSD:dp:ignore.v1")`，最后核对 `meta-ignore.json` 的 `rev` 不再增长。
 - **断言写死默认值 → 假红/假绿**：默认排序取用户偏好（可能是 `title` 而非 `date-desc`），默认范围可能是
-  `since` 而非 `all`；缓存键版本也随 `CACHE_KEY_VER` 走（现 `popular.v6`）。探针应在进入前抓基线
+  `since` 而非 `all`；缓存键版本也随 `CACHE_KEY_VER` 走（现 `popular.v7`）。探针应在进入前抓基线
   （`startSort`、`prefs.popRange`），再断言「切回后等于基线」，别直接比对常量。同理，缓存已在 IDB，
   仍读 localStorage 的探针会拿到 `{}` 并「看起来通过」——这类假通过比失败更危险。
+
+## 页头「更新时间」的统计口径（2026-12-02）
+
+- **页头时间只统计主数据集，次级榜单不参与**：`viewDataKeys(view)` 会把 `popular` 一起返回，
+  而 `stampFetchedAt()` 原来对整批取 `Math.max` 写 `_dp.fetchedAt`；页头 `statusText()` 的唯一来源就是它。
+  结果：打开「热门 › 累计热度」（缓存未命中时）整页变「刚刚更新」，回到主视图因只进不退而挂着新时间，
+  重进插件又按主数据缓存重算回旧时间——同一份数据出现三种时间。修法是 `SECONDARY_DATASETS` 白名单过滤，
+  新增次级数据集时必须在 `stampFetchedAt` 和 `bootPendingCount` 两处同时登记，否则一样会污染页头。
+- **首屏「加载中 n/N」也要排除次级数据集**：否则进累计热度会先闪一下「加载中 0/1」再跳回时间文案，
+  看起来像页头在动。加载反馈应交由内容区自己的骨架。
+- **「删缓存」不等于「会重查」**：`_dp.d.popular` 留在内存里，删 IDB 键后切一次子 tab 仍直接渲染旧数据、
+  0 请求。要逼真查询必须**删键 + reload 页面**；反过来，验证「命中缓存不查源站」时也别只看 IDB 有没有键，
+  要在页面注入 `window.fetch` 计数（`Network.requestWillBeSent` 里按 `postData` 匹配 POPULARITY 会漏）。
+

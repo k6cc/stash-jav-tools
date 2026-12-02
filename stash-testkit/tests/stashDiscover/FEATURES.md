@@ -265,5 +265,8 @@ pathname 没变，Stash 路由认为没动，卡片 DOM 不重建。
   在本视图无在途、无错误时才并进 `_dp.fetchedAt`。所以「刚刚更新」出现时卡片已经在了。
 - **换源 / 改窗口 / 重置设置**走 `resetDataState()`：数据、时间、首屏记账一起清，页头不会挂着
   上一轮时间。
+- **页头时间只算主数据集**（`SECONDARY_DATASETS`，目前只有 `popular`）：累计热度自己的更新时间
+  写在子 tab 行右侧 `.ssd-dp-subtime`（纯文字 `relTime`，无前缀、无独立刷新按钮，切范围即手动刷新），
+  也不计入首屏「加载中 n/N」。停在累计热度时页头保持主数据时间不变。
 - 验法：`clear_plugin_cache.js` → `probe_cold_start_status.js`（应看到 加载中 1/4 → … →
   刚刚更新，且模块全亮后才出现时间）；请求数用 `probe_cold_start_reqs.js`。

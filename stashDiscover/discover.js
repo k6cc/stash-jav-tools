@@ -1761,7 +1761,16 @@
       rangeSel.title = tc("发行时间（热度仍按全时段的匹配人数排）",
         "Released (popularity still counts all-time matches)");
     }
-    return [row, range];
+    var out = [row, range];
+    // 累计热度自己的更新时间：跟它自己的数据走，不进页头（用户 2026-12-02）。
+    // 每分钟由 syncSubTime() 按 data-at 重算，不需要重画整页。
+    var pop = _dp.d.popular;
+    if (pop && pop.fetchedAt) {
+      var tm = el("span", "ssd-dp-subtime", relTime(pop.fetchedAt));
+      tm.setAttribute("data-at", String(pop.fetchedAt));
+      out.push(tm);
+    }
+    return out;
   }
 
   // §4.6 工作室管线
@@ -2930,6 +2939,9 @@
     return n;
   }
 
+  // 次级数据集：只在它自己的位置报更新时间，不进页头「更新时间」窗口
+  // （用户 2026-12-02：累计热度独立查询、独立更新，别把整页伪装成刚更新）
+  var SECONDARY_DATASETS = { popular: 1 };
   // 首屏加载态（用户 2026-12-02）：刷新那套只对手动刷新生效，首屏/切视图必须另记一笔，
   // 否则冷启动十几秒页头什么也不写（relTime(0) 是空串）。这里只数「当前视图依赖」。
   function bootMark(k) {
@@ -2942,7 +2954,11 @@
   function bootDone(k) {
     if (_dp.booting[k]) delete _dp.booting[k];
   }
-  function bootPendingCount() { return Object.keys(_dp.booting || {}).length; }
+  // 次级数据集（累计热度）不计入页头「加载中 n/N」：它在内容区有自己的骨架，
+  // 拉它不该让整页状态跳动（用户 2026-12-02：独立查询、独立更新）
+  function bootPendingCount() {
+    return Object.keys(_dp.booting || {}).filter(function (k) { return !SECONDARY_DATASETS[k]; }).length;
+  }
   // 清数据重取（换源 / 改窗口 / 重置设置）：时间戳和首屏记账一起清，
   // 否则页头会挂着上一轮的时间，新请求也不计入「加载中 n/N」
   function resetDataState() {
@@ -2964,7 +2980,9 @@
   // 页头时间只在「这页依赖全部成功落地」时才前进：以前 Math.max 任一数据集落地就盖章，
   // 会出现「刚刚更新」挂着、主场景卡还在骨架（用户 2026-12-02 实测 2s 盖章 / 6.1s 才有卡）
   function stampFetchedAt() {
-    var keys = viewDataKeys(_dp.view);
+    var all = viewDataKeys(_dp.view);
+    var keys = all.filter(function (k) { return !SECONDARY_DATASETS[k]; });
+    // 这一页只有次级榜单（热门 › 累计热度）：页头保持主数据时间，不动
     if (!keys.length) return;
     var pending = keys.some(function (k) { return !!_dp.loading[k]; });
     var anyErr = keys.some(function (k) { return !!_dp.err[k]; });
@@ -2972,6 +2990,15 @@
     var at = 0;
     keys.forEach(function (k) { at = Math.max(at, _dp.dsAt[k] || 0); });
     if (at) _dp.fetchedAt = Math.max(_dp.fetchedAt, at);
+  }
+
+  // 累计热度自己的更新时间：节点上是 data-at，按它重算「刚刚 / N 分钟前」。
+  // 页头时间不参与（见 SECONDARY_DATASETS），这里只更新子 tab 行右侧那一个节点。
+  function syncSubTime() {
+    var n = document.querySelector(".ssd-dp-subtime");
+    if (!n) return;
+    var at = Number(n.getAttribute("data-at") || 0);
+    if (at) n.textContent = relTime(at);
   }
 
   // 页头状态文字的唯一出口：syncChrome 与每分钟的相对时间定时器都走它，
@@ -8185,6 +8212,8 @@
     // 刚建出来的模块要补刷新态：syncChrome 跑在 renderContent 之前，那时还没有
     // 这些节点（刷新中切回总览，会看到模块全亮着却写着「更新中」）
     syncBusyMarks();
+    // 子 tab 行右侧的「累计热度更新时间」跟内容一起重建，这里补一次
+    syncSubTime();
   }
 
   // follow tab 红点：原实现只在「有事件到达」时挂/摘，页面重建 tabs 或事件
@@ -8463,6 +8492,7 @@
     // 直接写 relTime 会把「+3 / 2 个失败」抹掉）
     setInterval(function () {
       if (_dp.refs.updated) _dp.refs.updated.textContent = statusText();
+      syncSubTime();
     }, 60000);
   }
 

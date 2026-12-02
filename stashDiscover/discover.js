@@ -1682,6 +1682,16 @@
   function popSortLocked() {
     return _dp.view === "trending" && trendSub() === "popular";
   }
+  // 预告默认「发布日期升序」（用户 2026-12-02）：只在本次页面会话内生效，
+  // 用户切排序后保留到重开页面 —— 不写偏好（prefs.sort 仍只代表其他视图）。
+  function previewActive() {
+    return _dp.view === "latest" && latestSub() === "preview";
+  }
+  function effectiveSort() {
+    if (popSortLocked()) return "hot";
+    if (previewActive()) return _dp.previewSort || "date-asc";
+    return _dp.sort || "date-desc";
+  }
   // 累计热度期间把排序钉在「原榜顺序」：榜单位次就是它的语义，按日期/标题重排
   // 就不再是榜。进入时记住用户原来的选择，离开（切子 tab 或切视图）即还原。
   // 只动会话内的 _dp.sort，不写偏好 —— 那是用户对「最新发布」等视图的选择
@@ -1703,7 +1713,7 @@
     var sel = _dp.refs.sort;
     if (!sel) return;
     var locked = popSortLocked();
-    var want = _dp.sort || "date-desc";
+    var want = effectiveSort();
     if (sel.value !== want) sel.value = want;
     sel.disabled = locked;
     sel.title = locked
@@ -1984,6 +1994,7 @@
     progress: null,   // latest 拉取进度 {done,total}（4a，仅加载态文案）
     fetchedAt: 0,     // 数据集最新 fetchedAt（页头相对时间）
     search: "", page: 1,
+    previewSort: "date-asc", // 预告的会话内排序（重开页面回到发布日期升序）
     // 标签筛选（K1）：与搜索框同口径，只筛本地已拉到的数据；tagBase 是
     // 「搜索排序之后、标签之前」的那批，标签面板拿它算每个标签的条数
     tags: null,       // TF.newRules()：inc/exc/all
@@ -4779,7 +4790,7 @@
     // 掉到第二行 —— 正是「不够才换行」。
     var prefs = dpPrefs();
     // 累计热度锁定「原榜顺序」：榜单位次就是语义（syncPopSort 会分别记住/还原）
-    var sort = popSortLocked() ? "hot" : (_dp.sort || cfg.sort);
+    var sort = effectiveSort();
     var perPage = toNum(prefs.perPage, 24);
     var all = sortItems(filterItems(cfg.items(ds)), sort);
     // 搜索时不分页（用户 2026-11-29）：命中散落在各页，翻页只会让人以为
@@ -7581,7 +7592,7 @@
     reset.type = "button";
     reset.addEventListener("click", function () {
       try { localStorage.removeItem(LS_PREFIX + "prefs"); } catch (_) {}
-      _dp.sort = "date-desc"; _dp.page = 1;
+      _dp.sort = "date-desc"; _dp.previewSort = "date-asc"; _dp.page = 1;
       resetDataState();
       if (_dp.refs.sort) _dp.refs.sort.value = "date-desc";
       if (_dp.refs.perPage) _dp.refs.perPage.value = "24";
@@ -7844,11 +7855,13 @@
       op.textContent = o[1];
       refs.sort.appendChild(op);
     });
-    refs.sort.value = _dp.sort || "date-desc";
+    refs.sort.value = effectiveSort();
     refs.sort.addEventListener("change", function () {
-      _dp.sort = refs.sort.value;
+      var v = refs.sort.value;
+      // 预告的排序只活在本次会话：不写偏好，重开页面回到发布日期升序
+      if (previewActive()) _dp.previewSort = v;
+      else { _dp.sort = v; dpSetPrefs({ sort: v }); }
       _dp.page = 1;
-      dpSetPrefs({ sort: _dp.sort });
       render();
     });
     tools.appendChild(refs.sort);

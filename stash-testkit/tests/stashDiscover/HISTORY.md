@@ -437,3 +437,7 @@ v2.9.3 换了缓存落点与部分 UI 文案/类名后，`scripts/` 里有探针
 经用户确认为预期，未动。
 
 **发版 v2.9.6（2026-12-02，用户确认）**：版本号只动 stashDiscover.yml / stashDiscover.js / 根 README 表 / 插件 README 头部；插件 README 补「缓存与刷新失败」一节，权限与设置项未变。
+
+### 最新-预告默认日期升序（2026-12-02）
+
+用户：预告默认「发布日期升序」，可改，刷新网页后回到升序。实现为会话级 _dp.previewSort（初值 date-asc）：预告子 tab 的排序不写 prefs.sort，离开/切子 tab 保留本次选择，重开页面重置；ffectiveSort() 统一给渲染与下拉取值，已发布仍用原偏好。实测：进预告 date-asc、首卡 2026-12-03；改 date-desc 首卡 2026-12-29 且 prefs.sort 未变；重载后回 date-asc；切已发布仍为原 title 排序。

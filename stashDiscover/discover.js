@@ -3043,7 +3043,7 @@
     if (!live) return base;
     if (note.fail) {
       // 失败文案保持极短：页头一行不换行，窄屏也别把刷新按钮挤走（用户 2026-12-02）。
-      // 手动刷新失败 = 「刷新失败」；静默刷新失败 = 「缓存 2 天 · 更新失败」。
+      // 手动刷新失败 = 「刷新失败」；静默刷新失败 = 「2 天前快照 · 更新失败」。
       return note.text;
     }
     return base + " · " + note.text;
@@ -3059,7 +3059,7 @@
     var ms = Date.now() - at;
     if (ms < 0) return "";
     var h = Math.floor(ms / 3600000);
-    if (h < 1) h = 1; // 不到 1 小时按 1 小时报：页头只放得下「缓存 N 小时」，不写“刚刚”
+    if (h < 1) h = 1; // 不到 1 小时按 1 小时报：页头只放得下「N 小时前快照」，不写“刚刚”
     if (h < 24) return tc(h + " 小时", h + "h");
     return tc(Math.floor(h / 24) + " 天", Math.floor(h / 24) + "d");
   }
@@ -3079,7 +3079,7 @@
     }
   }
   // 刷新失败但手里有旧数据：保留 _dp.d、记一条 stale，模块常驻降暗 + 页头常驻
-  // 「刷新失败 / 缓存 X · 更新失败」。下一次这一集成功才清（clearStale）。
+  // 「刷新失败 / X 前快照 · 更新失败」。下一次这一集成功才清（clearStale）。
   function markStale(k, soft) {
     // true = 手动刷新失败（降暗 + 红字）；"soft" = 静默刷新失败（只给灰字，
     // 不打扰：用户没点刷新，弱网下每次冷开都整页变灰太吵）
@@ -3089,7 +3089,7 @@
       var age = staleAgeLabel();
       setRefreshNote({
         text: age
-          ? tc("缓存 " + age + " · 更新失败", age + " cache · update failed")
+          ? tc(age + "前快照 · 更新失败", age + "-old snapshot · update failed")
           : tc("更新失败", "Update failed"),
         fail: true, soft: true,
       });
@@ -3175,7 +3175,7 @@
           if (_dataSeq[k] !== seq) return;
           if (!fresh) {
             // bgRefresh 失败会 resolve 成 null（不是异常）：缓存和数据都留着，这一块
-            // 压暗 + 页头「缓存 2 天 · 更新失败」，下一次成功自动撤（用户 2026-12-02）
+            // 压暗 + 页头「2 天前快照 · 更新失败」，下一次成功自动撤（用户 2026-12-02）
             markStale(k, true);
             clearFailNoteIfRecovered();
             syncChrome();

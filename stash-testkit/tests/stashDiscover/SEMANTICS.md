@@ -250,14 +250,14 @@ country/birthdate/gender`），每个都有明确的读取点（卡片 / 弹窗 
 | 缓存 | 开刷即 `cacheInvalidate` 清源缓存（预期） | 不清，最长留 7 天 |
 | 旧数据 | **保留** `_dp.d[k]`，清掉 `err[k]` | 保留 |
 | 画面 | 模块 `is-stale` 常驻 `.5`（无转圈，`is-busy` 只表示加载中） | 不降暗，怕弱网每次冷开都像故障 |
-| 页头 | 红字「刷新失败」，常驻到全部成功 | 灰字「缓存 6 天 · 更新失败」，下一次成功撤 |
+| 页头 | 红字「刷新失败」，常驻到全部成功 | 灰字「6 天前快照 · 更新失败」，下一次成功撤 |
 | 重开页面 | 缓存已清 → 无卡、错误框 | 缓存还在 → 旧卡照常出 |
 
 - 状态位：`_dp.stale[k]`，`true` = 手动失败（降暗 + 红字），`"soft"` = 静默失败（只灰字）。
   每集成功（`ensureData` then / SWR 回填）`clearStale(k)`，全部清完页头恢复。
 - 真·没数据的失败仍走错误框 + `N/M 失败`（`finishBoot`/`doRefresh` 只在 `! _dp.d[k]` 时计 blank）。
-- 文案必须极短且单行：`缓存 6 天 · 更新失败` / `6d cache · update failed`、`刷新失败` / `Refresh failed`；
-  `.ssd-dp-updated` 已 `white-space: nowrap`，实测 320px 窄屏仍单行（中文 112px、英文 131px，头部 274px）。
+- 文案必须极短且单行：`6 天前快照 · 更新失败` / `6d-old snapshot · update failed`、`刷新失败` / `Refresh failed`；
+  `.ssd-dp-updated` 已 `white-space: nowrap`，实测 320px 窄屏仍单行（中文 120px、英文 169px，头部 259px）。
 
 ## 缓存过期后的首屏与页头时间（2026-11-15 实测）
 

@@ -277,9 +277,13 @@ pathname 没变，Stash 路由认为没动，卡片 DOM 不重建。
 ## 设置跨设备（`meta-prefs.json`，2026-12-02）
 
 - **存哪儿**：`plugin-data/stashDiscover/meta-prefs.json`，`data = { prefs, import:{scene,performer}, notify }`。
-  `prefs` 是发现页设置的全集（查询源 / 回看窗口 / 排序 / 每页 / 模块 / 角标 / 筛选 / Whisparr 档案…），
   `import` 是入库默认字段两个袋子，`notify` 是导航角标总闸。
   忽略 / 关注 / 性别 / 已读仍各自一份 —— 忽略能到几百 KB，关注只有几 KB，合在一起会让每次点关注重传整包。
+- **同步哪些（白名单，用户 2026-12-02 明确）**：`source`（查询源）、`recentDays`（回看窗口）、
+  `notifyPreviewScenes`（预告计入提醒）、`whisparrProfile`（推送质量档案），加 `import` 与 `notify`。
+- **不同步**：角标位置 / 总览与列表上限 / 总览模块（那是「这台设备怎么看」，搬过去只会打乱另一端布局）；
+  排序 / 每页 / 视图模式 / 子 tab 这类视图状态同理；筛选（标签按钮、入库问标签）低频，也一并留在本机；
+  `genderFilter` 走 `meta-gender.json`，两头写必打架。
 - **读**：`sync()` 一次，服务器有就以服务器为准，写进 localStorage 镜像（`SSD:dp:prefs` / `SSD:dp:import.v1` / `SSD:dp:notify`）。
   页面挂载等它（最多 4s）；列表过滤、取数仍走同步读。
 - **写**：本机镜像先落（即时生效）→ 200ms 合并 → 整份上传。值没变不传（重进页面 rev 不自增）。

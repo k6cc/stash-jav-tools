@@ -394,3 +394,9 @@ v2.9.3 换了缓存落点与部分 UI 文案/类名后，`scripts/` 里有探针
 再制造 rev 落后并改 `recentDays=60` → 服务器同时保留对方的 `perPage=12` 与本次的 60；
 清空 localStorage 的 `prefs/import/notify` 三键重载 → 全部从服务器恢复（`director=false`、`notify=0` 也在）。
 重进页面 rev 不再自增；连续改两次回看窗口只产生一次写（最终值 64）。
+
+**同日收窄（用户：角标/上限/总览模块没说同步，筛选无所谓）**：改成白名单，只同步
+`source` / `recentDays` / `notifyPreviewScenes` / `whisparrProfile` + `import` + `notify`；
+角标位置、总览与列表上限、总览模块、排序/每页/视图模式、筛选全部留在本机。
+上传与采纳都按白名单裁剪，旧文件里多出来的键会在下一次写时自动消失。
+实测：改角标位置/每页/模块 → 服务端 rev 不动；改回看窗口 → 文件里只剩四个 prefs 键。

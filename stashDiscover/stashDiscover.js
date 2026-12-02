@@ -12389,15 +12389,19 @@
   };
 
   // ─── 发现页设置跨设备（plugin-data/stashDiscover/meta-prefs.json）─────────
-  // 2026-12-02（用户）：入库默认字段 / 通用 / 筛选 / 角标 / 上限 / 模块 /
-  // Whisparr 档案 / 通知开关以前只在本机 localStorage —— 换设备、换浏览器就回到
-  // 默认。合成一份文档：
+  // 2026-12-02（用户）：入库默认字段 / 通用 / Whisparr 档案以前只在本机
+  // localStorage —— 换设备、换浏览器就回到默认。合成一份文档：
   //   { prefs: {...}, import: {scene, performer}, notify: bool }
   // 关注 / 忽略 / 性别 / 已读各有自己的文件（体积与写入频率差太多），这里只管设置。
   // 口径与那几份一致：服务器为准，本地只当镜像（列表过滤每帧都要同步读）；
   // 写 = 本地先落（即时反馈）+ 服务器整份写；rev 落后说明别的设备先改过 → 拉最新、
   // 把这次改的字段盖回去再写一次。仍失败就 toast，不静默。
-  // genderFilter 不进来：性别偏好单独在 meta-gender.json，两头写必然打架。
+  // 只同步这几项（用户 2026-12-02 明确，角标/上限/模块不要跨设备）：
+  //   通用 → 查询源 / 回看窗口 / 通知总闸 / 预告计入提醒
+  //   Whisparr → 推送质量档案
+  // 角标位置、总览与列表上限、总览模块、每页/排序/视图模式都是「这台设备的看法」，
+  // 搬过去只会打乱另一端的布局；genderFilter 归 meta-gender.json，两头写必然打架。
+  var SHARED_PREF_KEYS = { source: 1, recentDays: 1, notifyPreviewScenes: 1, whisparrProfile: 1 };
   var _sharedPrefs = { ready: null, pending: null, busy: false, timer: 0, warned: false };
 
   function sharedPrefsRead() {
@@ -12414,8 +12418,10 @@
     try { return localStorage.getItem(DP_NOTIFY_KEY) !== "0"; } catch (_) { return true; }
   }
   function sharedDocNow() {
-    var p = sharedPrefsRead();
-    delete p.genderFilter;
+    var src = sharedPrefsRead(), p = {};
+    Object.keys(src).forEach(function (k) {
+      if (SHARED_PREF_KEYS[k]) p[k] = src[k];
+    });
     return { prefs: p, import: dpImport.get(), notify: sharedNotifyOn() };
   }
 
@@ -12433,11 +12439,11 @@
         delete p.skipPreviewNotify;
       }
       Object.keys(doc.prefs).forEach(function (k) {
-        if (k === "genderFilter") return;
+        if (!SHARED_PREF_KEYS[k]) return;   // 白名单外的一律不认（含 genderFilter / 旧文件里的角标、上限）
         p[k] = doc.prefs[k];
       });
-      // 本地镜像里保留 genderFilter：同步读的调用方（性别过滤/设置回显）要用，
-      // 它由 meta-gender 维护；只在上传的 doc 里剔掉（见 sharedDocNow）。
+      // 本地镜像继续保留白名单外的键（genderFilter、角标、上限…）：那些是本机的
+      // 看法，服务器那份不管它们；只在上传的 doc 里按白名单裁剪（见 sharedDocNow）。
       if (JSON.stringify(p) !== before) { sharedPrefsWrite(p); changed = true; }
     }
     if (doc.import && typeof doc.import === "object") {
@@ -12462,7 +12468,7 @@
 
   function sharedMerge(dst, src) {
     if (src.prefs) Object.keys(src.prefs).forEach(function (k) {
-      if (k === "genderFilter") return;   // 性别偏好走 meta-gender，不在这份里两头写
+      if (!SHARED_PREF_KEYS[k]) return;   // 角标/上限/模块/视图状态不跨设备
       dst.prefs[k] = src.prefs[k];
     });
     if (src.import) Object.keys(src.import).forEach(function (k) { dst.import[k] = src.import[k]; });
@@ -12475,6 +12481,11 @@
     if (!patch) return;
     var p = _sharedPrefs.pending || { prefs: {}, import: {}, notify: null };
     sharedMerge(p, patch);
+    // 白名单把这一批全滤掉了（只改了角标/上限/模块/视图状态）→ 根本不用上传，
+    // 否则 rev 会为一次「本机看法」白白 +1
+    if (!Object.keys(p.prefs).length && !Object.keys(p.import).length && typeof p.notify !== "boolean") {
+      return;
+    }
     _sharedPrefs.pending = p;
     clearTimeout(_sharedPrefs.timer);
     _sharedPrefs.timer = setTimeout(function () { sharedPrefsFlush(0); }, 200);
@@ -12498,7 +12509,8 @@
     // 但 notify 这类单独 key 的也允许只传 patch（测试入口 / 将来的调用方）
     var doc = sharedDocNow();
     if (patch.prefs) Object.keys(patch.prefs).forEach(function (k) {
-      if (k !== "genderFilter") doc.prefs[k] = patch.prefs[k];
+      if (!SHARED_PREF_KEYS[k]) return;
+      doc.prefs[k] = patch.prefs[k];
     });
     if (patch.import) Object.keys(patch.import).forEach(function (k) { doc.import[k] = patch.import[k]; });
     if (typeof patch.notify === "boolean") doc.notify = patch.notify;
@@ -12524,7 +12536,10 @@
           notify: typeof patch.notify === "boolean" ? patch.notify
                 : (typeof srv.notify === "boolean" ? srv.notify : sharedNotifyOn()),
         };
-        delete merged.prefs.genderFilter;   // 同上：性别偏好单独一份
+        delete merged.prefs.genderFilter;   // 性别偏好单独一份
+        Object.keys(merged.prefs).forEach(function (k) {
+          if (!SHARED_PREF_KEYS[k]) delete merged.prefs[k];   // 旧文件带来的角标/上限等，不回写
+        });
         sharedPrefsAdopt(merged);
         if (attempt >= 1) {
           _sharedPrefs.busy = false;

@@ -120,6 +120,7 @@ MSYS_NO_PATHCONV=1 python stash_dev.py eval \
 | 脚本 | 验什么 | 会写数据吗 |
 |---|---|---|
 | `clear_plugin_cache.js` | 冷启动第一步：清 IndexedDB `ssdDiscoverCache` 全部 store + localStorage 里遗留的 `SSD:dp:*:*.v5/v6`、`binge.source.*`；不动 prefs / 关注 / 已读 | 只清数据缓存 |
+| `measure_home_timeline.py` | 首页查询链路实测（cold / reload / tab / click 四种模式）：注入 fetch 钩子记录每条 `/graphql` 的起止、耗时、批参数（perf / per_page / page / sort / date）与源站，同时每 0.5s 采页头文案与卡片数。cold 会清数据缓存 | 只清数据缓存（cold 模式） |
 | `probe_cold_start_status.js` | 冷启动时间线：每 400ms 采一次「页头状态文案 vs 6 个总览模块（okN/skel/ERR/empty）」，只记变化。用来抓「首屏十几秒页头空白」和「页头已说刚刚更新、latest 还是骨架」 | 否 |
 | `probe_cold_start_reqs.js` | 冷启动请求账：40s 内 `/graphql` 与插件后端次数、按查询名聚合、首末时间。正常约 6 次 `/graphql`（configuration / stats / runPluginOperation / queryScenes×每个 box） | 否，只包 `fetch` |
 

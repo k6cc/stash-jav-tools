@@ -589,11 +589,41 @@
   // 配额被它们吃满时，用户的设置就存不进去（§F7 那个「本地存储已满」提示）。
   // 判据直接复用 sweepOrphanCaches（只认 <host>:<family>.vN 五个家族 —— 场景四族
   // 加 coAvatar，且只保留当前键版本）—— 早先这里用 /\.v[123]$/ 图省事，会把
-  // owned.v1 / linked.v1 / follow.v1 / unread.v1 / poll.v1 / trendingPerf.v1 这些
-  // 用户数据一起删掉。
+  // owned.v1 / linked.v1 / follow.v1 / unread.v1 / poll.v1 这些是用户数据与页面
+  // 状态（后两条还要同步读），不在这套版本清扫的范围内（2026-12-02 起 owned /
+  // linked / trendingPerf / coAvatar 都在 IDB，但键名不变，清扫逻辑照旧只认家族名）。
   function purgeOldCacheVersions() {
     var r = sweepOrphanCaches();
     if (r.removed) console.info("[SSD] cache: dropped " + r.removed + " pre-v" + CACHE_KEY_VER + " key(s)");
+  }
+
+  // 小对象缓存搬到 IDB 之后的一次性清扫：还留在 localStorage 里的
+  // owned.v1 / linked.v1 / trendingPerf.* / coAvatar.vN 全部搬进 IDB 再删旧键。
+  // 只在启动跑一次；搬不进的（坏 JSON）原样留着，由各自的读取路径兜底。
+  function migrateSmallCaches() {
+    var list = [];
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (!k || k.indexOf(LS_PREFIX) !== 0) continue;
+        var m = /^(.+):(owned\.v1|linked\.v1|trendingPerf\..+|coAvatar\.v\d+)$/
+          .exec(k.slice(LS_PREFIX.length));
+        if (!m) continue;
+        var raw = localStorage.getItem(k);
+        if (!raw) continue;
+        var obj = null;
+        try { obj = JSON.parse(raw); } catch (_) { continue; }
+        if (!obj || typeof obj !== "object") continue;
+        list.push({ key: k, host: m[1], family: m[2].split(".")[0], obj: obj });
+      }
+    } catch (_) { return; }
+    if (!list.length) return;
+    Promise.all(list.map(function (it) {
+      return idbJsonPut(it.key, it.host, it.family, it.obj);
+    })).then(function (rs) {
+      var n = rs.filter(Boolean).length;
+      if (n) console.info("[SSD] cache: migrated " + n + " small localStorage entr" + (n === 1 ? "y" : "ies") + " into IndexedDB");
+    }).catch(function () {});
   }
 
   // 读时 shape 校验（§14.1 学 binge）：坏数据当缓存未命中，比抛异常炸整页好。
@@ -826,6 +856,52 @@
     return idbTx("readonly", function (os) { return os.getAll(); })
       .then(function (r) { return (r && Array.isArray(r.value)) ? r.value : []; })
       .catch(function () { return []; });
+  }
+
+  // ── 通用「小对象缓存」读写（2026-12-02）──────────────────────────────────
+  // 场景/热门/工作室那几族走 buildCachePayload 的投影结构；共演头像、入库键集合、
+  // 库内演员快照、热门演员榜只是「一份带 fetchedAt 的 JSON」。它们原先散在
+  // localStorage（占配额、写的时候同步序列化大对象），现在统一进同一个 IDB store：
+  // 键沿用旧键名，第一次读到旧 localStorage 键就顺手搬进来并删掉，读不到就照常重取。
+  // 过期判据仍是各自的 TTL；坏 JSON 当未命中并把那条记录删掉。
+  function idbJsonGet(key, maxAge, host, family) {
+    var legacy = function () {
+      var raw;
+      try { raw = localStorage.getItem(key); } catch (_) { return null; }
+      if (!raw) return null;
+      var e;
+      try { e = JSON.parse(raw); } catch (err) { purgeBadKey(key, raw, "json"); return null; }
+      return (e && e.fetchedAt && Date.now() - e.fetchedAt < maxAge) ? e : null;
+    };
+    return idbOpen().then(function (db) {
+      if (!db) return legacy();          // IDB 被禁用：退回迁移前的行为
+      return idbGet(key).then(function (rec) {
+        if (rec && rec.payload) {
+          var textP = rec.gz ? gzInflate(rec.payload) : Promise.resolve(String(rec.payload));
+          return textP.then(function (text) {
+            var e = JSON.parse(text);
+            return (e && e.fetchedAt && Date.now() - e.fetchedAt < maxAge) ? e : null;
+          }).catch(function () { idbDelete(key); return null; });
+        }
+        var e = legacy();
+        if (e) idbJsonPut(key, host, family, e);
+        return e;
+      });
+    }).catch(legacy);
+  }
+
+  function idbJsonPut(key, host, family, obj) {
+    var text = JSON.stringify(obj);
+    return gzDeflate(text).then(function (buf) {
+      return idbPut({ key: key, host: host || "", family: family || "",
+                      at: (obj && obj.fetchedAt) || Date.now(),
+                      bytes: buf ? buf.byteLength : text.length, gz: !!buf,
+                      payload: buf || text });
+    }).then(function (ok) {
+      // 搬完就把 localStorage 那份删掉，免得下次启动又搬一遍
+      if (ok) { try { localStorage.removeItem(key); } catch (_) {} }
+      return ok;
+    }).catch(function () { return false; });
   }
 
   // gzip：不支持就返回 null，由调用方存原文（不是失败，只是不压）
@@ -1240,7 +1316,9 @@
 
   // 本地快照拆两条键：owned（入库键集合）随库规模线性长，是「写不下」的那一份；
   // linked（库内演员）小且变化慢。拆开后大的写失败不连累小的，也能各自设 TTL。
-  // 预算：该源 localStorage 实测 5,109,375 字符，其余缓存还要占，各留 1.2M。
+  // 2026-12-02 起两条都进 IndexedDB（同一 store、键名不变）：owned 那种百万字符级
+  // 的 JSON 再走 localStorage 会占配额、每次写还在主线程上同步序列化一遍。
+  // 预算常量保留给日志口径（超过就说明这份快照异常大），不再拒写。
   var LOCAL_OWNED_TTL_MS = 10 * 60 * 1000;
   var LOCAL_LINKED_TTL_MS = 60 * 60 * 1000;
   var LOCAL_OWNED_BUDGET = 1200000;
@@ -1254,83 +1332,78 @@
     try { return JSON.parse(raw); } catch (err) { purgeBadKey(key, raw, "local snapshot"); return null; }
   }
 
-  function lsReadFresh(key, ttl) {
-    var e = lsRead(key);
-    return e && e.fetchedAt && (Date.now() - e.fetchedAt) < ttl ? e : null;
-  }
-
-  // 写失败（超预算 / 配额满）必须出声：症状是「每次打开都重跑全量本地查询」，
-  // 没有任何提示的话只能靠猜。同一条键一个会话只报一次，别刷屏。
-  function lsWrite(key, payload, budget, label) {
-    var chars = payload.length;
-    if (chars > budget) {
-      if (!_localWarned[label]) {
-        _localWarned[label] = true;
-        console.warn("[SSD] " + label + " skipped:", chars, "chars > budget", budget);
-      }
-      return false;
-    }
-    try {
-      localStorage.setItem(key, payload);
-      return true;
-    } catch (e) {
-      if (!_localWarned[label]) {
-        _localWarned[label] = true;
-        console.warn("[SSD] " + label + " write failed:", chars, "chars,", (e && e.name) || e);
-      }
-      return false;
-    }
-  }
-
   function localKey(host, name) { return LS_PREFIX + host + ":" + name; }
 
+  // 写失败必须出声：症状是「每次打开都重跑全量本地查询」，没有提示只能靠猜。
+  // 同一条键一个会话只报一次，别刷屏。
+  function warnOnce(label, msg, extra) {
+    if (_localWarned[label]) return;
+    _localWarned[label] = true;
+    console.warn("[SSD] " + label + " " + msg, extra);
+  }
+
   function cacheWriteOwned(host, ownedKeys, at) {
-    lsWrite(localKey(host, "owned.v1"),
-      JSON.stringify({ fetchedAt: at || Date.now(), keys: ownedKeys }), LOCAL_OWNED_BUDGET, "owned.v1");
+    var body = { fetchedAt: at || Date.now(), keys: ownedKeys };
+    var chars = 0;
+    try { chars = JSON.stringify(body).length; } catch (_) {}
+    if (chars > LOCAL_OWNED_BUDGET) warnOnce("owned.v1", "oversized:", chars + " chars");
+    return idbJsonPut(localKey(host, "owned.v1"), host, "owned", body);
   }
 
   function cacheWriteLinked(host, linked, at) {
-    lsWrite(localKey(host, "linked.v1"),
-      JSON.stringify({ fetchedAt: at || Date.now(), performers: linked }), LOCAL_LINKED_BUDGET, "linked.v1");
+    var body = { fetchedAt: at || Date.now(), performers: linked };
+    var chars = 0;
+    try { chars = JSON.stringify(body).length; } catch (_) {}
+    if (chars > LOCAL_LINKED_BUDGET) warnOnce("linked.v1", "oversized:", chars + " chars");
+    return idbJsonPut(localKey(host, "linked.v1"), host, "linked", body);
   }
 
   // 旧版单键 local.v1（linked + ownedKeys 合在一起）→ 拆成两条，然后删掉旧键。
-  // 不清掉的话它会一直白占配额，且不会被 scanOrphans 认领（那是缓存键的白名单）。
+  // 读的时候顺手迁：两份都进 IDB，旧键删掉（它既占配额，也不在缓存键白名单里）。
   function migrateLocalV1(host) {
     var old = lsRead(localKey(host, "local.v1"));
-    if (!old) return;
-    try {
-      if (Array.isArray(old.linked) && !lsRead(localKey(host, "linked.v1"))) {
-        cacheWriteLinked(host, old.linked, old.fetchedAt);
+    if (!old) return Promise.resolve(0);
+    var puts = [];
+    if (Array.isArray(old.linked) && old.linked.length) {
+      puts.push(cacheWriteLinked(host, old.linked, old.fetchedAt));
+    }
+    if (old.ownedKeys && typeof old.ownedKeys === "object") {
+      puts.push(cacheWriteOwned(host, old.ownedKeys, old.fetchedAt));
+    }
+    return Promise.all(puts).then(function (rs) {
+      // 只有真的落盘了才删：IDB 被禁用时这份还要留着给下次读
+      if (rs.every(function (x) { return x; })) {
+        try { localStorage.removeItem(localKey(host, "local.v1")); } catch (_) {}
       }
-      if (old.ownedKeys && typeof old.ownedKeys === "object" && !lsRead(localKey(host, "owned.v1"))) {
-        cacheWriteOwned(host, old.ownedKeys, old.fetchedAt);
-      }
-      localStorage.removeItem(localKey(host, "local.v1"));
-    } catch (_) {}
+      return rs.length;
+    });
   }
 
-  // 读路径：owned / linked 各自独立命中，缺哪份查哪份（linked 变慢，1h）
+  // 读路径：owned / linked 各自独立命中，缺哪份查哪份（linked 变慢，1h）。
+  // 两条都在 IDB（键名不变），旧 local.v1 / localStorage 版本读到就顺手迁走。
   function loadLinkedOwned(host, endpoint) {
-    migrateLocalV1(host);
-    var oe = _localDirty ? null : lsReadFresh(localKey(host, "owned.v1"), LOCAL_OWNED_TTL_MS);
-    var le = lsReadFresh(localKey(host, "linked.v1"), LOCAL_LINKED_TTL_MS);
-    var ownedKeys = oe && oe.keys && typeof oe.keys === "object" ? oe.keys : null;
-    var linked = le && Array.isArray(le.performers) ? le.performers : null;
-    // 旧快照（1h TTL）里没有 gender 字段：留着会让「共同出演」和性别剪枝把库内
-    // 演员当未知。缺这个字段就当作过期，重新查一次。
-    if (linked && linked.length && !("gender" in linked[0])) linked = null;
-    if (ownedKeys && linked) return Promise.resolve({ linked: linked, ownedKeys: ownedKeys });
-    return Promise.all([
-      linked ? Promise.resolve(linked) : loadLinkedPerformers(endpoint),
-      ownedKeys ? Promise.resolve(ownedKeys) : loadOwnedKeys(),
-    ]).then(function (r) {
-      if (!linked) cacheWriteLinked(host, r[0]);
-      if (!ownedKeys) {
-        cacheWriteOwned(host, r[1]);
-        _localDirty = false;
-      }
-      return { linked: r[0], ownedKeys: r[1] };
+    var oeP = _localDirty ? Promise.resolve(null)
+      : idbJsonGet(localKey(host, "owned.v1"), LOCAL_OWNED_TTL_MS, host, "owned");
+    var leP = idbJsonGet(localKey(host, "linked.v1"), LOCAL_LINKED_TTL_MS, host, "linked");
+    return Promise.all([migrateLocalV1(host), oeP, leP]).then(function (r) {
+      var oe = r[1], le = r[2];
+      var ownedKeys = oe && oe.keys && typeof oe.keys === "object" ? oe.keys : null;
+      var linked = le && Array.isArray(le.performers) ? le.performers : null;
+      // 旧快照（1h TTL）里没有 gender 字段：留着会让「共同出演」和性别剪枝把库内
+      // 演员当未知。缺这个字段就当作过期，重新查一次。
+      if (linked && linked.length && !("gender" in linked[0])) linked = null;
+      if (ownedKeys && linked) return { linked: linked, ownedKeys: ownedKeys };
+      return Promise.all([
+        linked ? Promise.resolve(linked) : loadLinkedPerformers(endpoint),
+        ownedKeys ? Promise.resolve(ownedKeys) : loadOwnedKeys(),
+      ]).then(function (rr) {
+        if (!linked) cacheWriteLinked(host, rr[0]);
+        if (!ownedKeys) {
+          cacheWriteOwned(host, rr[1]);
+          _localDirty = false;
+        }
+        return { linked: rr[0], ownedKeys: rr[1] };
+      });
     });
   }
 
@@ -1803,32 +1876,28 @@
       // 换偏好 → 换 key → 自然 miss 重取，切回来还能命中各自那份。
       var gSig = genders.slice().sort().join(",");
       var tpKey = LS_PREFIX + host + ":trendingPerf.g:" + gSig;
-      if (!opts.force) {
-        // 旧版固定 key（没有性别集合）：留着会一直占配额，且有读错偏好的风险
-        try { localStorage.removeItem(LS_PREFIX + host + ":trendingPerf.v1"); } catch (_) {}
-        var tpRaw = null;
-        try {
-          tpRaw = localStorage.getItem(tpKey);
-          if (tpRaw) {
-            var e = JSON.parse(tpRaw);
-            // v2：缓存条数 24 → 30（补位窗口）。旧缓存只有 24 条，判 miss 重取一次
-            if (e && e.v === 2 && Date.now() - (e.fetchedAt || 0) < TRENDING_PERF_CACHE_TTL_MS && Array.isArray(e.performers)) {
-              // 旧缓存可能没有 degraded 字段：TPDB 一律归一为 degraded
-              var deg = SSD.isTPDBBox({ endpoint: base.source.endpoint }) ? true : e.degraded;
-              return { source: base.source, fromCache: "fresh", performers: e.performers, degraded: deg };
-            }
-          }
-        } catch (err) {
-          if (tpRaw) purgeBadKey(tpKey, tpRaw, "trendingPerf json");
-        }
-      }
       var box = { name: base.source.name, endpoint: base.source.endpoint, apiKey: base.source.apiKey, host: host };
-      return fetchTrendingPerformers(box, opts.perPage || 30, genders, opts.prio).then(function (r) {
-        try {
-          localStorage.setItem(tpKey, JSON.stringify({ v: 2, fetchedAt: Date.now(), performers: r.performers, degraded: r.degraded }));
-        } catch (_) {}
-        return { source: base.source, fromCache: "network", performers: r.performers, degraded: r.degraded };
-      });
+      // 缓存进 IDB（2026-12-02 统一口径）；旧版固定 key（没有性别集合）顺手删掉
+      if (!opts.force) {
+        try { localStorage.removeItem(LS_PREFIX + host + ":trendingPerf.v1"); } catch (_) {}
+        return idbJsonGet(tpKey, TRENDING_PERF_CACHE_TTL_MS, host, "trendingPerf").then(function (e) {
+          // v2：缓存条数 24 → 30（补位窗口）。旧缓存只有 24 条，判 miss 重取一次
+          if (e && e.v === 2 && Array.isArray(e.performers)) {
+            // 旧缓存可能没有 degraded 字段：TPDB 一律归一为 degraded
+            var deg = SSD.isTPDBBox({ endpoint: base.source.endpoint }) ? true : e.degraded;
+            return { source: base.source, fromCache: "fresh", performers: e.performers, degraded: deg };
+          }
+          return fetchAndCache();
+        });
+      }
+      return fetchAndCache();
+      function fetchAndCache() {
+        return fetchTrendingPerformers(box, opts.perPage || 30, genders, opts.prio).then(function (r) {
+          idbJsonPut(tpKey, host, "trendingPerf",
+            { v: 2, fetchedAt: Date.now(), performers: r.performers, degraded: r.degraded });
+          return { source: base.source, fromCache: "network", performers: r.performers, degraded: r.degraded };
+        });
+      }
     });
   }
 
@@ -4216,7 +4285,8 @@
   var _coAvatar = Object.create(null);      // host → { at, map:{ stashId: url } }
   var _coAvatarAsked = Object.create(null); // "host|stashId" → 本会话问过（在途也算）
   var _coAvatarChain = Object.create(null); // host → 串行链尾（同一 host 的补图请求不并发）
-  var _coAvatarSaveTimer = 0;
+  var _coAvatarLoadP = Object.create(null); // host → 读盘中的 Promise（并发渲染只读一次）
+  var _coAvatarSaveTimer = Object.create(null); // host → 写盘去抖定时器
 
   function coAvatarKey(host) { return cacheKey(host, "coAvatar"); }
 
@@ -4226,29 +4296,34 @@
     return (rec && rec.map[stashId]) || "";
   }
 
+  // 读盘（IDB，键名走同一套 cacheKey；旧 localStorage 版本首次读到自动迁走）。
+  // 过期就当没有：这份是从场景数据派生的，场景那边已经换了一代。
+  // 并发渲染会同时要这份，用一个 per-host Promise 兜住，只读一次。
   function coAvatarLoad(host) {
     if (_coAvatar[host]) return Promise.resolve(_coAvatar[host].map);
-    var map = {}, at = Date.now();
-    try {
-      var raw = localStorage.getItem(coAvatarKey(host));
-      if (raw) {
-        var e = JSON.parse(raw);
-        // 过期就当没有：这份是从场景数据派生的，场景那边已经换了一代
-        if (e && e.map && Date.now() - (e.fetchedAt || 0) < CO_AVATAR_TTL_MS) {
-          map = e.map;
-          at = e.fetchedAt || at;   // 沿用取数时刻，别让「重新打开页面」把 TTL 续上
-        }
-      }
-    } catch (_) {}
-    _coAvatar[host] = { at: at, map: map };
-    return Promise.resolve(map);
+    if (_coAvatarLoadP[host]) return _coAvatarLoadP[host];
+    var p = idbJsonGet(coAvatarKey(host), CO_AVATAR_TTL_MS, host, "coAvatar").then(function (e) {
+      if (_coAvatar[host]) return _coAvatar[host].map;   // 期间被别的调用建好了
+      var hit = e && e.map ? e : null;
+      _coAvatar[host] = hit
+        ? { at: hit.fetchedAt || Date.now(), map: hit.map }  // 沿用取数时刻，别让重开页面续 TTL
+        : { at: Date.now(), map: {} };
+      delete _coAvatarLoadP[host];
+      return _coAvatar[host].map;
+    }).catch(function () {
+      delete _coAvatarLoadP[host];
+      _coAvatar[host] = _coAvatar[host] || { at: Date.now(), map: {} };
+      return _coAvatar[host].map;
+    });
+    _coAvatarLoadP[host] = p;
+    return p;
   }
 
-  // 写盘去抖：一条 96 位的查询只对应一次写
+  // 写盘去抖：一条 96 位的查询只对应一次写；按 host 各自计时，两个源不会互相吞
   function coAvatarSave(host) {
-    if (_coAvatarSaveTimer) return;
-    _coAvatarSaveTimer = setTimeout(function () {
-      _coAvatarSaveTimer = 0;
+    if (_coAvatarSaveTimer[host]) return;
+    _coAvatarSaveTimer[host] = setTimeout(function () {
+      delete _coAvatarSaveTimer[host];
       var rec = _coAvatar[host];
       if (!rec) return;
       var keys = Object.keys(rec.map);
@@ -4256,20 +4331,19 @@
         // 淘汰最旧：对象键序就是写入序
         keys.slice(0, keys.length - CO_AVATAR_CAP).forEach(function (k) { delete rec.map[k]; });
       }
-      try {
-        localStorage.setItem(coAvatarKey(host),
-          JSON.stringify({ fmt: 1, fetchedAt: rec.at, map: rec.map }));
-      } catch (_) { /* 配额满只影响下次冷启动的重查次数 */ }
+      idbJsonPut(coAvatarKey(host), host, "coAvatar",
+        { fmt: 1, fetchedAt: rec.at, map: rec.map });
     }, 400);
   }
 
   // 场景缓存换了 → 共演头像跟着换（用户 2026-12-02 定的口径）
   function coAvatarInvalidate(host) {
     delete _coAvatar[host];
+    delete _coAvatarLoadP[host];
     Object.keys(_coAvatarAsked).forEach(function (k) {
       if (k.indexOf(host + "|") === 0) delete _coAvatarAsked[k];
     });
-    try { localStorage.removeItem(coAvatarKey(host)); } catch (_) {}
+    idbDelete(coAvatarKey(host));
   }
 
   function coAvatarQuery(ids) {
@@ -8369,6 +8443,7 @@
     migratePreviewPref(); // 旧「预告不提醒」开关 → 新「预告也计入提醒」（用户 2026-10-27）
     sweepBadDpKeys();     // 坏键兜底清理（用户 2026-11-27 回归 F6）
     purgeOldCacheVersions(); // 升 v4 后旧的 .v1/.v2/.v3 缓存（只占配额、不再被读）
+    migrateSmallCaches();    // 小对象缓存（owned/linked/trendingPerf/coAvatar）统一进 IDB
     // follow tab 红点跟随导航角标同一事件流（§10；P5 轮询驱动）
     // 初值先取主 JS 写入的 unread.v1（硬刷新后事件可能早于本页挂载）
     try {

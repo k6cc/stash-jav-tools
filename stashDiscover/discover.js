@@ -4619,14 +4619,16 @@
   // ── 钻取视图（§3.3：面包屑 + 分页 + 筛选）───────────────────────────────
   // preview 不再是独立页 tab，并入 latest 视图的「预告」子 tab（用户 2026-10-25）；
   // DRILL.preview 保留为 latest+previewSub 时的配置。
+  // 这里不要放 tc(…) 常量：模块加载时语言可能还没定，会把语言定死（同 META_LABEL 那个坑）。
+  // 视图名的中英对照走 VIEWS 的 zh/en，用到时才 tc。
   var DRILL = {
-    latest: { title: tc("最新发布", "Latest"), key: "latest", items: function (d) { return d.latest || []; }, sort: "date-desc" },
-    preview: { title: tc("预告", "Upcoming"), key: "latest", items: function (d) { return d.preview || []; }, sort: "date-asc", days: true },
-    trending: { title: tc("热门", "Trending"), key: "trending", items: function (t) { return t.items || []; }, sort: "hot", inlib: true, owned: true },
+    latest: { key: "latest", items: function (d) { return d.latest || []; }, sort: "date-desc" },
+    preview: { key: "latest", items: function (d) { return d.preview || []; }, sort: "date-asc", days: true },
+    trending: { key: "trending", items: function (t) { return t.items || []; }, sort: "hot", inlib: true, owned: true },
     // 累计热度（K3）：与热门榜同形 —— 同样是「源给的榜单位次」，卡片同样标
     // 库内演员 / 在库中，不按日期过滤也不重排
-    popular: { title: tc("累计热度", "Popular"), key: "popular", items: function (t) { return t.items || []; }, sort: "hot", inlib: true, owned: true },
-    studios: { title: tc("工作室新发布", "Studio releases"), key: "studios", items: function (st) { return st.items || []; }, sort: "date-desc" },
+    popular: { key: "popular", items: function (t) { return t.items || []; }, sort: "hot", inlib: true, owned: true },
+    studios: { key: "studios", items: function (st) { return st.items || []; }, sort: "date-desc" },
   };
   function latestSub() {
     return dpPrefs().latestSub === "preview" ? "preview" : "new";

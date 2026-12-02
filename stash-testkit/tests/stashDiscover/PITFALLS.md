@@ -865,3 +865,16 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
   的版本号是各自的，不能跟着缓存版本升。它们也不带 host，所以 `cacheInvalidate(host)` 的
   `SSD:dp:<host>:` 前缀删不到；服务端 `plugin-data/stashDiscover/meta-*.json` 是权威副本。
   升级验证别只看 key 列表，要比对 localStorage 镜像字节数 + meta 文件 mtime + 关注页「N 位关注 · M 部未读」。
+
+## i18n：`tc()` 不能在模块加载期求值（2026-12-02）
+
+- **症状**：中文界面里冒出英文词——stale 提示弹「另一台设备刚改过 **Follow**，已同步最新版本…」；
+  同类写法还会让某个标题一直停在「加载那一刻」的语言。
+- **根因**：`tc()` 读的是当前语言，而模块加载时语言可能还没定（默认英文）。把 `tc(中,英)`
+  写进模块级常量或对象（`META_LABEL`、原来的 `DRILL.title`），等于把语言冻在加载那一刻，
+  之后切换语言、重渲染都不会变。
+- **改法**：模块级只存原文对（`["关注","Follow"]`、`{zh,en}`），拼文案/渲染时再 `tc`。
+  `META_LABEL` 改成 `metaLabel(name)` 按需解析；`DRILL` 里那个从没被读过的 `title` 直接删掉
+  （视图名本来走 `VIEWS` 的 zh/en）。
+- 验法：`probe_follow_meta_stale.js`（造落后 rev，断言 toast 是「另一台设备刚改过关注…」
+  且 rev 重新对齐）；另一种验法是在设置里换语言但不重载页面，看标题是否跟着变。

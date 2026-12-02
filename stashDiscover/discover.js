@@ -35,9 +35,12 @@
   // 慢主要是源与节点链路，不是体积（用户实测同一批数据 4–13s 波动），所以给
   // 一到两倍余量即可；再宽只是把「慢」变成「等更久才失败」。
   var BOX_TIMEOUT = 20000;
-  // 整屏扫描（100 位演员一批 / 工作室分页）单次回几百条带图片的场景。javstash
-  // 实测：100 位演员 12–30s、50 位 18s、25 位 14s —— 慢在源本身，拆小批次反而更慢。
-  // 35s 覆盖实测上沿；超时后仍会试一次，但受单次调用总预算 45s 封顶（第二次只剩几秒）
+  // 整屏扫描（100 位演员一批 / 工作室分页）单次回几百条场景。旧注释记「100 位
+  // 12–30s」，2026-12-02 实测那是慢链路在下载响应体：全速单批 1.7–4.4s、2 Mbps
+  // 约 25s，耗时大头是体积不是源端计算（去演员头像后一批 2.83MB → 0.80MB）。
+  // 35s 覆盖实测上沿，体积下来后也不收紧 —— 15s 在 2 / 1 Mbps 下两次尝试都被掐断。
+  // 超时即判失败、不再重试：剩余预算放不下完整一次，重试只是把失败推迟 10 秒
+  // （实测 46.2s → 35.0s，判定见 stashDiscover.js 的 retryWaitFor）。
   var BOX_TIMEOUT_HEAVY = 35000;
   var PERFORMER_BATCH = 100;      // §4.1 演员分批
   var BATCH_CONCURRENCY = 3;      // binge 实测：3 宽并发对源友好且冷加载快
@@ -338,7 +341,8 @@
         };
         // 0 = 不限：不带日期过滤（GraphQL 的 date.value 不允许 null）
         if (sinceIsoDate) input.date = { value: sinceIsoDate, modifier: "GREATER_THAN" };
-        // TPDB 的 queryScenes 恒返回空 → 内部自动切 REST（按演员逐个取并筛日期）
+        // TPDB 的 queryScenes 恒返回空 → 内部自动切 REST：整批演员写成
+        // performers[整数] 多个键（值被忽略、只认键）一次取回，再本地筛日期
         return SSD.callBoxSceneList(box, input, BOX_TIMEOUT_HEAVY);
       }, prio);
     }
@@ -360,6 +364,38 @@
   // 会话内 in-flight 去重（binge 模式）。
   var _newScenesFlight = null;
 
+  // 批级暂存（2026-12-02）：批次中间失败时，已成功的批留在内存，重试只补失败批。
+  // 整体仍是 all-or-nothing（有失败 → 返回 null，不渲染部分结果、不写 IndexedDB），
+  // 这份只是「重试时的起跑线」：10 分钟过期、页面重载即清空。
+  var _batchStore = Object.create(null);   // batchKey → { at, scenes }
+  var BATCH_STORE_TTL_MS = 10 * 60 * 1000;
+  var BATCH_STORE_MAX = 60;                // 9 批 × 几个源/窗口，兜住内存
+
+  function batchStoreKey(host, since, batch) {
+    // 含具体 ID 而不是只记个数：忽略 A、取消忽略 B 后数量不变，旧结果不能顶新请求
+    return host + "|" + since + "|" + batch.slice().sort().join(",");
+  }
+  function batchStoreGet(host, since, batch) {
+    var k = batchStoreKey(host, since, batch), hit = _batchStore[k];
+    if (!hit) return null;
+    if (Date.now() - hit.at > BATCH_STORE_TTL_MS) { delete _batchStore[k]; return null; }
+    return hit;
+  }
+  function batchStorePut(host, since, batch, scenes) {
+    _batchStore[batchStoreKey(host, since, batch)] = { at: Date.now(), scenes: scenes };
+    var keys = Object.keys(_batchStore);
+    if (keys.length > BATCH_STORE_MAX) {
+      keys.sort(function (a, b) { return _batchStore[a].at - _batchStore[b].at; });
+      keys.slice(0, keys.length - BATCH_STORE_MAX).forEach(function (k) { delete _batchStore[k]; });
+    }
+  }
+  // 点刷新要的是新数据：这批暂存是从旧场景派生的，整源作废（重试不清）
+  function batchStoreClear(host) {
+    Object.keys(_batchStore).forEach(function (k) {
+      if (!host || k.indexOf(host + "|") === 0) delete _batchStore[k];
+    });
+  }
+
   function fetchNewScenesForPerformers(box, performerStashIds, sinceIsoDate, onProgress, prio) {
     if (!performerStashIds.length) return Promise.resolve([]);
     // 键要含「具体是哪些演员」，不能只数个数：忽略 A、取消忽略 B 之后数量不变，
@@ -374,18 +410,34 @@
       var merged = [];
       var idx = 0;
       var done = 0;
+      var total = batches.length;
+      // 进度从「已暂存的批数」起跳：重试时看到 7/9 而不是 0/9
+      batches.forEach(function (b) { if (batchStoreGet(box.host, sinceIsoDate, b)) done++; });
+      if (done && onProgress) onProgress(done, total);
+      // 一批：命中暂存直接用，否则取回来整批写入（失败不写，留给下一次重试）
+      function runBatch(b) {
+        var hit = batchStoreGet(box.host, sinceIsoDate, b);
+        if (hit) return Promise.resolve({ cached: true, scenes: hit.scenes });
+        return fetchScenesBatch(box, b, sinceIsoDate, prio).then(function (scenes) {
+          if (scenes != null) batchStorePut(box.host, sinceIsoDate, b, scenes);
+          return { cached: false, scenes: scenes };
+        });
+      }
       function runWave() {
         if (idx >= batches.length) return merged;
         var wave = [];
         for (var w = 0; w < BATCH_CONCURRENCY && idx < batches.length; w++) wave.push(batches[idx++]);
-        return Promise.all(wave.map(function (b) { return fetchScenesBatch(box, b, sinceIsoDate, prio); })).then(function (results) {
+        return Promise.all(wave.map(runBatch)).then(function (results) {
+          var fresh = 0;
           for (var r = 0; r < results.length; r++) {
-            if (results[r] == null) return null; // 部分失败 → 整体 null
-            merged = merged.concat(results[r]);
+            // 部分失败 → 整体 null。已成功的批留在暂存里，重试只补失败的那几批
+            if (results[r].scenes == null) return null;
+            merged = merged.concat(results[r].scenes);
+            if (!results[r].cached) fresh++;
           }
-          done += wave.length;
+          done = Math.min(total, done + fresh);
           // 4a：批量进度（用户 2026-10-26），仅用于加载态文案，不影响数据
-          if (onProgress) onProgress(done, batches.length);
+          if (onProgress) onProgress(done, total);
           return runWave();
         });
       }
@@ -520,7 +572,9 @@
   // 键版本决定「这份缓存还算不算数」，payload 版本决定「存进去的结构怎么还原」。
   // sweepOrphanCaches 一度拿 CACHE_FMT(3) 去比对键尾 .vN，升到 .v4 后每次启动都
   // 把刚落盘的 v4 当孤儿删掉 —— 表现是刷新一次全量重拉、缓存永远写不进。
-  var CACHE_KEY_VER = 6;
+  var CACHE_KEY_VER = 7;
+  // .v7（2026-12-02）：批量场景查询不再带演员头像，perfIndex.i 只剩 TPDB / 旧缓存
+  // 才有 —— 不升版会读到「先有图后没图」的过渡数据（同一份缓存里一半条目带头像）。
   // .v6（2026-11-28）：perfIndex 增 gender、场景增 production_date、条目记 genderFilter
   // —— 缺 gender 的旧缓存会让性别偏好把整屏当「未知」剪空（见 cacheGenderCovers）
   // .v5（2026-11-28）：perfIndex 增 gender（演员按 stashId 去重只存一次，见 slimSceneForCache）
@@ -533,9 +587,10 @@
 
   // 升版后旧 key 不会再被读，但会一直占着 localStorage（实测 12 个 .v3，几百 KB）。
   // 配额被它们吃满时，用户的设置就存不进去（§F7 那个「本地存储已满」提示）。
-  // 判据直接复用 sweepOrphanCaches（只认 <host>:<family>.vN 四个家族，且只保留
-  // 当前键版本）—— 早先这里用 /\.v[123]$/ 图省事，会把 owned.v1 / linked.v1 /
-  // follow.v1 / unread.v1 / poll.v1 / trendingPerf.v1 这些用户数据一起删掉。
+  // 判据直接复用 sweepOrphanCaches（只认 <host>:<family>.vN 五个家族 —— 场景四族
+  // 加 coAvatar，且只保留当前键版本）—— 早先这里用 /\.v[123]$/ 图省事，会把
+  // owned.v1 / linked.v1 / follow.v1 / unread.v1 / poll.v1 / trendingPerf.v1 这些
+  // 用户数据一起删掉。
   function purgeOldCacheVersions() {
     var r = sweepOrphanCaches();
     if (r.removed) console.info("[SSD] cache: dropped " + r.removed + " pre-v" + CACHE_KEY_VER + " key(s)");
@@ -913,6 +968,10 @@
   // 对外写入（异步，调用点不等待）：IDB 写成功即算完成；IDB 写不进才回落
   // localStorage。落盘后立刻清掉同 host+family 的旧版本 localStorage 键。
   function cacheWrite(host, family, sinceIsoDate, scenes, genders) {
+    // 共演头像是从这份场景数据派生出来的：场景换了就整份作废，下次渲染按新数据
+    // 重查一次（用户 2026-12-02 定的口径）。必须**在写之前**作废 —— 写盘是异步的
+    // （gzip + IDB），放后面会把刚补好的头像又删掉。
+    if (family === "newScenes") coAvatarInvalidate(host);
     var built = buildCachePayload(host, family, sinceIsoDate, scenes, genders);
     if (!built) return Promise.resolve(false);
     var key = built.key, payload = built.payload;
@@ -994,6 +1053,9 @@
       }
       stale.forEach(function (k) { localStorage.removeItem(k); });
     } catch (_) {}
+    // 批级暂存 / 共演头像都是从这份场景数据派生的：刷新即作废，下次重拉
+    batchStoreClear(host);
+    coAvatarInvalidate(host);
     invalidateLocalMemos();
     return p;
   }
@@ -1002,11 +1064,12 @@
   // cacheWrite 只清「同 host + 同 family」的旧版本键；某个源升级后再没被访问过，
   // 它的旧版本条目就永远留着且不会自己消失 —— 实测 javstash 的 .v2 一项 410 KB，
   // 全部孤儿 580,525 字符 = 插件存储的 83%。
-  // 只认 cacheKey() 产出的 <host>:<family>.v<N>：owned.v1 / linked.v1 / follow.v1 /
-  // unread.v1 / poll.v1 / trendingPerf.v1 的版本号是各存储自己的，按「以 .v1 结尾」
-  // 删会丢用户数据（已读、关注、入库快照都在里面）。host 可能带端口（URL.host 含
-  // ":9999"），所以不能假设 host 里没有冒号，用贪婪前缀 + 固定家族名兜住。
-  var CACHE_KEY_TAIL_RE = /^(.*):(newScenes|trending|popular|studios)\.v(\d+)$/;
+  // 只认 cacheKey() 产出的 <host>:<family>.v<N>：controlled by cacheKey；owned.v1 /
+  // linked.v1 / follow.v1 … 的版本号是各存储自己的，按「以 .v1 结尾」删会丢用户数据
+  // （已读、关注、入库快照都在里面）。coAvatar 也走同一套键，升版时一并清掉。
+  // host 可能带端口（URL.host 含 ":9999"），所以不能假设 host 里没有冒号，
+  // 用贪婪前缀 + 固定家族名兜住。
+  var CACHE_KEY_TAIL_RE = /^(.*):(newScenes|trending|popular|studios|coAvatar)\.v(\d+)$/;
   function sweepOrphanCaches() {
     var removed = 0, chars = 0;
     try {
@@ -3168,7 +3231,11 @@
   function cardCtx() {
     // queryBoxes 传空：发现页按源查询（单源目标），封面左下角不显示源名徽标
     // （buildSceneCard 仅在多源上下文渲染该徽标）— 用户 2026-10-25
-    return { zoom: 0, queryBoxes: [], localPerformerMaps: localPerfMaps() };
+    var maps = localPerfMaps();
+    // 场景弹窗的头像卡读的是主模块的 _state.localPerformerMaps（只有演员页会填）。
+    // 发现页算好的库内演员映射在这儿交过去，否则点开弹窗时库内演员也只能走源站头像。
+    if (SSD.setLocalPerformerMaps) SSD.setLocalPerformerMaps(maps);
+    return { zoom: 0, queryBoxes: [], localPerformerMaps: maps };
   }
   // decorateCard：预告"X 天后"绿标（替换 buildSceneCard 的黄色彩点）、
   // 热门榜"库内"小角标（§5）、关注未读红框（§3.4）
@@ -3703,6 +3770,15 @@
     img.src = o.image || letterAvatar(o.name);
     img.onerror = function () { this.src = letterAvatar(o.name); };
     ava.appendChild(img);
+    // 头像可能是后补的（共同出演批量补图 / 场景弹窗回填）：把图元和「换图」
+    // 句柄交给调用方，后者顺手把多选快照里的 image 也换掉，避免选中后仍带空图。
+    if (o.onImg) {
+      o.onImg(img, function (url) {
+        if (!url || img.src === url) return;
+        img.src = url;
+        if (c.__ssdItem && c.__ssdItem.performer) c.__ssdItem.performer.image = url;
+      });
+    }
     // 已关注标记改到头像边框左下角（原来挂在卡片右下角，离头像太远、看着像卡片角标）
     if (o.heart) ava.appendChild(el("span", "ssd-mini-heart", I.heartFill));
     c.appendChild(ava);
@@ -4088,6 +4164,7 @@
         var g6 = el("div", "ssd-dp-grid mini");
         // 总览只给每位已关注演员 2 个名额：一行 12 格要覆盖更多人，
         // 否则高产演员的共演者会把整行占满（用户 2026-11-07）
+        var coBind6 = coAvatarBinder(d && d.source);
         buildCoStars({ perSource: 2 }).slice(0, rows.performers * 12).forEach(function (cs) {
           g6.appendChild(miniPerfCard({
             name: cs.meta.name,
@@ -4095,9 +4172,11 @@
             stashId: cs.meta.stashId,
             sub: coSub(cs),
             badge: tc("共同出演", "Co-star"), badgeKind: "co",
+            onImg: function (img, set) { coBind6.reg(cs.meta.stashId, cs, set); },
             onClick: function () { openPerfModal({ src: "co", stashId: cs.meta.stashId, name: cs.meta.name, image: cs.meta.image, scenes: cs.scenes, items: cs.items, coWith: cs.coWith }); },
           }));
         });
+        coBind6.run();
         trendingPerfMinis({ limit: Math.max(0, rows.performers * 12 - g6.children.length) }).forEach(function (pm) { g6.appendChild(pm); });
         if (!g6.children.length) s6.appendChild(stateBox("empty", trendingDegraded(tp)
           ? tc("该源不提供热门演员榜；共同出演暂无可发现演员", "No trending list on this source; no co-starred performers to discover")
@@ -4124,6 +4203,171 @@
   // 装得满（用户 2026-11-07：原来硬编码 12，线上大库明显不够看）。
   var CO_STAR_CAP = 96;
 
+  // ── 共演头像：一条别名查询补齐（2026-12-02）──────────────────────────────
+  // 源站没有「按一批 ID 查演员」的入口：PerformerQueryInput 没有 ids，按 ID 只有
+  // 单条 findPerformer。逐条补 96 位 = 96 个请求、实测 29s，而且连续约 250 条后
+  // 源站会整体拒绝几分钟。GraphQL 允许把同名字段写成别名塞进一条查询：
+  //   query{ p0:findPerformer(id:"…"){id images{url}} … }
+  // 实测 96 位 = 1 条请求、1.7–2.0s、8.7KB；混一个坏 ID 只让那一位变 null。
+  // p0/p1… 只是响应键（GraphQL alias），不是演员别名，换成 a0/f0 也一样。
+  var CO_AVATAR_CHUNK = 96;          // 与 CO_STAR_CAP 同量级：一条查询装得下
+  var CO_AVATAR_CAP = 200;           // 按源累计（换窗口会换一批人），约 25KB
+  var CO_AVATAR_TTL_MS = CACHE_TTL_MS;   // 跟场景缓存同代：场景刷新即一起换
+  var _coAvatar = Object.create(null);      // host → { at, map:{ stashId: url } }
+  var _coAvatarAsked = Object.create(null); // "host|stashId" → 本会话问过（在途也算）
+  var _coAvatarChain = Object.create(null); // host → 串行链尾（同一 host 的补图请求不并发）
+  var _coAvatarSaveTimer = 0;
+
+  function coAvatarKey(host) { return cacheKey(host, "coAvatar"); }
+
+  // 同步取值：渲染首帧先用内存里的；读盘是异步的，读到后经 onFill 回填
+  function coAvatarUrl(host, stashId) {
+    var rec = _coAvatar[host];
+    return (rec && rec.map[stashId]) || "";
+  }
+
+  function coAvatarLoad(host) {
+    if (_coAvatar[host]) return Promise.resolve(_coAvatar[host].map);
+    var map = {}, at = Date.now();
+    try {
+      var raw = localStorage.getItem(coAvatarKey(host));
+      if (raw) {
+        var e = JSON.parse(raw);
+        // 过期就当没有：这份是从场景数据派生的，场景那边已经换了一代
+        if (e && e.map && Date.now() - (e.fetchedAt || 0) < CO_AVATAR_TTL_MS) {
+          map = e.map;
+          at = e.fetchedAt || at;   // 沿用取数时刻，别让「重新打开页面」把 TTL 续上
+        }
+      }
+    } catch (_) {}
+    _coAvatar[host] = { at: at, map: map };
+    return Promise.resolve(map);
+  }
+
+  // 写盘去抖：一条 96 位的查询只对应一次写
+  function coAvatarSave(host) {
+    if (_coAvatarSaveTimer) return;
+    _coAvatarSaveTimer = setTimeout(function () {
+      _coAvatarSaveTimer = 0;
+      var rec = _coAvatar[host];
+      if (!rec) return;
+      var keys = Object.keys(rec.map);
+      if (keys.length > CO_AVATAR_CAP) {
+        // 淘汰最旧：对象键序就是写入序
+        keys.slice(0, keys.length - CO_AVATAR_CAP).forEach(function (k) { delete rec.map[k]; });
+      }
+      try {
+        localStorage.setItem(coAvatarKey(host),
+          JSON.stringify({ fmt: 1, fetchedAt: rec.at, map: rec.map }));
+      } catch (_) { /* 配额满只影响下次冷启动的重查次数 */ }
+    }, 400);
+  }
+
+  // 场景缓存换了 → 共演头像跟着换（用户 2026-12-02 定的口径）
+  function coAvatarInvalidate(host) {
+    delete _coAvatar[host];
+    Object.keys(_coAvatarAsked).forEach(function (k) {
+      if (k.indexOf(host + "|") === 0) delete _coAvatarAsked[k];
+    });
+    try { localStorage.removeItem(coAvatarKey(host)); } catch (_) {}
+  }
+
+  function coAvatarQuery(ids) {
+    var parts = [];
+    ids.forEach(function (id, i) {
+      parts.push("p" + i + ':findPerformer(id:"' +
+        String(id).replace(/["\\]/g, "") + '"){id images{url}}');
+    });
+    return "query{" + parts.join(" ") + "}";
+  }
+
+  // 补图请求按 host 串成一条链：页面一次加载会渲染好几遍（缓存先出、数据到
+  // 了再出），后一遍渲染要是看到「本会话问过」就跳过，第一遍那条请求的结果
+  // 只会打到已经被替换掉的旧卡片上——表现就是重进页面共演卡一直字母占位。
+  // 串行链保证每一遍渲染都等前一条请求落地，再从 map 里各自回填自己的卡片。
+  function coAvatarFetchChunks(box, host, rec, list) {
+    if (!list.length) return Promise.resolve(0);
+    var chunk = list.slice(0, CO_AVATAR_CHUNK), rest = list.slice(CO_AVATAR_CHUNK);
+    return SSD.boxRateLimiter.submit(function () {
+      return SSD.callBoxGQL(box.endpoint, box.apiKey, coAvatarQuery(chunk), null, BOX_TIMEOUT);
+    }).then(function (d) {
+      chunk.forEach(function (id, i) {
+        var pf = d && d["p" + i];
+        var url = (pf && pf.images && pf.images[0] && pf.images[0].url) || "";
+        if (!url) return;                    // 源上本就没头像 / 坏 ID：不记负缓存
+        rec.map[id] = url;
+      });
+      coAvatarSave(host);
+      return coAvatarFetchChunks(box, host, rec, rest);
+    }).catch(function (e) {
+      // 整条失败：这一批没补上，把「问过」标记放回去，下次渲染还能再试
+      chunk.forEach(function (id) { delete _coAvatarAsked[host + "|" + id]; });
+      console.warn("[SSD] co-star avatars failed:", (e && e.message) || e);
+      return 0;
+    });
+  }
+
+  // 只补「没图、缓存未命中、本会话没问过」的 ID；返回本屏实际补到的位数
+  function fillCoStarAvatars(box, ids, onFill) {
+    if (!ids || !ids.length || !box || !box.host) return Promise.resolve(0);
+    var host = box.host;
+    var prev = _coAvatarChain[host] || Promise.resolve();
+    var cur = prev.then(function () {
+      return coAvatarLoad(host).then(function () {
+        var rec = _coAvatar[host], want = [];
+        ids.forEach(function (id) {
+          if (!id || rec.map[id]) return;
+          var k = host + "|" + id;
+          if (_coAvatarAsked[k]) return;     // 前面的渲染已经问过
+          _coAvatarAsked[k] = 1;
+          want.push(id);
+        });
+        return want.length ? coAvatarFetchChunks(box, host, rec, want) : 0;
+      }).then(function () {
+        // 不管这条请求是本遍发的还是上一遍发的，都把当前卡片自己的图补上
+        var rec = _coAvatar[host], n = 0;
+        ids.forEach(function (id) {
+          var url = rec && rec.map[id];
+          if (!url) return;
+          n++;
+          if (onFill) onFill(id, url);
+        });
+        return n;
+      });
+    });
+    _coAvatarChain[host] = cur.catch(function () {});
+    return cur;
+  }
+
+  // 把一屏共演卡登记进来，grid 建好后一次性补图（零缺图时立刻结束）。
+  // reg(pid, cs, setSrc)：setSrc 是 miniPerfCard 给的换图句柄。
+  function coAvatarBinder(box) {
+    var off = !box || !box.host ||
+      !!(SSD.isTPDBBox && SSD.isTPDBBox({ endpoint: box.endpoint }));
+    var byId = Object.create(null), order = [];
+    return {
+      reg: function (pid, cs, setSrc) {
+        if (off) return;
+        pid = String(pid || "");
+        if (!pid) return;
+        var e = byId[pid];
+        if (!e) { e = byId[pid] = { cs: cs, sets: [] }; order.push(pid); }
+        else if (cs && !e.cs) e.cs = cs;
+        if (setSrc) e.sets.push(setSrc);
+      },
+      run: function () {
+        if (off || !order.length) return Promise.resolve(0);
+        return fillCoStarAvatars(box, order, function (pid, url) {
+          var e = byId[pid];
+          if (!e) return;
+          // 弹窗打开时用的是 cs.meta.image，跟着换才不会先空一下
+          if (e.cs && e.cs.meta) e.cs.meta.image = url;
+          e.sets.forEach(function (set) { set(url); });
+        });
+      },
+    };
+  }
+
   // 共同出演派生（§3.5 子源 1：actorsWithNew 全量分组提取不在库 co-star）
   // opts.perSource：同一位已关注演员最多贡献几位共演者 —— 总览传 2，避免一个
   //   高产演员的共演者占满整行（用户 2026-11-07）；视图页不传 = 不限
@@ -4134,6 +4378,7 @@
     var cap = parseInt(opts.cap, 10) || CO_STAR_CAP;
     var d = _dp.d.latest;
     if (!d || !d.linked) return [];
+    var coHost = (d.source && d.source.host) || "";
     var lib = {};
     d.linked.forEach(function (p) { lib[String(p.stashId)] = true; });
     var counts = {}, meta = {}, coWith = {};
@@ -4154,8 +4399,9 @@
           var pf = pp && pp.performer;
           if (!pf || lib[String(pf.id)]) return;
           var pid = String(pf.id);
-          // 头像随场景数据带上（共同出演迷你卡与弹窗即时显示 — 用户 2026-10-25）
-          if (!meta[pid]) meta[pid] = { stashId: pid, name: pf.name || "", image: (pf.images && pf.images[0] && pf.images[0].url) || "" };
+          // 头像随场景数据带上（TPDB REST 的条目仍带；stash-box 自 2026-12-02 起
+          // 批量查询不带演员头像，缺的由共演补图那条别名查询按需填）
+          if (!meta[pid]) meta[pid] = { stashId: pid, name: pf.name || "", image: coAvatarUrl(coHost, pid) || ((pf.images && pf.images[0] && pf.images[0].url) || "") };
           var pairKey = pid + "|" + sceneKey;
           if (!seenPair[pairKey]) {
             seenPair[pairKey] = 1;
@@ -4585,6 +4831,7 @@
         }));
       });
     } else if (src === "co") {
+      var coBind = coAvatarBinder(d && d.source);
       shown.forEach(function (cs) {
         grid.appendChild(miniPerfCard({
           name: cs.meta.name,
@@ -4592,9 +4839,12 @@
           stashId: cs.meta.stashId,
           sub: coSub(cs),
           badge: tc("共同出演", "Co-star"), badgeKind: "co",
+          onImg: function (img, set) { coBind.reg(cs.meta.stashId, cs, set); },
           onClick: function () { openPerfModal({ src: "co", stashId: cs.meta.stashId, name: cs.meta.name, image: cs.meta.image, scenes: cs.scenes, items: cs.items, coWith: cs.coWith }); },
         }));
       });
+      // 一页的共演卡一起补：96 位以内就是一条请求，翻页/重进都先吃缓存
+      coBind.run();
     } else {
       trendingPerfMinis().forEach(function (pm) { grid.appendChild(pm); });
       if (!grid.children.length && trendingDegraded(_dp.d.trendingPerf)) {

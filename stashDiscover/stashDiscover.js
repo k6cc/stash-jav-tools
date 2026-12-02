@@ -457,7 +457,10 @@
   // 429 按源的 Retry-After 退避；连接被断 / 回了 HTML / 超时是源侧偶发，
   // 等一秒再试一次就能好（实测一次断连就让整块进错误态，只能手点重试）。
   var BOX_SOFT_RETRY_MS = 1500;
-  function retryWaitFor(err, ctx) {
+  // tmo = 本次尝试的等待上限。重试要放得下「退避 + 完整一次尝试」才有意义：
+  // 35s 档超时后剩余预算约 8.5s，重试只会在 1.5s 后退避、再被掐断，把失败
+  // 推迟 10 秒（实测 46.2s → 35.0s）。放不下就直接判失败，让用户看到错误态。
+  function retryWaitFor(err, ctx, tmo) {
     var kind = err && err.ssdKind;
     if (!kind) return null;
     var now = Date.now();
@@ -476,7 +479,8 @@
 
     if (kind === "network" || kind === "parse" || kind === "timeout") {
       if (ctx.attempt >= 1) return null;
-      if (now + BOX_SOFT_RETRY_MS >= ctx.deadline) return null;
+      var need = tmo || BOX_TIMEOUT_MS;
+      if (now + BOX_SOFT_RETRY_MS + need >= ctx.deadline) return null;
       return BOX_SOFT_RETRY_MS;
     }
     return null;
@@ -678,7 +682,7 @@
     // 只有 ratelimit 会回到 loop 重试（见 retryWaitFor）
     function loop(at, tmo) {
       return once(at, tmo).catch(function (e) {
-        var wait = retryWaitFor(e, ctx);
+        var wait = retryWaitFor(e, ctx, tmo);
         if (wait == null) {
           // 重试过才把次数写进明细，便于日志和用户判断是不是没缓过来
           if (e && e.ssdKind === "ratelimit" && ctx.attempt > 0) {
@@ -905,7 +909,7 @@
 
     function loop() {
       return once().catch(function (e) {
-        var waitMs = retryWaitFor(e, ctx);
+        var waitMs = retryWaitFor(e, ctx, timeoutMs);
         if (waitMs == null) {
           if (e && e.ssdKind === "ratelimit" && ctx.attempt > 0) {
             e.message = (e.message || "HTTP 429") + ", retried " + ctx.attempt + "x";
@@ -2307,11 +2311,16 @@
   // 2026-11-28：列表把 gender / director / production_date 一起带回，弹窗不再单独
   // 打 findScene（每页 +1.7% 体积，实测 416.6→423.8 KB / 100 条）。之前弹窗要等
   // 详情回来才给演员名上色，就是这个字段差造成的。
+  // 2026-12-02：演员只带 id / name / gender，**不再带 images**。源的 performers
+  // images 回的是这个演员的全部头像（人均 10 张、最多 59 张，实测占 latest 响应
+  // 体约七成），而卡片只用第一张；`images` 又不接受 first / per_page / page /
+  // filter，没有单数 image 字段 —— 体积只能从查询里拿掉，用到头像的两处另外取：
+  // 场景弹窗点演员名（与年龄/国籍同一次查询）和「共同出演」（一条别名查询）。
   var BOX_SCENE_FIELDS =
     "id title code details release_date production_date duration director " +
     "urls { url site { name } } " +
     "studio { id name } " +
-    "performers { as performer { id name gender images { url } } } " +
+    "performers { as performer { id name gender } } " +
     "tags { id name } " +
     "images { url }";
 
@@ -7567,6 +7576,17 @@
     return tr;
   }
 
+  // 发现页按源渲染，它算好的「库内演员映射」要交给这里 —— 场景弹窗的头像卡读的
+  // 是 _state.localPerformerMaps，而那份只在演员页初始化时填过；发现页原先没有
+  // 交过来，库内演员在弹窗里也只能走源站头像。合并而不是替换：两边可能各覆盖一部分源。
+  function setLocalPerformerMaps(maps) {
+    if (!maps || typeof maps !== "object") return;
+    Object.keys(maps).forEach(function (ep) {
+      var m = maps[ep];
+      if (m && typeof m === "object") _state.localPerformerMaps[ep] = m;
+    });
+  }
+
   // ctx (optional): view state override for the discover page —
   // { zoom, queryBoxes, localPerformerMaps }. Defaults to the performer tab's.
   function buildSceneCard(item, idx, ctx) {
@@ -9224,15 +9244,23 @@
     // Avatar with corner overlays: age bottom-left, country flag bottom-right
     var wrap = document.createElement("div");
     wrap.className = "ssd-perf-avatar-wrap";
-    if (imgSrc) {
+    var avatarImg = null;
+    function mountAvatar(src) {
+      if (!src || avatarImg) return;
       var img = document.createElement("img");
       img.className = "ssd-perf-avatar";
       img.alt = "";
       wrap.classList.add("is-loading");
       img.onload = img.onerror = function () { wrap.classList.remove("is-loading"); };
-      img.src = imgSrc;
-      wrap.appendChild(img);
+      img.src = src;
+      // 头像框始终在最前面（年龄/国籍角标压在它上面）
+      wrap.insertBefore(img, wrap.firstChild);
+      avatarImg = img;
     }
+    // 库内演员有本地头像；源演员的批量数据自 2026-12-02 起不带头像 —— 空框先转圈，
+    // 随下面那次「年龄/国籍」查询一起把首图取回来填进同一个框
+    if (imgSrc) mountAvatar(imgSrc);
+    else wrap.classList.add("is-loading");
     var ageEl = document.createElement("span");
     ageEl.className = "ssd-perf-badge ssd-perf-age";
     ageEl.style.display = "none";
@@ -9272,6 +9300,9 @@
     // Age + country are fetched on demand (async, backfilled when ready)
     fetchPerformerAgeCountry(item, performer, lp).then(function (info) {
       if (_performerCardEl !== card || !info) return; // card closed/replaced meanwhile
+      // 源演员的头像跟年龄/国籍是同一次查询回来的，顺手填进已经占好的框
+      if (!avatarImg && info.image) mountAvatar(info.image);
+      else if (!avatarImg) wrap.classList.remove("is-loading"); // 源上没有头像：别一直转
       if (info.age) {
         ageEl.textContent = tc(info.age + " 岁", info.age + "yo");
         ageEl.style.display = "";
@@ -9293,7 +9324,7 @@
   }
 
   function fetchPerformerAgeCountry(item, performer, lp) {
-    var fallback = { age: "", country: "" };
+    var fallback = { age: "", country: "", image: "" };
     if (lp) {
       // Local performer stores birthdate/country (no direct age field)
       return callGQL(
@@ -9301,19 +9332,20 @@
         { id: lp.id }
       ).then(function (d) {
         var p = (d && d.findPerformer) || {};
-        return { age: birthDateToAge(p.birthdate), country: p.country || "" };
+        return { age: birthDateToAge(p.birthdate), country: p.country || "", image: "" };
       }).catch(function () { return fallback; });
     }
-    // Box performer: derive age from birth_date
+    // 源演员：弹层本来就要年龄/国籍，顺手把全字段（含头像）一次取回 ——
+    // 复用 boxPerfDetail 的 10 分钟缓存（与入库预览共用一份），不再单发一条子集查询。
     return _boxRateLimiter.submit(function () {
-      return callBoxGQL(
-        item.endpoint, boxKey(item.box),
-        "query($id:ID!){findPerformer(id:$id){id birth_date country}}",
-        { id: performer.id }
-      );
-    }).then(function (d) {
-      var p = (d && d.findPerformer) || {};
-      return { age: birthDateToAge(p.birth_date), country: p.country || "" };
+      return boxPerfDetail(item.endpoint, boxKey(item.box), performer.id);
+    }).then(function (pf) {
+      if (!pf) return fallback;
+      return {
+        age: birthDateToAge(pf.birth_date),
+        country: pf.country || "",
+        image: (pf.images && pf.images[0] && pf.images[0].url) || "",
+      };
     }).catch(function () { return fallback; });
   }
 
@@ -12511,6 +12543,8 @@
     callBoxGQL: callBoxGQL,
     // box 演员详情：弹层与入库共用一次请求（见 BOX_PERF_DETAIL_QUERY 处注释）
     boxPerfDetail: boxPerfDetail,
+    // 发现页把自己的「库内演员映射」交给场景弹窗的头像卡（见 setLocalPerformerMaps）
+    setLocalPerformerMaps: setLocalPerformerMaps,
     // 两处「忽略」按钮共用的外观（场景详情弹窗 / 演员详情弹层）
     banButton: ssdBanButton,
     // 共享元数据通道（关注/忽略/性别偏好/已读）：四份数据、一张 rev 表

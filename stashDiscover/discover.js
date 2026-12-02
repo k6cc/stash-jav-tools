@@ -196,8 +196,7 @@
     var wanted = prefs.source || (ymlSettings && ymlSettings.preferredBox) || "";
     var pick = null;
     if (wanted) {
-      // endpoint 才是唯一键；name 分支只为兼容旧版本存下的值（也可能是
-      // yml preferredBox，那里本来就是域名片段）
+      // endpoint 才是唯一键；name 分支服务 yml preferredBox（那里写的是域名片段）
       for (var i = 0; i < boxes.length; i++) {
         if (boxes[i].endpoint === wanted) { pick = boxes[i]; break; }
       }
@@ -1670,7 +1669,7 @@
     if (s && s.endpoint) return !!SSD.isTPDBBox({ endpoint: s.endpoint });
     if (sourceIsTPDB()) return true;
     // 连数据集和 _dp.boxes 都还没就绪（首屏第一帧就是这种情况，热门视图又不拉
-    // 「最新」）：偏好里存的就是 endpoint（旧版也可能存了名字），直接认这个。
+    // 「最新」）：偏好里存的就是 endpoint，直接认这个。
     var pref = dpPrefs().source || "";
     if (!pref) return false;
     return !!SSD.isTPDBBox({ endpoint: pref }) || /theporndb/i.test(pref);
@@ -2020,8 +2019,8 @@
       var p = dpPrefs();
       var changed = {};
       Object.keys(patch || {}).forEach(function (k) {
-        // 值没变就不上传：性别偏好在进页面时会把服务端那份回写镜像，
-        // 每次都传一遍等于每次开页都白写一次 meta-prefs.json（rev 还会乱跳）
+        // 值没变就不上传：进页面时会把服务端那份回写镜像，逐键比过后只传真正
+        // 变的字段；否则每次开页都白写一次 meta-prefs.json（rev 还会乱跳）
         if (JSON.stringify(p[k]) !== JSON.stringify(patch[k])) changed[k] = patch[k];
         p[k] = patch[k];
       });
@@ -2048,17 +2047,6 @@
       }
       return false;
     }
-  }
-
-  // 一次性迁移（用户 2026-10-27）：旧 key skipPreviewNotify（"预告不提醒"，默认开）
-  // → 新 key notifyPreviewScenes（"预告也计入提醒"，默认关）。两者语义相反，默认
-  // 行为等价，所以只有明确选过「要提醒预告」（旧值 false）的用户需要补一条 true。
-  function migratePreviewPref() {
-    var p = dpPrefs();
-    if (!Object.prototype.hasOwnProperty.call(p, "skipPreviewNotify")) return;
-    if (p.skipPreviewNotify === false) p.notifyPreviewScenes = true;
-    delete p.skipPreviewNotify;
-    try { localStorage.setItem(LS_PREFIX + "prefs", JSON.stringify(p)); } catch (_) {}
   }
 
   // ── 关注 store（§6.1 轻量订阅，localStorage；P5 补轮询/收藏导入）────────
@@ -6634,11 +6622,7 @@
           op.textContent = o[1];
           sel.appendChild(op);
         });
-        // 老存储值是布尔（true/false）→ 归一到三态字符串
-        var cur = bag[p[0]];
-        if (cur === true) cur = "all";
-        else if (cur === false) cur = "none";
-        sel.value = cur || "all";
+        sel.value = bag[p[0]] || "all";
         sel.addEventListener("change", function () {
           var patch = {};
           patch[p[0]] = sel.value;
@@ -7111,7 +7095,7 @@
     // 避免误导性地跳回下拉第一项
     if (dNow && dNow.source) srcSel.value = dNow.source.endpoint || dNow.source.name || "";
     else if (prefs.source) {
-      // 旧版存的是 box name，这里顺带解析成 endpoint 完成迁移
+      // 回显成下拉里的那一项（prefs.source 可能是 yml preferredBox 那种域名片段）
       var chosen = resolveSource(_dp.boxes || [], null);
       srcSel.value = (chosen && chosen.endpoint) || prefs.source;
     }
@@ -8501,10 +8485,11 @@
   // ═══ init ════════════════════════════════════════════════════════════════
   function init() {
     console.log("[SSD] discover.js v" + (SSD.version || "?") + " loaded");
-    // 共享设置（跨设备，2026-12-02）：入库字段 / 通用 / Whisparr / 通知开关。
+    // 共享设置（跨设备，2026-12-02）：入库字段 / 通用 / 筛选 / Whisparr / 通知开关。
+    // 主 JS 在插件加载时已经拉起来了（筛选要服务发现 tab），这里等它，不重复请求。
     // 页面挂载等这一次（最多 4s）：先按本机旧值查一轮、再按服务器值重查纯属浪费。
-    var prefsSync = (SSD.dpSharedPrefs && SSD.dpSharedPrefs.sync)
-      ? SSD.dpSharedPrefs.sync() : Promise.resolve(false);
+    var prefsSync = SSD.dpPrefsSync || ((SSD.dpSharedPrefs && SSD.dpSharedPrefs.sync)
+      ? SSD.dpSharedPrefs.sync() : Promise.resolve(false));
     SSD.dpPrefsReady = new Promise(function (res) {
       var done = false;
       function fin() { if (!done) { done = true; res(); } }
@@ -8522,7 +8507,6 @@
     genderBootstrap();    // 性别偏好同理（跨设备一致，不再跟着浏览器走）
     ignoreBootstrap();    // 忽略名单同理
     readBootstrap();      // 已读记录：并集合并，空则上传本机这份
-    migratePreviewPref(); // 旧「预告不提醒」开关 → 新「预告也计入提醒」（用户 2026-10-27）
     sweepBadDpKeys();     // 坏键兜底清理（用户 2026-11-27 回归 F6）
     purgeOldCacheVersions(); // 升 v4 后旧的 .v1/.v2/.v3 缓存（只占配额、不再被读）
     migrateSmallCaches();    // 小对象缓存（owned/linked/trendingPerf/coAvatar）统一进 IDB

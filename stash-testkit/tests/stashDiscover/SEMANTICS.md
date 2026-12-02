@@ -302,7 +302,7 @@ Jackett 版本不输出，所以老的 `tracker` 字段恒为空串 —— 前�
 
 ```
 meta-prefs.json = { rev, updatedAt, data: {
-  prefs:  { source, recentDays, notifyPreviewScenes, whisparrProfile },
+  prefs:  { source, recentDays, notifyPreviewScenes, whisparrProfile, tagButton, askTags },
   import: { scene: {code,title,...,tags,studio,performers}, performer: {...} },
   notify: true|false
 } }

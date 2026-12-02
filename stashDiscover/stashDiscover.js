@@ -12328,11 +12328,9 @@
           var v = o.scene && o.scene[k];
           if (v === "all" || v === "existing" || v === "none") st.scene[k] = v;
         });
-        // 老版本 performers 是布尔：true → 全写，false → 不写（迁移一次即可）
+        // performers 是三态："all" / "existing" / "none"
         var pv = o.scene && o.scene.performers;
-        if (pv === true) st.scene.performers = "all";
-        else if (pv === false) st.scene.performers = "none";
-        else if (pv === "all" || pv === "existing" || pv === "none") st.scene.performers = pv;
+        if (pv === "all" || pv === "existing" || pv === "none") st.scene.performers = pv;
         IMPORT_PERF_KEYS.forEach(function (k) {
           if (o.performer && typeof o.performer[k] === "boolean") st.performer[k] = o.performer[k];
         });
@@ -12389,7 +12387,7 @@
   };
 
   // ─── 发现页设置跨设备（plugin-data/stashDiscover/meta-prefs.json）─────────
-  // 2026-12-02（用户）：入库默认字段 / 通用 / Whisparr 档案以前只在本机
+  // 2026-12-02（用户）：入库默认字段 / 通用 / 筛选 / Whisparr 档案以前只在本机
   // localStorage —— 换设备、换浏览器就回到默认。合成一份文档：
   //   { prefs: {...}, import: {scene, performer}, notify: bool }
   // 关注 / 忽略 / 性别 / 已读各有自己的文件（体积与写入频率差太多），这里只管设置。
@@ -12398,10 +12396,15 @@
   // 把这次改的字段盖回去再写一次。仍失败就 toast，不静默。
   // 只同步这几项（用户 2026-12-02 明确，角标/上限/模块不要跨设备）：
   //   通用 → 查询源 / 回看窗口 / 通知总闸 / 预告计入提醒
+  //   筛选 → 标签按钮 / 入库问标签（作用范围是演员页的发现 tab，发现页关着时也生效，
+  //          所以值可能在没有发现页的那一端被改过）
   //   Whisparr → 推送质量档案
   // 角标位置、总览与列表上限、总览模块、每页/排序/视图模式都是「这台设备的看法」，
   // 搬过去只会打乱另一端的布局；genderFilter 归 meta-gender.json，两头写必然打架。
-  var SHARED_PREF_KEYS = { source: 1, recentDays: 1, notifyPreviewScenes: 1, whisparrProfile: 1 };
+  var SHARED_PREF_KEYS = {
+    source: 1, recentDays: 1, notifyPreviewScenes: 1, whisparrProfile: 1,
+    tagButton: 1, askTags: 1
+  };
   var _sharedPrefs = { ready: null, pending: null, busy: false, timer: 0, warned: false };
 
   function sharedPrefsRead() {
@@ -12433,11 +12436,6 @@
     if (doc.prefs && typeof doc.prefs === "object") {
       var p = sharedPrefsRead();
       var before = JSON.stringify(p);
-      // 旧开关迁移：老客户端可能还留着 skipPreviewNotify
-      if (Object.prototype.hasOwnProperty.call(p, "skipPreviewNotify")) {
-        if (p.skipPreviewNotify === false) p.notifyPreviewScenes = true;
-        delete p.skipPreviewNotify;
-      }
       Object.keys(doc.prefs).forEach(function (k) {
         if (!SHARED_PREF_KEYS[k]) return;   // 白名单外的一律不认（含 genderFilter / 旧文件里的角标、上限）
         p[k] = doc.prefs[k];
@@ -12568,8 +12566,9 @@
     });
   }
 
-  // 进发现页时拉一次。服务器有就以服务器为准；服务器为空才把本机这份传上去
-  //（一次性迁移）。读失败不拦页面：先用本机这份，改动会重试写并 toast。
+  // 插件加载时拉一次（不挂在发现页上：筛选两项作用在演员页的发现 tab，发现页
+  // 关着也可能被改过）。服务器有就以服务器为准；服务器还没有这份文件就用本机
+  // 当前值建基线。读失败不拦页面：先用本机这份，改动会重试写并 toast。
   function sharedPrefsSync(force) {
     if (_sharedPrefs.ready && !force) return _sharedPrefs.ready;
     _sharedPrefs.ready = dpMetaGet("prefs").then(function (r) {
@@ -12783,7 +12782,7 @@
     },
     // 忽略记录的跨设备同步（发现页关掉时，发现 tab 靠它拿服务器那份）
     ignoreSync: ignoreSyncShared,
-    // 发现页设置跨设备（meta-prefs.json）：入库字段 / 通用 / Whisparr / 通知
+    // 发现页设置跨设备（meta-prefs.json）：入库字段 / 通用 / 筛选 / Whisparr / 通知
     dpSharedPrefs: {
       sync: sharedPrefsSync,
       patch: sharedPrefsQueue,
@@ -13024,15 +13023,11 @@
     if (!ids.length) return Promise.resolve(stamp(0));
 
     // 「预告也计入提醒」（默认关，用户 2026-10-27 语义反转）：关闭时预告场景
-    // 不计入导航角标。旧 key skipPreviewNotify 兼容读 —— discover.js 挂载时
-    // 会把旧值迁移成 notifyPreviewScenes，但本函数可能在它之前就跑。
-    // 提前到查询阶段算：续页判定要按同一口径判断「够不够 100 条」。
+    // 不计入导航角标。提前到查询阶段算：续页判定要按同一口径判断「够不够 100 条」。
     var skipPrev = true;
     try {
       var pf0 = JSON.parse(localStorage.getItem(DP_PREFS_KEY) || "null") || {};
-      var prevNotify0 = pf0.notifyPreviewScenes === true ||
-        (pf0.notifyPreviewScenes === undefined && pf0.skipPreviewNotify === false);
-      skipPrev = !prevNotify0;
+      skipPrev = pf0.notifyPreviewScenes !== true;
     } catch (_) {}
     var pollToday = localDateStr(new Date());
 
@@ -13815,6 +13810,11 @@
     if (isPerformerPage()) {
       setTimeout(ensureTabInjected, 300);
       setTimeout(ensureTabInjected, 1000);
+    }
+    // 设置跨设备：只有演员页的发现 tab 和插件页会读这些设置，在这两类页面先拉；
+    // 其他页面不白跑一次请求。discover.js 优先复用这个 Promise。
+    if (isPerformerPage() || /\/plugins\/stashDiscover/.test(window.location.pathname)) {
+      SSD.dpPrefsSync = sharedPrefsSync();
     }
     maybeLoadDiscover();
     dpPollFollowed(); // §6.4: follow-up check on Stash open, 6h-throttled inside

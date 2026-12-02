@@ -400,3 +400,21 @@ v2.9.3 换了缓存落点与部分 UI 文案/类名后，`scripts/` 里有探针
 角标位置、总览与列表上限、总览模块、排序/每页/视图模式、筛选全部留在本机。
 上传与采纳都按白名单裁剪，旧文件里多出来的键会在下一次写时自动消失。
 实测：改角标位置/每页/模块 → 服务端 rev 不动；改回看窗口 → 文件里只剩四个 prefs 键。
+
+**同日再收（用户：筛选按作用范围也该落库；没发过版，旧值兜底全清）**：
+
+- 筛选两项 `tagButton` / `askTags` 进白名单 —— 它们作用在演员页的发现 tab，发现页关着时也生效，
+  值可能在没开发现页的那一端被改过，所以按「设置」对待。
+- 同步起点从 discover.js 前移到主 JS：演员页 / 插件页加载时 `SSD.dpPrefsSync = sharedPrefsSync()`，
+  发现页 `init()` 复用同一个 Promise（没有才自己拉）。这样发现页关掉、discover.js 不加载时，
+  发现 tab 也已经拿到服务器那份。
+- 清掉「未发版、无旧用户数据」前提下的全部旧值分支：`migratePreviewPref()` 及调用、
+  `sharedPrefsAdopt` 里的 `skipPreviewNotify` 迁移、角标统计里旧 key 兜底读、
+  `importStore` 的 `performers` 布尔（true/false）兼容、入库字段弹窗的布尔归一、
+  `resolveSource` / 设置页回显里「旧版存 box name」的迁移注释。保留的只有当前格式：
+  `performers` 三态字符串、`notifyPreviewScenes` 布尔、`source` = endpoint。
+- 实测（rev 26 基线）：设置页关「标签按钮」→ rev 23 且 `prefs.tagButton=false`；开「问源站」→ rev 24；
+  文件改成 `tagButton=true, askTags=false, recentDays=33` 并 rev+1 → 重载镜像与两个开关同步回显，
+  本机的 `rows`/`mode` 未被覆盖；回看窗口改回 30 → rev 26；重载 rev 不动；
+  直接 patch 非白名单键（`rows`/`perPage`）→ rev 仍 26。
+

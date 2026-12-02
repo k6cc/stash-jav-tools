@@ -889,3 +889,6 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
 - **patch 要盖到 doc 上再传**。通知开关（`SSD:dp:notify`）这类独立 key 的调用方可能只 `patch({notify})`
   而没先写本地；只按本地快照上传会把这次改动丢掉（rev 涨了、值没变）。
 - **值比较用 JSON 字符串**：数组/对象（`order`、`rows`）用 `!==` 永远为真，会每次都传。
+- **同步起点别挂在发现页上**：`sync()` 原在 discover.js `init()`，`enableDiscoverPage=off` 时该文件根本不加载，
+  演员页的发现 tab 只能看本机旧值。现在主 JS 在演员页 / 插件页先 `SSD.dpPrefsSync = sharedPrefsSync()`，
+  discover 复用同一个 Promise；白名单外的 patch 整批滤掉后直接 return，不白送一次 rev。

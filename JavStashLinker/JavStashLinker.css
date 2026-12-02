@@ -426,6 +426,12 @@
   text-decoration: underline !important;
 }
 
+/* JAVStash 名字后的罗马音别名（本地库多为罗马音，供人工核对）：暗淡小字，不抢主名 */
+.jsm-name-alias {
+  color: #868e96 !important;
+  font-weight: 400 !important;
+}
+
 /* 查看 — 实心橘色按钮（当前标签页 SPA 跳转到本地演员详情） */
 .jsm-btn-view {
   background: #e8590c !important;

@@ -844,6 +844,10 @@
     },
   };
 
+  // 补全单演员运行中的实时进度。刻意不进 _state：逐条 setState 会整面板重建，
+  // 正是进度显示被重置回 0/N、列表滚动跳顶的根源。只在重渲染时被读取。
+  var _fpLive = null;
+
   function setState(updates, throttle) {
     for (var k in updates) _state[k] = updates[k];
     if (throttle) requestRender();
@@ -1395,6 +1399,7 @@
       }
 
       var scenes = fp.scenes;
+      _fpLive = { i: 0, total: scenes.length, applied: 0 };
       setManualTab({ fpComplete: { scenes: scenes, loading: false, running: true, done: false } });
       addLog(tc("=== 指纹补全开始: ", "=== Fingerprint completion start: ") + scenes.length +
         tc(" 个单演员场景 ===", " single-performer scenes ==="));
@@ -1410,6 +1415,7 @@
         if (i >= scenes.length) return Promise.resolve();
         var item = scenes[i];
         i++;
+        if (_fpLive) _fpLive.i = i;
 
         // The performer may have been linked by an earlier scene in this run.
         if ((item.local.stash_ids || []).some(function (s) { return s.endpoint === JAVSTASH_ENDPOINT; })) {
@@ -1440,6 +1446,7 @@
               (res.scene.title ? " [" + res.scene.title + "]" : ""));
             return applyMatchCached(item.local, res.jsPerf, overwrite).then(function () {
               applied++;
+              if (_fpLive) _fpLive.applied = applied;
               okNames.push(item.local.name);
               item.local.stash_ids = (item.local.stash_ids || [])
                 .concat([{ endpoint: JAVSTASH_ENDPOINT, stash_id: res.jsPerf.id }]);
@@ -1472,10 +1479,12 @@
           tc("，已绑定 ", ", already linked ") + already +
           tc("，失败 ", ", failed ") + failed +
           (failNames.length ? "（" + failNames.join("、") + "）" : "") + " ===");
+        _fpLive = null;
         setManualTab({ fpComplete: { scenes: remaining, loading: false, running: false, done: true } });
       }).catch(function (e) {
         // Unexpected abort — still finalize so the button greys out (done no matter what).
         addLog(tc("指纹补全异常终止: ", "Fingerprint completion aborted: ") + (e.message || e));
+        _fpLive = null;
         setManualTab({ fpComplete: {
           scenes: _state.manualTab.fpComplete.scenes,
           loading: false, running: false, done: true } });
@@ -1702,7 +1711,8 @@
   function addLog(msg) {
     _state.log.push(msg);
     appendLogDOM(msg);
-    if (!_state.scanning && !_state.applying) requestRender();
+    // 补全单演员期间只追加日志 DOM：全量重建会让进度条回落、列表滚动跳顶。
+    if (!_state.scanning && !_state.applying && !_fpLive) requestRender();
   }
 
   function addLogBatch(msg) {
@@ -1712,11 +1722,15 @@
   // ==================== Chunked List (virtual scroll) ====================
 
   var CHUNK_SIZE = 50;
+  // 每个列表已渲染的条数。整面板重建后按此恢复块数，否则列表高度缩回 50 条，
+  // 恢复滚动位置时会被浏览器截断回顶部。
+  var _chunkRendered = {};
 
-  function buildChunkedList(items, buildCardFn) {
+  function buildChunkedList(items, buildCardFn, cacheKey) {
     var container = el("div", "jsm-chunked");
     var sentinel = el("div", "jsm-sentinel", tc("加载中...", "Loading..."));
     var rendered = 0;
+    var observer = null;
 
     container.appendChild(sentinel);
 
@@ -1726,15 +1740,20 @@
         container.insertBefore(buildCardFn(items[i]), sentinel);
       }
       rendered = end;
+      if (cacheKey) _chunkRendered[cacheKey] = rendered;
       if (rendered >= items.length) {
         sentinel.remove();
+        if (observer) { observer.disconnect(); observer = null; }
       }
     }
 
-    renderChunk();
+    var target = cacheKey && _chunkRendered[cacheKey]
+      ? Math.min(_chunkRendered[cacheKey], items.length)
+      : 0;
+    do { renderChunk(); } while (rendered < target);
 
     if (rendered < items.length) {
-      var observer = new IntersectionObserver(function (entries) {
+      observer = new IntersectionObserver(function (entries) {
         if (entries[0].isIntersecting && rendered < items.length) {
           renderChunk();
         }
@@ -1749,6 +1768,7 @@
 
   var _rendering = false;
   var _rerenderRequested = false;
+  var _lastRenderedTab = null;
 
   function render() {
     // 渲染期间禁止重入：buildPanel 内的副作用（如手动 tab 触发 ensureManualList /
@@ -1763,8 +1783,15 @@
     if (active && active.classList && active.classList.contains("jsm-manual-query")) {
       restoreInput = { pos: active.selectionStart };
     }
+    // 面板自身是滚动容器（.jsm-panel-root，overflow-y:auto），清空 innerHTML 会把
+    // scrollTop 归零；重建后回填，点「应用/忽略」不该把人弹回列表顶部。
+    // 换 Tab 时列表内容整体变了，按旧位置恢复只会钳到底部，直接回到顶部。
+    var tabChanged = _lastRenderedTab !== _state.activeTab;
+    _lastRenderedTab = _state.activeTab;
+    var restoreScroll = tabChanged ? 0 : root.scrollTop;
     root.innerHTML = "";
     root.appendChild(buildPanel());
+    if (restoreScroll > 0) root.scrollTop = restoreScroll;
     if (restoreInput) {
       var input = root.querySelector(".jsm-manual-query");
       if (input) {
@@ -1973,7 +2000,7 @@
       } else if (unmatched.length === 0) {
         content.appendChild(el("div", "jsm-empty", tc("没有未匹配演员", "No unmatched performers")));
       } else {
-        content.appendChild(buildChunkedList(unmatched, buildUnmatchedCard));
+        content.appendChild(buildChunkedList(unmatched, buildUnmatchedCard, "unmatched"));
       }
     } else {
       // Auto / review tabs: engine A cards + "Search Matches" section for engine B
@@ -1990,11 +2017,11 @@
           (isAuto ? tc("没有自动匹配", "No auto matches") : tc("没有待审核匹配", "No review matches"))));
       } else {
         if (sceneItems.length > 0) {
-          content.appendChild(buildChunkedList(sceneItems, buildMatchCard));
+          content.appendChild(buildChunkedList(sceneItems, buildMatchCard, _state.activeTab + ":scene"));
         }
         if (searchItems.length > 0) {
           content.appendChild(el("div", "jsm-section-label", tc("搜索匹配", "Search Matches")));
-          content.appendChild(buildChunkedList(searchItems, buildSearchMatchCard));
+          content.appendChild(buildChunkedList(searchItems, buildSearchMatchCard, _state.activeTab + ":search"));
         }
       }
     }
@@ -2019,15 +2046,31 @@
     ]);
   }
 
-  // JAVStash performer name link — opens the performer page on javstash.org in
-  // a new browser tab (used for match verification).
-  function buildJsPerfLink(jsPerf) {
+  // 主名多为日文、本地库多为罗马音：showAlias 时追加第一个不含中日文的别名做核对，
+  // 数据来自已有查询的 aliases 字段，不额外发请求。
+  var _CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f]/;
+
+  function firstLatinAlias(jsPerf) {
+    var aliases = (jsPerf && jsPerf.aliases) || [];
+    var name = String((jsPerf && jsPerf.name) || "").toLowerCase();
+    for (var i = 0; i < aliases.length; i++) {
+      var a = String(aliases[i] || "").trim();
+      if (!a || _CJK_RE.test(a) || a.toLowerCase() === name) continue;
+      return a;
+    }
+    return "";
+  }
+
+  function buildJsPerfLink(jsPerf, showAlias) {
     var text = jsPerf.name + (jsPerf.disambiguation ? " (" + jsPerf.disambiguation + ")" : "");
-    return el("a", "jsm-link", text, {
+    var link = el("a", "jsm-link", text, {
       href: JAVSTASH_WEB + "/performers/" + jsPerf.id,
       target: "_blank",
       rel: "noopener noreferrer",
     });
+    var alias = showAlias ? firstLatinAlias(jsPerf) : "";
+    if (!alias) return link;
+    return el("span", "jsm-name-alias", [link, document.createTextNode(" (" + alias + ")")]);
   }
 
   // SPA 导航 — pushState + 合成 popstate 让 Stash 的 react-router 切换页面，
@@ -2082,13 +2125,13 @@
 
     // 忽略后收窄为一行（纯文本主名 + 已忽略徽章 + 恢复按钮）。
     if (isDismissed && !isApplied) {
-      return buildDismissedMatchCard(m.key, m.sceneTitle, m.javstashPerformer.name, m.localPerformer.name);
+      return buildDismissedMatchCard(m.key, m.sceneTitle, m.javstashPerformer, m.localPerformer.name);
     }
 
     var info = el("div", "jsm-card-info", [
       el("div", "jsm-scene-title", m.sceneTitle),
       el("div", "jsm-card-name", [
-        buildJsPerfLink(m.javstashPerformer),
+        buildJsPerfLink(m.javstashPerformer, true),
         document.createTextNode(" → "),
         (function () {
           var span = document.createElement("span");
@@ -2153,7 +2196,9 @@
 
   // 已忽略的匹配 — 收窄为一行：主名纯文本（不可点击），尾部「已忽略」徽章 + 「恢复」按钮。
   // 不显示证据描述/置信度徽章/查看/忽略按钮。
-  function buildDismissedMatchCard(key, sceneTitle, jsName, localName) {
+  function buildDismissedMatchCard(key, sceneTitle, jsPerf, localName) {
+    var alias = firstLatinAlias(jsPerf);
+    var jsName = jsPerf.name + (alias ? " (" + alias + ")" : "");
     return el("div", "jsm-card jsm-card-dismissed jsm-card-narrow", [
       el("div", "jsm-card-info", [
         sceneTitle ? el("div", "jsm-scene-title", sceneTitle) : null,
@@ -2276,7 +2321,9 @@
       parts.push(tc("未绑定演员 " + filtered.length + " 个", filtered.length + " unlinked performers"));
     }
     if (fp.running) {
-      parts = [tc("补全中 0/" + fp.scenes.length, "Completing 0/" + fp.scenes.length)];
+      var live = _fpLive || { i: 0, total: (fp.scenes || []).length, applied: 0 };
+      parts = [tc("补全中 " + live.i + "/" + live.total + "（已补全 " + live.applied + "）",
+                  "Completing " + live.i + "/" + live.total + " (" + live.applied + " applied)")];
     } else if (fp.done) {
       parts.push(fp.scenes.length > 0
         ? tc("已完成补全，" + fp.scenes.length + "个未命中",
@@ -2284,7 +2331,7 @@
         : tc("已完成补全", "Completed"));
     } else if (fp.scenes !== null && fp.scenes.length > 0) {
       parts.push(fp.scenes.length + tc("个单演员场景可补全",
-                                       fp.scenes.length + " single-performer scenes can be completed"));
+                                       " single-performer scenes can be completed"));
     }
     var ignoredCount = filtered === null
       ? 0
@@ -2358,7 +2405,7 @@
       return wrap;
     }
 
-    wrap.appendChild(buildChunkedList(filtered, buildManualRow));
+    wrap.appendChild(buildChunkedList(filtered, buildManualRow, "manual:" + filter));
     return wrap;
   }
 
@@ -2568,7 +2615,7 @@
     return el("div", "jsm-card" + (isApplied ? " jsm-card-applied" : ""), [
       el("div", "jsm-card-info", [
         el("div", "jsm-card-name", [
-          buildJsPerfLink(jsPerf),
+          buildJsPerfLink(jsPerf, true),
           jsPerf.deleted ? document.createTextNode("  [" + tc("已删除", "deleted") + "]") : null,
         ]),
         sub,
@@ -2589,12 +2636,12 @@
 
     // 忽略后收窄为一行（纯文本主名 + 已忽略徽章 + 恢复按钮）。
     if (isDismissed && !isApplied) {
-      return buildDismissedMatchCard(sm.key, null, jsPerf.name, sm.localPerformer.name);
+      return buildDismissedMatchCard(sm.key, null, jsPerf, sm.localPerformer.name);
     }
 
     var info = el("div", "jsm-card-info", [
       el("div", "jsm-card-name", [
-        buildJsPerfLink(jsPerf),
+        buildJsPerfLink(jsPerf, true),
         jsPerf.deleted ? document.createTextNode("  [" + tc("已删除", "deleted") + "]") : null,
         document.createTextNode(" → "),
         (function () {

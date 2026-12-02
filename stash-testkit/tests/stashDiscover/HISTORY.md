@@ -290,7 +290,7 @@ v2.9.3 换了缓存落点与部分 UI 文案/类名后，`scripts/` 里有探针
   写「N/M 失败」，不再出现「刚刚更新 + 模块全错误框」。
 - **时间戳只在整视图就绪时前进**：新增 `_dp.dsAt` 记每条数据集自己的 `fetchedAt`，
   `stampFetchedAt()` 要求本视图依赖无在途、无错误才并进 `_dp.fetchedAt`。
-- **不加重试**：仍由用户点「重试」；429 退避与超时口径不动。网络波动只影响慢，不触发额外请求。
+- **没动既有的一层自动重试**：`callBoxGQL` 里超时/断连/回非 JSON 各自动重来一次（等 1.5s），429 按 Retry-After 退避最多 2 次，单次调用总预算 45s；本次没加也没减这层。指的是重试用尽、进错误态之后不再自己循环，等用户点「重试」。
 - 回归：冷启动时序（加载中 1/4 → 2/4 → 刚刚更新，且只在模块齐了之后）、断源冷启动（2/4 失败）、
   冷启动中切视图（加载中 0/1）、status_refresh、refresh_scroll、read_inplace、mark_all_modal、
   batch_select、settings_switches、meta_stale 全过。

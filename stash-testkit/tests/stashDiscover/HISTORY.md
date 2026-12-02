@@ -374,3 +374,23 @@ v2.9.3 换了缓存落点与部分 UI 文案/类名后，`scripts/` 里有探针
 **同日再追补（用户：时间放到时间窗口下拉右侧）**：`.ssd-dp-subtime` 去掉 `margin-left:auto`，
 改为紧跟 `ssd-range` 之后（`headrow` 的 `gap:12px` 提供间距），翻页仍由它自己的 `margin-left:auto` 贴最右。
 实测桌面 1310px：下拉右边界 350 → 时间 362，同一行；420px 窄屏仍同一行（下拉 171 → 时间 183），翻页换行后贴右。
+
+### 发现页设置跨设备（2026-12-02，用户：存到 data 文件夹）
+
+用户要求：已忽略 / 性别偏好 / 入库默认字段 / 通用 / Whisparr 这些设置都算跨设备偏好，改存到 data 文件夹。
+现状核对：前两项早就在 `plugin-data/stashDiscover/`（`meta-ignore.json` / `meta-gender.json`，v2.9.4 起）；
+真正还只在本机的是入库默认字段、通用/筛选/角标/上限/模块、Whisparr 档案与通知开关。
+
+- 后端 `META_NAMES` 加 `prefs`；前端新增 `SSD.dpSharedPrefs`（主 JS），文档形状
+  `{ prefs, import:{scene,performer}, notify }`，落 `meta-prefs.json`，沿用同一套 rev/原子写。
+- 读：进发现页时 `sync()` 拉一次，服务器有就以服务器为准写进 localStorage 镜像；页面挂载等它（最多 4s），
+  避免先按本机旧值查一轮再按服务器值重查。列表过滤仍同步读镜像。
+- 写：`dpSetPrefs` / 入库字段 / 通知开关 → 本机立即生效 + 200ms 合并整份上传；**值没变不上传**。
+  冲突（rev 落后）→ 拉服务器那份、只把本次改的字段盖上去再写一次；仍失败 toast，说明「本机生效、未同步、下次以服务器为准」。
+- 明确不动：忽略 / 关注 / 性别 / 已读各自一份（忽略可到几百 KB，关注只有几 KB，合成一份会让每次点关注重传整包）。
+
+实测（测试实例）：删掉 `meta-prefs.json` 首次进设置页 → 本机这份被上传（含 import/notify）；
+模拟另一台设备把 `recentDays=45`、`mode=list` 写进文件 → 重载即回显；
+再制造 rev 落后并改 `recentDays=60` → 服务器同时保留对方的 `perPage=12` 与本次的 60；
+清空 localStorage 的 `prefs/import/notify` 三键重载 → 全部从服务器恢复（`director=false`、`notify=0` 也在）。
+重进页面 rev 不再自增；连续改两次回看窗口只产生一次写（最终值 64）。

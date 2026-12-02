@@ -89,7 +89,8 @@
   }
 
   // ── 2.0 设置与数据源（§3.6/§4.5）──────────────────────────────────────────
-  // yml 设置（服务端）负责低频项；localStorage 偏好（P6 弹窗写）负责其余。
+  // yml 设置（服务端）负责低频项；这份 prefs 是发现页弹窗写的，经主 JS 的
+  // SSD.dpSharedPrefs 同步到 plugin-data（2026-12-02），本地只当镜像。
   function dpPrefs() {
     var key = LS_PREFIX + "prefs";
     var raw;
@@ -151,7 +152,8 @@
   }
 
   // 发现页回看窗口（用户 2026-10-26）：总览短窗、演员 tab 长窗，两者独立。
-  // 发现页窗口持久化在 localStorage（发现页「设置」）；演员 tab 仍用插件设置。
+  // 发现页窗口是 prefs 里的 key（镜像在 localStorage，随设置同步到服务器）；
+  // 演员 tab 仍用插件设置。
   var DP_LOOKBACK_DEFAULT = 30;
   function dpRecentDays() {
     var v = toNum(dpPrefs().recentDays, DP_LOOKBACK_DEFAULT);
@@ -2016,8 +2018,21 @@
   function dpSetPrefs(patch) {
     try {
       var p = dpPrefs();
-      Object.keys(patch || {}).forEach(function (k) { p[k] = patch[k]; });
+      var changed = {};
+      Object.keys(patch || {}).forEach(function (k) {
+        // 值没变就不上传：性别偏好在进页面时会把服务端那份回写镜像，
+        // 每次都传一遍等于每次开页都白写一次 meta-prefs.json（rev 还会乱跳）
+        if (JSON.stringify(p[k]) !== JSON.stringify(patch[k])) changed[k] = patch[k];
+        p[k] = patch[k];
+      });
       localStorage.setItem(LS_PREFIX + "prefs", JSON.stringify(p));
+      // 跨设备（2026-12-02）：本机先落（即时生效）+ 服务器整份写，失败会 toast。
+      // 不能等服务器回来再改 UI —— 列表过滤/取数是同步读这份的。
+      try {
+        if (SSD.dpSharedPrefs && Object.keys(changed).length) {
+          SSD.dpSharedPrefs.patch({ prefs: changed });
+        }
+      } catch (_) {}
       return true;
     } catch (err) {
       // 配额满时 setItem 抛 QuotaExceededError：以前静默吞掉，用户以为改了，
@@ -7156,6 +7171,7 @@
     try { notifyOn = localStorage.getItem("SSD:dp:notify") !== "0"; } catch (_) {}
     var swN = switchToggle(notifyOn, function (on) {
       try { localStorage.setItem("SSD:dp:notify", on ? "1" : "0"); } catch (_) {}
+      try { if (SSD.dpSharedPrefs) SSD.dpSharedPrefs.patch({ notify: !!on }); } catch (_) {}
       try { window.dispatchEvent(new CustomEvent("ssd:notify-changed")); } catch (_) {}
     }, notifyLabel);
     rowN.appendChild(swN);
@@ -7553,8 +7569,17 @@
   function DiscoverPage() {
     var ref = React.useRef(null);
     React.useEffect(function () {
-      if (ref.current) mountPage(ref.current);
-      return function () { if (ref.current) ref.current.innerHTML = ""; };
+      var alive = true;
+      // 先等共享设置到齐再挂：否则会先按本机旧值查一轮（换源/窗口直接白跑），
+      // 挂上去以后再改又要重查。最多等 4s，服务器卡住也不至于白屏。
+      var ready = SSD.dpPrefsReady || Promise.resolve();
+      ready.then(function () {
+        if (alive && ref.current) mountPage(ref.current);
+      });
+      return function () {
+        alive = false;
+        if (ref.current) ref.current.innerHTML = "";
+      };
     }, []);
     return React.createElement("div", { ref: ref, className: "ssd-dp-page" });
   }
@@ -8476,6 +8501,23 @@
   // ═══ init ════════════════════════════════════════════════════════════════
   function init() {
     console.log("[SSD] discover.js v" + (SSD.version || "?") + " loaded");
+    // 共享设置（跨设备，2026-12-02）：入库字段 / 通用 / Whisparr / 通知开关。
+    // 页面挂载等这一次（最多 4s）：先按本机旧值查一轮、再按服务器值重查纯属浪费。
+    var prefsSync = (SSD.dpSharedPrefs && SSD.dpSharedPrefs.sync)
+      ? SSD.dpSharedPrefs.sync() : Promise.resolve(false);
+    SSD.dpPrefsReady = new Promise(function (res) {
+      var done = false;
+      function fin() { if (!done) { done = true; res(); } }
+      prefsSync.then(fin, fin);
+      setTimeout(fin, 4000);
+    });
+    // 服务器那份晚到（超过 4s 才回来）：页面已经在用本机旧值，按新设置重查一次
+    window.addEventListener("ssd:prefs-changed", function () {
+      if (!_dp.refs.page) return;
+      resetDataState();
+      ensureData(viewDataKeys(_dp.view));
+      render();
+    });
     followBootstrap();    // 共享关注名单：服务端优先，空则上传本机这份（论坛 #63）
     genderBootstrap();    // 性别偏好同理（跨设备一致，不再跟着浏览器走）
     ignoreBootstrap();    // 忽略名单同理

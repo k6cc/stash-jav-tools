@@ -11827,7 +11827,7 @@
   // 放在主 JS 而不是发现页模块里：忽略按钮在原生场景页也会出现，那时发现页的
   // 模块根本没加载。四份数据共用同一张 rev 表，谁写都走这里。
   // 口径：先服务器、成功后再落本地；失败当场报错；不做离线队列、不做后台重试。
-  var _dpMetaRev = { follow: 0, ignore: 0, gender: 0, read: 0 };
+  var _dpMetaRev = { follow: 0, ignore: 0, gender: 0, read: 0, prefs: 0 };
   // 元数据这几条写请求本来就小，30 秒还没回来基本就是卡住了。加超时不是为了
   // 自动重试，而是为了能对用户说出「超时」这个原因（用户 2026-12-01 要求失败
   // 提示要能判断：超时 / 文件占用）。
@@ -12364,16 +12364,230 @@
     set: function (kind, patch) {
       var bag = importStore()[kind === "performer" ? "performer" : "scene"];
       Object.keys(patch || {}).forEach(function (k) { bag[k] = patch[k]; });
-      return importWrite();
+      var r = importWrite();
+      // 整包上传这一个袋子：服务器那份是完整快照，单传一个字段会把别的字段抹掉
+      if (r && r.ok) {
+        var one = {};
+        one[kind === "performer" ? "performer" : "scene"] = bag;
+        sharedPrefsQueue({ import: one });
+      }
+      return r;
     },
     reset: function (kind) {
       var d = importDefaults();
       if (kind === "performer") importStore().performer = d.performer;
       else importStore().scene = d.scene;
-      return importWrite();
+      var r = importWrite();
+      if (r && r.ok) {
+        var one = {};
+        one[kind === "performer" ? "performer" : "scene"] = importStore()[kind === "performer" ? "performer" : "scene"];
+        sharedPrefsQueue({ import: one });
+      }
+      return r;
     },
     reload: function () { _importMemo = null; return importStore(); },
   };
+
+  // ─── 发现页设置跨设备（plugin-data/stashDiscover/meta-prefs.json）─────────
+  // 2026-12-02（用户）：入库默认字段 / 通用 / 筛选 / 角标 / 上限 / 模块 /
+  // Whisparr 档案 / 通知开关以前只在本机 localStorage —— 换设备、换浏览器就回到
+  // 默认。合成一份文档：
+  //   { prefs: {...}, import: {scene, performer}, notify: bool }
+  // 关注 / 忽略 / 性别 / 已读各有自己的文件（体积与写入频率差太多），这里只管设置。
+  // 口径与那几份一致：服务器为准，本地只当镜像（列表过滤每帧都要同步读）；
+  // 写 = 本地先落（即时反馈）+ 服务器整份写；rev 落后说明别的设备先改过 → 拉最新、
+  // 把这次改的字段盖回去再写一次。仍失败就 toast，不静默。
+  // genderFilter 不进来：性别偏好单独在 meta-gender.json，两头写必然打架。
+  var _sharedPrefs = { ready: null, pending: null, busy: false, timer: 0, warned: false };
+
+  function sharedPrefsRead() {
+    try {
+      var o = JSON.parse(localStorage.getItem("SSD:dp:prefs") || "null");
+      return (o && typeof o === "object") ? o : {};
+    } catch (_) { return {}; }
+  }
+  function sharedPrefsWrite(p) {
+    try { localStorage.setItem("SSD:dp:prefs", JSON.stringify(p)); return true; }
+    catch (_) { return false; }
+  }
+  function sharedNotifyOn() {
+    try { return localStorage.getItem(DP_NOTIFY_KEY) !== "0"; } catch (_) { return true; }
+  }
+  function sharedDocNow() {
+    var p = sharedPrefsRead();
+    delete p.genderFilter;
+    return { prefs: p, import: dpImport.get(), notify: sharedNotifyOn() };
+  }
+
+  // 服务器 → 本地镜像。字段级合并：服务器有值的覆盖本地，本地独有的键保留
+  //（新版客户端多出来的键不会被一次同步抹掉）
+  function sharedPrefsAdopt(doc) {
+    if (!doc || typeof doc !== "object") return false;
+    var changed = false;
+    if (doc.prefs && typeof doc.prefs === "object") {
+      var p = sharedPrefsRead();
+      var before = JSON.stringify(p);
+      // 旧开关迁移：老客户端可能还留着 skipPreviewNotify
+      if (Object.prototype.hasOwnProperty.call(p, "skipPreviewNotify")) {
+        if (p.skipPreviewNotify === false) p.notifyPreviewScenes = true;
+        delete p.skipPreviewNotify;
+      }
+      Object.keys(doc.prefs).forEach(function (k) {
+        if (k === "genderFilter") return;
+        p[k] = doc.prefs[k];
+      });
+      // 本地镜像里保留 genderFilter：同步读的调用方（性别过滤/设置回显）要用，
+      // 它由 meta-gender 维护；只在上传的 doc 里剔掉（见 sharedDocNow）。
+      if (JSON.stringify(p) !== before) { sharedPrefsWrite(p); changed = true; }
+    }
+    if (doc.import && typeof doc.import === "object") {
+      var cur = JSON.stringify(dpImport.get());
+      var next = JSON.stringify(doc.import);
+      if (cur !== next) {
+        try { localStorage.setItem(DP_IMPORT_KEY, next); } catch (_) {}
+        dpImport.reload();
+        changed = true;
+      }
+    }
+    if (typeof doc.notify === "boolean") {
+      var wasOn = sharedNotifyOn();
+      try { localStorage.setItem(DP_NOTIFY_KEY, doc.notify ? "1" : "0"); } catch (_) {}
+      if (wasOn !== doc.notify) {
+        try { window.dispatchEvent(new CustomEvent("ssd:notify-changed")); } catch (_) {}
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  function sharedMerge(dst, src) {
+    if (src.prefs) Object.keys(src.prefs).forEach(function (k) {
+      if (k === "genderFilter") return;   // 性别偏好走 meta-gender，不在这份里两头写
+      dst.prefs[k] = src.prefs[k];
+    });
+    if (src.import) Object.keys(src.import).forEach(function (k) { dst.import[k] = src.import[k]; });
+    if (typeof src.notify === "boolean") dst.notify = src.notify;
+    return dst;
+  }
+
+  // 连点几个开关 = 一次上传。200ms 足够把一轮点击并成一份
+  function sharedPrefsQueue(patch) {
+    if (!patch) return;
+    var p = _sharedPrefs.pending || { prefs: {}, import: {}, notify: null };
+    sharedMerge(p, patch);
+    _sharedPrefs.pending = p;
+    clearTimeout(_sharedPrefs.timer);
+    _sharedPrefs.timer = setTimeout(function () { sharedPrefsFlush(0); }, 200);
+  }
+
+  function sharedPrefsWarn(msg) {
+    if (_sharedPrefs.warned) return;
+    _sharedPrefs.warned = true;
+    dpToast(tc("设置已在本机生效，但没能同步到服务器：" + msg + "（下次打开会以服务器版本为准）",
+      "Applied on this device, but not synced: " + msg + " (the server copy wins next time you open)"),
+      { duration: 8000 });
+  }
+
+  function sharedPrefsFlush(attempt) {
+    if (_sharedPrefs.busy) return;
+    var patch = _sharedPrefs.pending;
+    if (!patch) return;
+    _sharedPrefs.pending = null;
+    _sharedPrefs.busy = true;
+    // 以本机镜像为底，再把这次改动盖上去：调用方一般已经先写了本地，
+    // 但 notify 这类单独 key 的也允许只传 patch（测试入口 / 将来的调用方）
+    var doc = sharedDocNow();
+    if (patch.prefs) Object.keys(patch.prefs).forEach(function (k) {
+      if (k !== "genderFilter") doc.prefs[k] = patch.prefs[k];
+    });
+    if (patch.import) Object.keys(patch.import).forEach(function (k) { doc.import[k] = patch.import[k]; });
+    if (typeof patch.notify === "boolean") doc.notify = patch.notify;
+    dpMetaPut("prefs", doc).then(function (r) {
+      if (r && r.ok) {
+        _sharedPrefs.busy = false;
+        _sharedPrefs.warned = false;
+        // 回写一次镜像：只传 patch、没先写本地的调用方（notify）也能对齐。
+        // 但飞行中又有新改动时不回写 —— 那份 doc 比本地旧，会把刚点的值盖回去。
+        if (!_sharedPrefs.pending) sharedPrefsAdopt(doc);
+        if (_sharedPrefs.pending) sharedPrefsFlush(0);
+        return;
+      }
+      if (r && r.stale) {
+        // 别的设备先改过：服务器那份 + 本次（含飞行中又改的）字段，合完再写一次
+        var extra = _sharedPrefs.pending;
+        _sharedPrefs.pending = null;
+        if (extra) sharedMerge(patch, extra);
+        var srv = r.data && typeof r.data === "object" ? r.data : {};
+        var merged = {
+          prefs: Object.assign({}, srv.prefs || {}, patch.prefs || {}),
+          import: Object.assign({}, srv.import || {}, patch.import || {}),
+          notify: typeof patch.notify === "boolean" ? patch.notify
+                : (typeof srv.notify === "boolean" ? srv.notify : sharedNotifyOn()),
+        };
+        delete merged.prefs.genderFilter;   // 同上：性别偏好单独一份
+        sharedPrefsAdopt(merged);
+        if (attempt >= 1) {
+          _sharedPrefs.busy = false;
+          sharedPrefsWarn(tc("另一台设备同时在改", "another device is editing"));
+          return;
+        }
+        dpMetaPut("prefs", merged).then(function (r2) {
+          _sharedPrefs.busy = false;
+          if (r2 && r2.ok) {
+            _sharedPrefs.warned = false;
+            if (_sharedPrefs.pending) sharedPrefsFlush(0);
+            return;
+          }
+          sharedPrefsWarn((r2 && r2.error) || tc("另一台设备同时在改", "another device is editing"));
+        }, function (e) {
+          _sharedPrefs.busy = false;
+          sharedPrefsWarn((e && e.message) || String(e));
+        });
+        return;
+      }
+      _sharedPrefs.busy = false;
+      sharedPrefsWarn((r && r.error) || tc("未知原因", "unknown"));
+    }, function (e) {
+      _sharedPrefs.busy = false;
+      sharedPrefsWarn((e && e.message) || String(e));
+    });
+  }
+
+  // 进发现页时拉一次。服务器有就以服务器为准；服务器为空才把本机这份传上去
+  //（一次性迁移）。读失败不拦页面：先用本机这份，改动会重试写并 toast。
+  function sharedPrefsSync(force) {
+    if (_sharedPrefs.ready && !force) return _sharedPrefs.ready;
+    _sharedPrefs.ready = dpMetaGet("prefs").then(function (r) {
+      if (!r) return false;
+      _dpMetaRev.prefs = r.rev || 0;
+      var d = r.data;
+      var hasSrv = !!(d && typeof d === "object" &&
+        ((d.prefs && Object.keys(d.prefs).length) ||
+         (d.import && Object.keys(d.import).length) ||
+         typeof d.notify === "boolean"));
+      if (hasSrv) {
+        var changed = sharedPrefsAdopt(d);
+        // 只在「首屏拉取」时广播：页面可能已经挂了（超时后才回来），要按新设置重画。
+        // 写冲突时的合并不能再广播 —— 那会把用户正在看的列表整个重查一遍。
+        if (changed) {
+          try { window.dispatchEvent(new CustomEvent("ssd:prefs-changed")); } catch (_) {}
+        }
+        return changed;
+      }
+      return dpMetaPut("prefs", sharedDocNow()).then(function (w) {
+        if (w && w.stale && w.data) return sharedPrefsAdopt(w.data);
+        if (!w || !w.ok) sharedPrefsWarn((w && w.error) || tc("未知原因", "unknown"));
+        return false;
+      });
+    }).catch(function (e) {
+      console.warn("[SSD] shared prefs sync failed:", e);
+      dpToast(tc("设置读取失败：" + ((e && e.message) || e) + "（先用本机这份）",
+        "Could not read the shared settings: " + ((e && e.message) || e) + " (using this device's copy)"),
+        { duration: 8000 });
+      return false;
+    });
+    return _sharedPrefs.ready;
+  }
 
   // ─── 剪贴板 ────────────────────────────────────────────────────────────
   // navigator.clipboard 只在 secure context（https 或 localhost）存在。用局域网 IP
@@ -12554,6 +12768,13 @@
     },
     // 忽略记录的跨设备同步（发现页关掉时，发现 tab 靠它拿服务器那份）
     ignoreSync: ignoreSyncShared,
+    // 发现页设置跨设备（meta-prefs.json）：入库字段 / 通用 / Whisparr / 通知
+    dpSharedPrefs: {
+      sync: sharedPrefsSync,
+      patch: sharedPrefsQueue,
+      doc: sharedDocNow,
+      adopt: sharedPrefsAdopt,
+    },
     // TPDB REST fallback（列表接口故障）
     callBoxSceneList: callBoxSceneList,
     callBoxPerformerList: callBoxPerformerList,

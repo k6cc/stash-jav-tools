@@ -297,3 +297,18 @@ Jackett 版本不输出，所以老的 `tracker` 字段恒为空串 —— 前�
 - **tagMerge**（源码可读，同作者）：`normalize` 用 **NFKC** + 小写 + 剔分隔符 `\s·、，,。/-—_・`，比本插件的 `normalizedName`（NFC + 去空白）强，能命中全角与 `A / B` 写法；`candidateWords` + `filterTagHits` 是「本地主名/别名 ↔ 远端 name/aliases 归一化全等」的双向精确匹配，可直接搬。fill 缓存 `tgm.fillCache.v1.<endpoint>` **只存命中词**，未命中跨会话重查（能捕捉源站新增实体）。
 - **binge**（`index.html` 打包 998KB，需用 `node -e` 按关键字切上下文读）：缓存键 `binge.source.<host>.newScenes.*`，与本插件同源形状，但写缓存是 `try{setItem}catch{}`——**无预算、无衰减、无告警**，比本插件弱；值得抄的只有「读时逐条校验 shape，坏数据当 miss」。它调的 `scrapeSinglePerformer({stash_box_index, stash_id})` 在当前 schema 已不成立（现为 `source` + `input{performer_id}`）。
 - **`scrapeSinglePerformer` 抓 stash-box 演员（实测不可用）**：uuid → `strconv.Atoi` 报错；TPDB 数字 id → `performer with id 467417 not found`；`performer_input{stored_id}` → `not implemented`；`scrapePerformerURL` → index out of range。按 `input:{query:名字}` 能回结果（JAVStash 10 条 / TPDB 1 条），但 `stored_id` 为 null、无法确认是哪一位，且 TPDB 记录本身几乎全空（1 条只有 `fake_tits`）。结论：补全演员字段继续走 raw box GraphQL，别指望 scraper 层。
+
+## 设置同步的数据形状（2026-12-02）
+
+```
+meta-prefs.json = { rev, updatedAt, data: {
+  prefs:  { ...SSD:dp:prefs 的键，除 genderFilter... },
+  import: { scene: {code,title,...,tags,studio,performers}, performer: {...} },
+  notify: true|false
+} }
+```
+
+- 服务器是权威副本；localStorage 只是镜像，给「每帧都要读」的同步路径用。
+- 合并是**字段级**：服务器有值的键覆盖镜像，镜像独有、服务器没有的键保留（新版客户端多出来的键不会被一次同步抹掉）。
+- `import` 按整袋替换（`scene` / `performer` 各自一袋）：只传一个字段会把同袋其它字段抹掉。
+- 上传冲突重试时按「服务器 + 本次 patch」重建文档，不用本地整份盖 —— 否则会把对方设备的改动一并冲掉。

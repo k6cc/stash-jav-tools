@@ -161,14 +161,15 @@ def emit_error(msg):
     print(json.dumps({"error": msg}, ensure_ascii=False), flush=True)
 
 
-# ─── 共享元数据（关注 / 忽略 / 性别偏好 / 已读）──────────────────────────
+# ─── 共享元数据（关注 / 忽略 / 性别偏好 / 已读 / 设置）────────────────────
 # 关注名单以前只活在 localStorage：换设备、换浏览器就没了（论坛 #63）。这里把它
 # 落到 plugin-data/stashDiscover/ 下，所有设备读同一份。
 # 后端对内容不透明：结构由前端定，后端只保证原子写、版本号自增、大小上限。
 # 不写进插件目录、也不走 ui.assets —— 那个目录匿名可读可列（见上面 emit_result 的注）。
-# 四份分开存（meta-follow.json / meta-ignore.json / meta-gender.json / meta-read.json）：
-# 忽略记录可以到几百 KB，关注只有几 KB，合成一份会让每次点关注都重传整包。
-META_NAMES = ("follow", "ignore", "gender", "read")
+# 按写入频率与体积分开存（meta-follow / ignore / gender / read / prefs）：
+# 忽略记录可以到几百 KB，关注只有几 KB，合成一份会让每次点关注都重传整包；
+# prefs 是发现页设置（入库字段 / 通用 / Whisparr / 通知），几 KB，改动频繁但都是碎片写。
+META_NAMES = ("follow", "ignore", "gender", "read", "prefs")
 META_MAX_BYTES = 4 * 1024 * 1024   # 单份上限，防写错东西把磁盘塞满
 
 

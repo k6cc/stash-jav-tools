@@ -22,7 +22,7 @@
   window.__ssdLoaded = true;
 
   var PLUGIN_ID = "stashDiscover";
-  var PLUGIN_VERSION = "2.9.9";
+  var PLUGIN_VERSION = "2.9.10";
   // DOM event fired after a discover-page scene is saved to the library;
   // discover.js listens and drops the card from its results
   var SCENE_SAVED_EVENT = "ssd:scene-saved";
@@ -44,32 +44,33 @@
   // 本/主按钮）按 WCAG 对比度推算，面板自然融入 Stash 深色、浅色或自定义
   // CSS；Flexoki 主题插件启用时直接用其精确值。语义色（红=危险、绿=成功、
   // 黄=提醒、蓝=链接/信息）保留 Flexoki 色相并明暗适配：形状 3:1、文本 4.5:1。
-  //   T = suiteTheme({ id, scope, extra })  scope: 插件根选择器
+  //   T = suiteTheme({ id, scope, extra, prefix })  scope: 插件根选择器
   //   T.start()   写入 scope { --sx-*: ... }，主题变化时重写
   //   T.t         当前 token（#RRGGBB）
   //   T.mode      "flexoki" | "dark" | "light"
   //   T.on(fn)    主题变化回调
+  //   prefix      令牌前缀，默认 "--sx-"；多个插件共存时各用各的命名空间
   function suiteTheme(o) {
     o = o || {};
     const FLEX = {
-      bg: "#100F0F", bg2: "#1C1B1A", ui: "#282726", ui2: "#343331", ui3: "#403E3C", raise: "#2D2C2A", edge: "#48463F",
-      line: "#0D0C0C", line2: "#0B0A0A", deep: "#000000", slab: "#232120",
-      tx3: "#575653", tx2b: "#6F6E69", tx2: "#878580", tx1b: "#B7B5AC", tx: "#CECDC3", hi: "#E6E4D9", grey: "#9F9D96",
-      paper: "#FFFCF0", on: "#100F0F", acc: "#DA702C", "acc-tx": "#100F0F",
+      bg: "#100F0F", bg2: "#1C1B1A", ui: "#282726", ui2: "#343331", ui3: "#403E3C",
+      edge: "#48463F", line: "#0D0C0C", line2: "#0B0A0A", deep: "#000000",
+      tx3: "#575653", tx2: "#878580", tx1b: "#B7B5AC", tx: "#CECDC3", hi: "#E6E4D9",
+      acc: "#DA702C", "acc-tx": "#100F0F",
     };
-    // 每个色相: [base 400, pressed 600, text 300, tint 200, deep 700]
+    // 每个色相: [base 400, pressed 600, text 300]
     const HUES = {
-      re: ["#D14D41", "#AF3029", "#E8705F", "#F89A8A", "#942822"], or: ["#DA702C", "#BC5215", "#EC8B49", "#F9AE77", "#9D4310"],
-      ye: ["#D0A215", "#AD8301", "#DFB431", "#ECCB60", "#8E6B01"], gr: ["#879A39", "#66800B", "#A9BA5A", "#BEC97E", "#536907"],
-      cy: ["#3AA99F", "#24837B", "#5ABDAC", "#87D3C3", "#1C6C66"], bl: ["#4385BE", "#205EA6", "#66A0C8", "#92BFDB", "#1A4F8C"],
-      pu: ["#8B7EC8", "#5E409D", "#A699D0", "#C4B9E0", "#4F3685"], ma: ["#CE5D97", "#A02F6F", "#E47DA8", "#F4A4C2", "#87285E"],
+      re: ["#D14D41", "#AF3029", "#E8705F"], or: ["#DA702C", "#BC5215", "#EC8B49"],
+      ye: ["#D0A215", "#AD8301", "#DFB431"], gr: ["#879A39", "#66800B", "#A9BA5A"],
+      bl: ["#4385BE", "#205EA6", "#66A0C8"],
+      ma: ["#CE5D97", "#A02F6F", "#E47DA8"],
     };
-    Object.keys(HUES).forEach((h) => { const v = HUES[h]; FLEX[h] = v[0]; FLEX[h + "-d"] = v[1]; FLEX[h + "-tx"] = v[2]; FLEX[h + "-l"] = v[3]; });
+    Object.keys(HUES).forEach((h) => { const v = HUES[h]; FLEX[h] = v[0]; FLEX[h + "-tx"] = v[2]; });
+    FLEX["re-d"] = HUES.re[1];
     const STASH = { bg: "#202B33", surface: "#30404D", text: "#F5F8FA", muted: "#BFCCD6", primary: "#137CBD" };
     const SHADOW = (k) => {
       const a = (x) => "rgba(0,0,0," + +(x * k).toFixed(3) + ")";
-      return { sh: "0 1px 0 " + a(0.7) + ", 0 12px 24px -10px " + a(0.65), float: "0 1px 0 " + a(0.7) + ", 0 20px 50px -12px " + a(0.75),
-               well: "inset 0 2px 5px " + a(0.5) };
+      return { sh: "0 1px 0 " + a(0.7) + ", 0 12px 24px -10px " + a(0.65), float: "0 1px 0 " + a(0.7) + ", 0 20px 50px -12px " + a(0.75) };
     };
 
     function parse(s) {
@@ -117,6 +118,16 @@
       return out;
     }
 
+    // 反色面板：弹窗壳是多文字底色，面板块要比它亮一档才立得住，但不能亮过
+    // 卡片本身。bg2 落在壳与卡片之间时直接用；不够亮时取壳与卡片的中间面。
+    function panelFor(t) {
+      const c = t.bg2;
+      if (lum(c) > lum(t.sheet) && contrast(c, t.sheet) >= 1.08) return c;
+      // bg2 不比壳亮时，取壳与卡片之间的中间面，保证「壳 < 框 ≤ 卡」的层次
+      const mid = mix(t.sheet, t.ui, 0.5);
+      return lum(mid) > lum(t.sheet) ? mid : c;
+    }
+
     function derive(s) {
       s = s || {};
       const pick = (v, d) => { const c = parse(v); return c && c[3] > 0 ? c : parse(d); };
@@ -125,46 +136,49 @@
       const dark = lum(bg) < lum(tx) || (lum(bg) < 0.18 && contrast(bg, tx) < 3);
       if (contrast(tx, bg) < 4.5) tx = dark ? "#F5F8FA" : "#1C2127";
       let ui = hex(over(pick(s.surface, parse(s.bg) ? bg : STASH.surface), bg));
-      // B 方案（2026-12-03）：原生卡片确实是实色时，直接用它的表面色，不再因为
-      // 「面比页底亮」就丢弃。默认主题 #30404D 对 #202B33 的对比度是 1.352，
-      // 旧阈值 1.35 刚好把它压回页底色，四块面板因此看不出层级。
-      // 例外：Sticky 的卡片是近乎透明的白（.04）铺在整页渐变上。这时采样到的
-      // 「面」只是渐变某一点的合成值，拿它当实色会把卡片刷亮；保留旧的
-      // 「面明显离底就吃页底」行为，等透明分支单独实测后再定。
-      const gradientCard = !!s.pageGradient && !s.surfaceOpaque;
-      if (gradientCard && contrast(ui, bg) > 1.35) ui = bg;
-      else if (contrast(ui, bg) < 1.04 || contrast(ui, bg) > 3 || (dark ? lum(ui) < lum(bg) : false)) ui = mix(bg, tx, dark ? 0.07 : 0.035);
+      // 表面色只做一次合法性校验：与页底太接近（<1.04）或过亮（>3）说明主题
+      // 给错了/给的是透明叠加值，改按页底与正文色混出一档。浅色主题再兜一次。
+      if (contrast(ui, bg) < 1.04 || contrast(ui, bg) > 3 || (dark ? lum(ui) < lum(bg) : false)) ui = mix(bg, tx, dark ? 0.07 : 0.035);
       if (!dark && contrast(ui, bg) < 1.04) ui = bg;
       const t = { bg, ui, tx };
+      // 弹窗壳（原生多文字面板 .detail-header）先按采样值走；如果它比页底亮，
+      // 说明这是主题的抬升玻璃/半透明层（各主题的玻璃、渐变采样、bg2 都是这类），
+      // 弹窗壳不跟这层走，统一退回页底。
+      // 默认主题的壳比页底暗（#192127 < #202B33），不会被这条改掉。
+      const sh = parse(s.sheet);
+      t.sheet = sh && sh[3] > 0 ? hex(over(sh, bg)) : bg;
+      if (lum(t.sheet) > lum(bg) && contrast(t.sheet, bg) > 1.1) t.sheet = bg;
       t.bg2 = dark ? mix(bg, ui, 0.5) : mix(ui, tx, 0.04);
       t.ui2 = mix(ui, tx, dark ? 0.075 : 0.06);
       t.ui3 = mix(ui, tx, dark ? 0.145 : 0.13);
+      // 工具栏：bg2 与页底拉不开时改用卡片面，避免“没铺底”的观感。
+      const useBar = contrast(t.bg2, bg) >= 1.1;
+      t.bar = useBar ? t.bg2 : t.ui;
+      t.panel = panelFor(t);
+      // 大信息面板：工具栏已经退到卡片面时，面板也跟卡片面，保证「壳 < 框 ≤ 卡」。
+      t["panel-strong"] = useBar ? t.panel : t.ui;
+      t.panel2 = useBar ? t.ui2 : mix(t.panel, t.ui, 0.5);
       const bd = parse(s.border);
       if (bd && bd[3] > 0) { const b = hex(over(bd, ui)), r = contrast(b, ui); if (r > 1.1 && r < 3) t.ui3 = b; }
-      t.raise = dark ? mix(ui, tx, 0.03) : mix(ui, "#FFFFFF", 0.5);
       t.edge = dark ? mix(ui, tx, 0.19) : mix(ui, "#FFFFFF", 0.7);
       t.line = dark ? mix(bg, "#000000", 0.19) : mix(ui, tx, 0.2);
       t.line2 = dark ? mix(bg, "#000000", 0.31) : mix(ui, tx, 0.22);
       t.deep = dark ? "#000000" : mix(ui, tx, 0.25);
-      t.slab = dark ? mix(bg, tx, 0.07) : mix(bg, tx, 0.1);
       t.hi = mix(tx, dark ? "#FFFFFF" : "#000000", 0.45);
       t.tx1b = mix(tx, ui, 0.14);
       const mu = parse(s.muted);
       let tx2 = mix(tx, ui, 0.43);
       if (mu && mu[3] > 0) { const m = hex(over(mu, ui)); if (contrast(m, ui) < contrast(tx, ui) * 0.92) tx2 = m; }
       t.tx2 = fit(tx2, [ui, bg], 4.5, dark);
-      t.tx2b = mix(tx, ui, 0.57);
       t.tx3 = mix(tx, ui, 0.66);
-      t.grey = fit(mix(tx, ui, 0.3), [ui, bg], 4.5, dark);
-      t.paper = FLEX.paper;
       t.on = dark ? mix(bg, "#000000", 0.4) : "#FFFFFF";
       Object.keys(HUES).forEach((h) => {
         const v = HUES[h];
         t[h] = fit(dark ? v[0] : v[1], [ui, bg], 3, dark);
-        t[h + "-d"] = dark ? v[1] : mix(t[h], "#000000", 0.2);
         t[h + "-tx"] = fit(dark ? v[2] : v[1], [ui, bg], 4.5, dark);
-        t[h + "-l"] = fit(dark ? v[3] : v[4], [ui, bg], 4.5, dark);
       });
+      // 红色 pressed 档是唯一被 CSS 直接消费的 hue 深色（未读/危险态 hover）。
+      t["re-d"] = dark ? HUES.re[1] : mix(t.re, "#000000", 0.2);
       const pr = parse(s.primary);
       t.acc = pr && pr[3] > 0 ? fit(hex(over(pr, ui)), [ui], 3, dark) : t.or;
       // 采样主色过暗（黑色系主题）→ 退回橙色，避免「加入库」等主按钮变黑（用户 2026-10-25）
@@ -187,15 +201,28 @@
       return t;
     }
 
-    function tokensCss(t, mode, scope) {
+    // 输出白名单：只发 CSS/JS 真正消费的令牌。derive() 内部仍保留完整色板，
+    // 但不再把 70 多个没人读的 --sx-* 全塞进 :root。新增样式要用新令牌时，
+    // 先在这里登记，并在 stashDiscover.css 文件头的兜底块补静态值。
+    const EMIT = [
+      "bg", "bg2", "sheet", "panel", "panel-strong", "panel2", "bar",
+      "ui", "ui2", "ui3", "edge", "line", "line2", "deep",
+      "tx", "tx1b", "tx2", "tx3", "hi",
+      "acc", "acc-d", "acc-l", "acc-tx",
+      "or", "or-tx", "ye", "ye-tx", "bl", "bl-tx", "ma",
+      "re", "re-d", "re-tx", "gr", "gr-tx",
+    ];
+
+    function tokensCss(t, mode, scope, prefix) {
+      const p = prefix || "--sx-";
       const k = mode === "light" ? 0.3 : 1, sh = SHADOW(k);
-      const lines = Object.keys(t).map((n) => "--sx-" + n + ": " + t[n] + ";");
-      lines.push("--sx-k: " + k + ";", "--sx-sh: " + sh.sh + ";", "--sx-float: " + sh.float + ";", "--sx-well: " + sh.well + ";",
-                 "--sx-scheme: " + (mode === "light" ? "light" : "dark") + ";");
+      const lines = EMIT.map((n) => p + n + ": " + t[n] + ";");
+      lines.push(p + "k: " + k + ";", p + "sh: " + sh.sh + ";", p + "float: " + sh.float + ";",
+                 p + "scheme: " + (mode === "light" ? "light" : "dark") + ";");
       return (scope || ":root") + " {\n  " + lines.join("\n  ") + "\n}";
     }
 
-    const T = { t: Object.assign({}, FLEX), mode: "flexoki", FLEX, HUES, STASH, parse, hex, over, mix, lum, contrast, fit, derive, tokensCss };
+    const T = { t: Object.assign({}, FLEX), mode: "flexoki" };
     const subs = [];
     let el = null, timer = 0, started = false, css = "";
     T.on = (fn) => { subs.push(fn); return T; };
@@ -218,27 +245,27 @@
       box.style.cssText = "position:absolute;left:-9999px;top:0;width:10px;height:10px;visibility:hidden;pointer-events:none";
       box.innerHTML = '<div class="scene-card card"><div class="card"><span class="text-muted">x</span><button type="button" class="btn btn-primary">x</button></div></div>';
       b.appendChild(box);
+      // 原生多文字面板的采样探针：只取背景色，不参与布局。
+      const sheetProbe = document.createElement("div");
+      sheetProbe.className = "detail-header full-width";
+      sheetProbe.setAttribute("aria-hidden", "true");
+      sheetProbe.style.cssText = "position:absolute;left:-9999px;top:0;width:400px;height:80px;visibility:hidden;pointer-events:none";
+      box.appendChild(sheetProbe);
       // 令牌与按钮的两条边色都要在探针拆掉前读到：主题把 --accent 这类自定义属性
       // 挂在 body 上（Refract），探针在 body 里能继承到，直接读 html 会读空。
       const probe = {};
       try {
+        out.sheet = cs(sheetProbe).backgroundColor;
         const shell = box.firstChild, card = shell.firstChild, c = cs(card), sh = cs(shell);
         // 表面色优先取 .scene-card.card：主题常把卡片改成「半透明白铺在页面上」，
         // 而裸 .card 还是 Stash 的实色 #30404D。取错会让派生的 ui/bg2 比页面实际
-        // 亮两三档（sticky 2026-11-30）。没有主题时 .scene-card 透明，退回 .card。
+        // 亮两三档。没有主题时 .scene-card 透明，退回 .card。
         const shBg = parse(sh.backgroundColor);
         if (shBg && shBg[3] > 0) {
           out.surface = sh.backgroundColor;
-          out.surfaceOpaque = shBg[3] >= 0.5;
         } else {
-          const cb = parse(c.backgroundColor);
           out.surface = c.backgroundColor;
-          out.surfaceOpaque = !!(cb && cb[3] >= 0.5);
         }
-        // 整页渐变（Sticky 是页头到页尾的渐变）：透明卡片采样到的「面」只是
-        // 渐变某一点的颜色，不能当实色铺开。只认真正的渐变，不把背景图算进来。
-        const bgImgs = [cs(h).backgroundImage, b ? cs(b).backgroundImage : ""].join(" ");
-        out.pageGradient = /(?:^|,\s*)(?:repeating-)?(?:linear|radial|conic)-gradient\(/i.test(bgImgs);
         if (parseFloat(c.borderTopWidth) > 0) out.border = c.borderTopColor;
         else if (parseFloat(sh.borderTopWidth) > 0) out.border = sh.borderTopColor;
         out.muted = cs(card.firstChild).color;
@@ -254,16 +281,14 @@
         probe.btnText = btnCS.color;
       } finally { box.remove(); }
       // 主色 = 主题真正画出来的强调色，三条来源按优先级：
-      //   1) 主按钮是「亮底深字」的反相按钮 —— 底色本身就是强调色。sticky 的
-      //      .btn-primary 是 rgba(255,255,255,.92) + color:var(--bg-0)，即把
-      //      页面底色镂空在白色上；它的 --accent 作者标注了 "not used yet"，
-      //      取它会拿到页面上根本不存在的橘红。所以反相按钮优先。
-      //   2) 主按钮是淡色块（Refract 的 rgba(accent,.12)）：底色叠到页面底上只剩
-      //      中性灰，改从令牌 / 描边 / 字色里挑第一个真带彩且读得清的（2026-11-30）。
+      //   1) 主按钮是「亮底深字」的反相按钮 —— 底色本身就是强调色；这类主题的
+      //      --accent 常是未使用的占位色，不能直接取。
+      //   2) 主按钮是淡色块（rgba(accent,.12)）：底色叠到页底上只剩中性灰，
+      //      改从令牌 / 描边 / 字色里挑第一个真带彩且读得清的。
       //   3) 其余实心按钮：有 --accent 就用它，否则退回按钮底色。
       try {
-        // surface 可能是半透明的（sticky 的卡片是 rgba(255,255,255,.04)），
-        // 直接拿来算亮度会得到 1.0，反相按钮判定就失效了。有效表面要 over 到页面底上。
+        // surface 可能是半透明的（如 rgba(255,255,255,.04)），直接拿来算亮度
+        // 会得到 1.0，反相按钮判定就失效了。有效表面要 over 到页面底上。
         const bgRef = out.bg || STASH.bg;
         const shellBg = out.surface ? hex(over(out.surface, bgRef)) : bgRef;
         const btnC = out.primary ? hex(over(out.primary, shellBg)) : null;
@@ -294,7 +319,10 @@
     }
     function compute() {
       if (flexokiOn()) {
+        // Flexoki 的色板是设计稿给的精确值，不采样，直接走预设；只补通用派生里
+        // 需要的关系档（弹窗壳、工具栏、面板、主色 hover / tonal 文字）。
         const t = Object.assign({}, FLEX);
+        t.sheet = t.bg;
         try {
           const a = parse(getComputedStyle(document.documentElement).getPropertyValue("--fx-acc").trim());
           if (a) t.acc = hex(a);
@@ -309,6 +337,11 @@
         // 「关注」组头那颗「详情」就是这么花的（用户 2026-11-30）。
         // 口径照 derive()：暗色下把主色混白到对 ui/bg 达到 4.5:1。
         t["acc-l"] = fit(mix(t.acc, "#FFFFFF", 0.25), [t.ui, t.bg], 4.5, true);
+        const useBar = contrast(t.bg2, t.bg) >= 1.1;
+        t.bar = useBar ? t.bg2 : t.ui;
+        t.panel = t.ui;
+        t["panel-strong"] = t.ui;
+        t.panel2 = t.ui2;
         return { t, mode: "flexoki" };
       }
       const t = derive(sample());
@@ -318,7 +351,7 @@
       timer = 0;
       let r;
       try { r = compute(); } catch (e) { return; }
-      const next = tokensCss(r.t, r.mode, o.scope) + (o.extra ? "\n" + o.extra({ t: r.t, mode: r.mode, mix, fit, contrast }) : "");
+      const next = tokensCss(r.t, r.mode, o.scope, o.prefix) + (o.extra ? "\n" + o.extra({ t: r.t, mode: r.mode, mix, fit, contrast }) : "");
       T.t = r.t; T.mode = r.mode;
       if (next === css && el && el.isConnected) return;
       css = next;
@@ -9104,6 +9137,11 @@
     // 也就省掉了那一行组标题
     container.appendChild(metaGrid);
 
+    // 主字段行保持一格一框；下面的演员/标签/简介/链接合并进同一块反色面板
+    // （用户 2026-12-04：框太多，参考入库默认字段弹窗的分组卡）
+    var infoPanel = document.createElement("div");
+    infoPanel.className = "ssd-dg-panel";
+
     // Performers as pills (click → floating avatar card → stash-box page)
     if (sc.performers && sc.performers.length > 0) {
       var perfGroup = group(tc("演员", "Performers"));
@@ -9130,7 +9168,7 @@
         perfPills.appendChild(pill);
       });
       perfGroup.appendChild(perfPills);
-      container.appendChild(perfGroup);
+      infoPanel.appendChild(perfGroup);
     }
 
     // Tags as pills
@@ -9146,7 +9184,7 @@
         tagPills.appendChild(pill);
       });
       tagGroup.appendChild(tagPills);
-      container.appendChild(tagGroup);
+      infoPanel.appendChild(tagGroup);
     }
 
     // Synopsis — 默认折到 5 行，超出才给「展开」（用户 2026-11-30）
@@ -9175,7 +9213,7 @@
         synLabel(open);
       };
       synGroup.appendChild(synToggle);
-      container.appendChild(synGroup);
+      infoPanel.appendChild(synGroup);
       // 简介本来就不满 5 行：按钮点了也没反应，量完直接摘掉，同时撤掉底部渐变
       requestAnimationFrame(function () {
         if (!synToggle.isConnected) return;
@@ -9185,6 +9223,9 @@
         }
       });
     }
+
+    // 信息面板先落位，链接组再单独挂在面板外（直接铺弹窗底色）
+    if (infoPanel.children.length) container.appendChild(infoPanel);
 
     // URLs
     if (sc.urls && sc.urls.length > 0) {
@@ -9210,8 +9251,10 @@
         a.title = u.url;
         urlWrap.appendChild(a);
       });
-      urlGroup.appendChild(urlWrap);
-      container.appendChild(urlGroup);
+      if (urlWrap.children.length) {
+        urlGroup.appendChild(urlWrap);
+        container.appendChild(urlGroup);
+      }
     }
   }
 

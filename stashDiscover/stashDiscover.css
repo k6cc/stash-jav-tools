@@ -33,7 +33,14 @@
    主色（实测 --sx-acc #DA702C），换什么主题都不跟 —— 用户看到的「hover 颜色
    没跟随主题」就是它。 */
 :root {
+  --sx-bg: #100F0F;
   --sx-bg2: #1C1B1A;
+  /* 弹窗壳兜底：与 Flexoki 的页底同色；.detail-header 的 bg2 只用于卡片面。 */
+  --sx-sheet: #100F0F;
+  --sx-panel: #282726;
+  --sx-panel-strong: #282726;
+  --sx-panel2: #343331;
+  --sx-bar: #1C1B1A;
   --sx-ui: #282726;
   --sx-ui2: #343331;
   --sx-ui3: #403E3C;
@@ -66,6 +73,7 @@
   /* 阴影整串由 JS 侧 SHADOW(k) 生成，这里给暗色下 k=1 的值，保证首帧（JS 未跑）不塌 */
   --sx-sh: 0 1px 0 rgba(0, 0, 0, 0.7), 0 12px 24px -10px rgba(0, 0, 0, 0.65);
   --sx-float: 0 1px 0 rgba(0, 0, 0, 0.7), 0 20px 50px -12px rgba(0, 0, 0, 0.75);
+  --sx-scheme: dark;
 }
 
 /* ─── Tab nav link ───────────────────────────────────────────────────────── */
@@ -1239,13 +1247,12 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   background: var(--ssd-pop-bg);
 }
 
-/* ── Refract theme compatibility ───────────────────────────────────────────
-   Refract (body.stash-liquid-glass) hides the native popover row on scene
-   cards (.card-popovers + sibling hr, display:none !important) because it
-   injects its own performer circles / tag badge — but its JS only touches
-   cards with an <a href="/scenes/..."> link, which our div+onclick cards
-   lack. Restore the badges with higher specificity (4 classes beat
-   Refract's body+3 classes). */
+/* ── 第三方主题兼容：恢复原生卡片浮窗行 ───────────────────────────────────
+   部分主题（如 body.stash-liquid-glass 的 Refract）会隐藏场景卡上的
+   `.card-popovers` 与相邻 `hr`（display:none !important），因为主题要给卡片
+   注入自己的演员圆片 / 标签徽章；但它的 JS 只处理带
+   `<a href="/scenes/...">` 的卡片，我们的是 `div + onclick`，不在其中。
+   用更高特异性把原生浮窗行恢复（我们的 4 个类压过主题的 body+3 个类）。 */
 .ssd-card-grid .scene-card.ssd-scene-card > .card-popovers {
   display: flex !important;
 }
@@ -1318,7 +1325,9 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   max-height: calc(100dvh - 60px) !important;
   overflow: hidden !important;
   margin: auto 0 !important;
-  background: var(--sx-ui) !important;
+  /* 多文字弹窗（场景详情）铺页面底色，与 Stash 原生演员详情的正文面板同档；
+     内层小卡仍用 --sx-ui。不要在这里改 --ssd-modal-bg：演员浮卡还要它。 */
+  background: var(--sx-sheet) !important;
   border-radius: 8px !important;
   color: var(--sx-tx) !important;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
@@ -1580,7 +1589,7 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   padding: 5px 7px 6px;
   border: 1px solid var(--sx-ui3);
   border-radius: 6px;
-  background: var(--sx-bg2);
+  background: var(--sx-panel);
 }
 .ssd-meta-label {
   font-size: 10px;
@@ -1609,16 +1618,29 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   color: #35c46f;
 }
 
-/* 详情分组：一组一个描边框（用户 2026-11-30）。组标题单独一行，组内不再画
-   分隔线 —— 框本身就是分界，五行小字上下都留白读起来才不挤。 */
-.ssd-dg {
-  padding: 9px 11px 10px;
-  /* 底色用 ui2 的话，边框（ui3）和底只差两级，框线基本看不见 —— 所以不铺底、
-     只画一圈 ui3 的框，靠弹窗底色做留白（用户 2026-11-30 实测后定） */
+/* 详情分组：主字段行保持一格一框；下面的信息合并进一块「反色」面板。
+   面板优先用 --sx-panel（bg2）；当主题的壳与卡片太近时，JS 已把
+   --sx-panel-strong 抬到卡片面（ui），避免整块信息发闷。组与组之间只用
+   一条淡分隔线，不再各套一圈框 —— 框少了，层级反而清楚。 */
+.ssd-dg-panel {
+  padding: 10px 12px;
   border: 1px solid var(--sx-ui3);
   border-radius: 8px;
+  background: var(--sx-panel-strong);
 }
-.ssd-dg + .ssd-dg { margin-top: 8px; }
+.ssd-dg {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.ssd-dg + .ssd-dg {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--sx-line);
+}
+/* 链接组单独放在面板外，直接铺在弹窗底色上：只留一点上间距，不画框 */
+.ssd-dg-panel + .ssd-dg { margin-top: 10px; }
 .ssd-dg-label {
   display: block;
   margin-bottom: 7px;
@@ -1717,7 +1739,7 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   right: 0;
   bottom: 0;
   height: 34px;
-  background: linear-gradient(to bottom, transparent, var(--sx-ui));
+  background: linear-gradient(to bottom, transparent, var(--sx-panel));
   pointer-events: none;
 }
 .ssd-syn-toggle {
@@ -1727,7 +1749,8 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   gap: 5px;
   width: 100%;
   height: 32px;
-  margin-top: 8px;
+  /* 渐变收在简介裁切框的底边；按钮紧贴上去，不再留一段底色缝 */
+  margin-top: 0;
   padding: 0;
   border: 1px solid var(--sx-ui3);
   border-radius: 7px;
@@ -1740,7 +1763,7 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   transition: background-color 0.15s, border-color 0.15s, color 0.15s;
 }
 .ssd-syn-toggle:hover {
-  background: var(--sx-ui2);
+  background: var(--sx-panel2);
   border-color: var(--sx-edge);
   color: var(--sx-hi);
 }
@@ -1830,20 +1853,26 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
 .ssd-search-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
+  /* 结果行不再各自一圈框：整张列表是一块反色面板，行间只留淡分隔线 */
+  background: var(--sx-panel);
+  border: 1px solid var(--sx-ui3);
+  border-radius: 8px;
+  overflow: hidden;
 }
 .ssd-search-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 12px;
-  background: #1a1a1a;
-  border: 1px solid #333;
-  border-radius: 4px;
-  transition: border-color 0.15s;
+  padding: 9px 12px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  transition: background-color 0.15s;
 }
-.ssd-search-item:hover { border-color: var(--ssd-primary); }
+.ssd-search-item + .ssd-search-item { border-top: 1px solid var(--sx-line); }
+.ssd-search-item:hover { background: var(--sx-panel2); }
 .ssd-search-item-info { flex: 1; min-width: 0; }
 .ssd-search-item-title {
   font-size: 13px;
@@ -1862,15 +1891,14 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   font-size: 11px;
   color: var(--ssd-modal-muted);
 }
-/* 每条结果的来源索引器。行底色是写死的深灰，所以这里用中性半透明，
-   不跟 --sx-* 走，否则浅色主题下会翻成亮块压在深底上 */
+/* 每条结果的来源索引器。行底已改成主题反色面板，这里也跟着 token 走 */
 .ssd-search-item-indexer {
   max-width: 190px;
   padding: 0 6px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--sx-ui3);
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #cfcfcf;
+  background: var(--sx-panel2);
+  color: var(--sx-tx2);
   font-size: 10px;
   line-height: 16px;
   overflow: hidden;
@@ -2183,7 +2211,7 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   flex-wrap: wrap; /* §7.2 */
   padding: 4px;
   border-radius: 11px;
-  background: var(--sx-bg2);
+  background: var(--sx-bar);
   border: 1px solid var(--sx-deep);
   border-bottom-color: var(--sx-ui2);
   width: fit-content;
@@ -2270,8 +2298,16 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   gap: 0.6rem;
   padding: 6px 10px;
   border-radius: 9px;
-  background: var(--sx-bg2);
+  background: var(--sx-bar);
   border: 1px solid var(--sx-line2);
+}
+/* Refract 会给所有筛选条加 data-stash-filter，并用
+   `body.stash-liquid-glass [data-stash-filter]` 把底和 padding 清零。
+   这里用更高特异性把工具栏的底补回来（其它主题不受影响）。 */
+body .ssd-dp-page .ssd-dp-toolbar[data-stash-filter] {
+  padding: 6px 10px !important;
+  border-radius: 9px !important;
+  background: var(--sx-bar) !important;
 }
 
 /* 控件组（排序/每页/视图切换/数据源） */
@@ -2604,6 +2640,8 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   color: #fff;
   font-size: 10px;
   font-weight: 700;
+  /* 默认主题保持原样：15px 行高正好填满 15px 高度，数字自然居中。
+     只有主题接管（[data-nav]）时才走下面的 flex + 微调分支。 */
   line-height: 15px;
   text-align: center;
   pointer-events: none;
@@ -2617,9 +2655,19 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
    位置、字号、transform 全交给主题，我们只保留尺寸下限。
    三个方向都必须放行 —— 只放 left 不够，width:max-content 会把主题的 right 压掉。 */
 .ssd-nav-item .ssd-navdot[data-nav] {
+  /* Sticky 把字号/行高压到 9.1/10.92 后，15px 高度内需要 flex 居中 */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
   left: auto;
   right: auto;
   width: auto;
+}
+
+/* 字体基线让数字仍低约 0.6px；只在主题接管分支上移，默认主题不动 */
+.ssd-nav-item .ssd-navdot[data-nav]::after {
+  transform: translateY(-0.6px);
 }
 
 /* ─── P4 视图实现（设计 §3/§7/§8；设计原型移植 + 扩展）── */
@@ -3268,14 +3316,28 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
    不是占位残留，是 sfwswitch（社区插件「Blur NSFW images and unblur on mouse over」）
    的效果，悬停时会解到 blur(0)。**别在这里屏蔽**：v2.5.0 曾经整卡写
    `filter: none !important` 把用户主动开的 NSFW 模糊一起关掉了（2026-10-28 回退）。
-   未读红框不受它影响 —— 红框与淡红底画在 `.ssd-card-new::after` 上，挂在卡片根，
+   未读红框不受它影响 —— 红框画在 `.ssd-card-new::after` 上，挂在卡片根，
    不在被模糊的子树里，所以模糊开着时依然清晰。 */
 
 /* 关注视图未读红框（§3.4）。原先用卡片根的 outline：2px 红线压在封面图上时与
    封面色调混在一起，文字区（浅底）看得到、封面区几乎看不到 —— 用户反馈「红色边框
-   只在文字区有」（2026-10-28）。改成伪元素画在卡片最上层（z-index 高于角标的 9），
-   整卡叠一层 9% 淡红，封面区同样一眼可见。 */
-.ssd-card-new { position: relative; }
+   只在文字区有」（2026-10-28）。红框改成 ::after 画在卡片最上层（z-index 高于角标的 9）。
+   2026-12-04：未读淡红保留，但只作为卡片背景层（::before，z-index:-1）铺在内容
+   下面；红框仍由 ::after 描边，封面、文字、标签和图标本身不染色。 */
+.ssd-card-new {
+  position: relative;
+  /* 建立层叠上下文，负 z-index 的红底才会压在卡片背景之上、内容之下 */
+  isolation: isolate;
+}
+.ssd-card-new::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--sx-re) 9%, transparent);
+}
 .ssd-card-new::after {
   content: "";
   position: absolute;
@@ -3284,17 +3346,18 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   pointer-events: none;
   border: 2px solid var(--sx-re);
   border-radius: inherit;
-  background: color-mix(in srgb, var(--sx-re) 9%, transparent);
+  background: transparent;
 }
 
 /* 列表模式（一个场景一行）的未读标记（用户 2026-10-28）：
-   <tr> 上画不了 outline，改成「封面描红框 + 整行 14% 淡红」—— 位置和卡片红框
-   的语义对齐（网格里是整卡一圈，这里就是行首那张封面一圈）。
+   <tr> 上画不了 outline，改成封面描红框 —— 位置和卡片红框的语义对齐
+   （网格里是整卡一圈，这里就是行首那张封面一圈）。
    只在 `<img>` 上画框有两个坑（用户 2026-10-28 极窄屏实测：环形红像素数为 0）：
    ① 封面 `<img>` 在 sfwswitch 模糊开着时带 `filter: blur(30px)`，outline 属于
       元素自身渲染，会跟着一起糊掉（红框等于没画）；
    ② 封面左边缘与横向滚动容器齐平，`outline-offset` 为正时左边 2px 被 overflow 裁掉。
-   改画在 `<td>` 上 + 内收 2px：不受 filter 影响，且永远落在可见区内。 */
+   改画在 `<td>` 上 + 内收 2px：不受 filter 影响，且永远落在可见区内。
+   2026-12-04：整行淡红保留，但只铺在 td 背景层（文字、封面等内容之上不再叠色）。 */
 .ssd-scene-table tbody tr.ssd-row-new > td {
   background-color: color-mix(in srgb, var(--sx-re) 14%, transparent);
 }
@@ -3537,6 +3600,8 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   margin-bottom: 12px;
   flex-wrap: wrap;
 }
+/* 外部演员弹窗的外壳是多文字底色（--sx-sheet），里面的信息框要亮一档才立得住：
+   弹窗头保留卡片色；本地演员详情页没有这层 modal，同样用卡片色。 */
 .ssd-dp-pfavatar {
   /* 竖版长图（2:3）— 用户 2026-10-25 */
   width: 108px;
@@ -4199,7 +4264,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   .ssd-dp-fgrp-caret svg { transition: none; }
   .ssd-dp-fgrp-caret:active { transform: none; }
 }
-.ssd-dp-fgrp-body { padding: 4px 14px 14px; }
+.ssd-dp-fgrp-body { padding: 4px 14px 14px; background: var(--sx-sheet); }
 
 /* 演员详情弹层（§3.5）*/
 .ssd-dp-modal-overlay {
@@ -4223,7 +4288,9 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   max-height: min(86dvh, 900px);
   border: 1px solid var(--sx-ui3);
   border-radius: 14px;
-  background: var(--sx-bg2);
+  /* 外部演员 / 设置页确认框：多文字面板用页面底色；本地演员详情的
+     .ssd-dp-pfhead 仍是卡片色，见下方单独规则。 */
+  background: var(--sx-sheet);
   box-shadow: var(--sx-float);
 }
 /* 内容内层滚动：关闭按钮悬浮在 modal 右上角，不随内容滚出视野（用户 2026-10-25 第五轮）*/
@@ -4889,7 +4956,8 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   max-height: min(86dvh, 820px);
   border: 1px solid var(--ssd-modal-border);
   border-radius: 10px;
-  background: var(--ssd-modal-bg);
+  /* 入库是整块多文字面板：铺页面底色，不铺卡片色（2026-12-03 主题跟随）。 */
+  background: var(--sx-sheet);
   color: var(--ssd-modal-text);
   box-shadow: 0 10px 36px rgba(0, 0, 0, 0.55);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -5187,7 +5255,8 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   padding: 10px 12px 8px;
   border: 1px solid var(--sx-ui3);
   border-radius: 8px;
-  background: var(--sx-bg2);
+  /* 与场景详情大信息面板同档；默认主题 panelStrong 仍等于 panel。 */
+  background: var(--sx-panel-strong);
 }
 .ssd-dp-fieldgroup-h {
   display: flex;
@@ -5225,12 +5294,6 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 2px 10px;
 }
-.ssd-dp-fields-req {
-  margin-bottom: 10px;
-  padding: 6px 8px;
-  border-radius: 8px;
-  background: var(--sx-bg3, rgba(128, 128, 128, 0.1));
-}
 .ssd-dp-field {
   display: flex;
   align-items: center;
@@ -5241,6 +5304,9 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   cursor: pointer;
 }
 .ssd-dp-field input { margin: 0; cursor: pointer; }
+/* 入库默认字段弹窗里可勾选的框走原生控件，必须显式吃主题强调色：
+   否则 Chrome 用系统蓝，Refract 下就和主题的 --accent 不是同一个蓝。 */
+.ssd-dp-field > input[type="checkbox"] { accent-color: var(--sx-acc); }
 .ssd-dp-field.is-req { cursor: default; }
 .ssd-dp-field.is-req .ssd-dp-fieldname { opacity: 0.72; }
 .ssd-dp-field.is-req input[type="checkbox"] { cursor: default; }
@@ -6092,7 +6158,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   outline: 1px solid var(--sx-acc);
   border-color: var(--sx-acc);
 }
-.ssd-range-dp .ssd-range-date { color-scheme: var(--sx-scheme, dark); }
+.ssd-range-dp .ssd-range-date { color-scheme: var(--sx-scheme); }
 /* 「自某日起…」的 ▾ 与换范围菜单：跟这一排下拉同一套 --sx-* 外观 */
 .ssd-range-dp .ssd-range-open,
 .ssd-range-dp .ssd-range-cal {

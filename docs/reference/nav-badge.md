@@ -1,7 +1,7 @@
 # 导航栏数字角标（未读提醒）
 
 > **读这文件的时机**：改 stashDiscover 的未读口径、动导航项/角标样式、或排查「角标数字不对 / 角标不显示 / 角标被主题弄没」之前。
-> **仍然有效**：v2.9.2（Sticky 主题 + 移动端底栏）实测通过；判据细节的坑在 `stash-testkit/tests/stashDiscover/PITFALLS.md`「Sticky 劫持导航项」与 `stash-testkit/README.md` 硬约束「注入到导航栏的元素」，这里只讲机制。
+> **仍然有效**：v2.9.10（Stash 默认主题 + Sticky 主题 + 移动端底栏）实测通过；2026-12-04 起默认主题与主题接管拆成两条垂直对齐路径。判据细节的坑在 `stash-testkit/tests/stashDiscover/PITFALLS.md`「Sticky 劫持导航项」与 `stash-testkit/README.md` 硬约束「注入到导航栏的元素」，这里只讲机制。
 
 ## 两条数据路，真值只有一条
 
@@ -80,6 +80,17 @@ React.createElement("b", {
 3. **类名不带 `badge`**：主题常按 `[class*="badge"]` 给导航角标补 `right` 定位，`absolute` 上 `left` + `right` 同时有值会按两边撑开，15px 的数字被拉成横杠（Sticky 实测 15 → 65）。另加 `width: max-content` 作第二道保险。
 4. **默认贴左上角**（`top: 2px; left: 2px`）：右上角与「发现」两字重叠约 10px，左上角是空位。
 
+### 默认主题与主题接管的两条垂直对齐路径
+
+默认主题没有 `data-nav`，角标保持原样式：`height: 15px` + `line-height: 15px`，行高正好填满高度，数字自然居中。**不要给默认主题加 flex 或位移**。
+
+Sticky 把导航项接走后，会用自己的 `font-size: 0.65rem !important` / `line-height: 1.2 !important` 覆盖字号和行高（实测 9.1px / 10.92px），但**不定义 15px 角标高度**。10.92px 行盒贴在 15px 顶部就会偏上，所以只在 `[data-nav]` 分支里：
+
+- `display: flex; align-items: center; justify-content: center;` 让主题行盒在 15px 内居中。
+- `::after { transform: translateY(-0.6px); }` 修字体基线造成的约 0.6px 偏低。
+- `line-height: 1` 写在分支里只是默认值；Sticky 的 `!important` 仍会覆盖成 10.92px，别误以为它会生效。
+- transform 只能加在 `::after` 上，不能加在角标本体，否则会覆盖主题自己的 `translate(25%, -25%)` 外定位。
+
 ## 主题接管
 
 导航项可能被主题搬走：Sticky 会把项包进 `.sticky-tab`（手机底栏）或 `.sticky-more`（平板 More 面板），并在那里自带角标定位与字号。判据用**结构**而不是计算样式：
@@ -88,9 +99,22 @@ React.createElement("b", {
 el.closest(".sticky-tab") ? "tab" : el.closest(".sticky-more") ? "more" : ""
 ```
 
-结果写进 `data-nav`，CSS 里 `[data-nav]` 只做一件事：把 `left` / `right` / `width` 三个方向全部放行交给主题（只放 `left` 不够，`width: max-content` 会把主题的 `right` 压掉）。结构判据关掉主题自然会失效，不会像读计算样式那样被自身布局反推污染、锁死在让位态。
+结果写进 `data-nav`。CSS 里的 `[data-nav]` 分两层：
+
+1. 先放行 `left` / `right` / `width`，把外定位交给主题（只放 `left` 不够，`width: max-content` 会把主题的 `right` 压掉）。
+2. 再处理 15px 高度内的垂直对齐：`display: flex` + 居中 + `::after` 上移 `0.6px`。默认主题没有 `data-nav`，不参与这一支，继续用 `line-height: 15px` 的原始状态。
+
+结构判据关掉主题自然会失效，不会像读计算样式那样被自身布局反推污染、锁死在让位态。
 
 重新判定的时机：`MutationObserver(nav.top-nav, childList/subtree/attributes[class])` + `resize` + 挂载 800ms 后补一次（主题常在首帧之后才重排导航）。
+
+## 和 SceneBackfill 角标的边界
+
+导航上可能同时出现 Discover 的 `.ssd-navdot` 和 SceneBackfill 的 `.sb-nav-n`。两者 DOM/`data-nav` 判据同源，但 CSS 各一份：
+
+- 本文的默认主题/Sticky 分支只针对 `.ssd-navdot`。
+- `.sb-nav-n` 在 `SceneBackfill/scenebackfill.css`，目前没有同步这次 flex + `-0.6px` 分支。
+- 不要用一个选择器同时命中两者，否则会误改另一个插件，或让默认主题也被卷进 Sticky 分支。
 
 ## 和主题令牌的关系
 
@@ -101,4 +125,5 @@ el.closest(".sticky-tab") ? "tab" : el.closest(".sticky-more") ? "more" : ""
 1. 读缓存与 DOM，比三个数必须一致：`localStorage['SSD:dp:unread.v1'].n`、`.ssd-navdot` 的 `data-n`、`aria-label`（>99 时前两者是 `99+`、后者是完整数字）。
 2. 量颜色：`.ssd-navdot` 的 `background-color` 必须等于 `--sx-re`。
 3. 判主题接管：`.ssd-nav-item` 的 `closest('.sticky-tab')` 结果要和 `data-nav` 属性一致；切到窄屏（或手机底栏主题）后 `data-nav` 要出现。
-4. 数字同步：在发现页里点掉一条未读，`.ssd-navdot` 应立即 -1（`ssd:unread-changed` → 导航项重绘），不需要刷新。
+4. 看垂直分支：默认主题 `.ssd-navdot` 应为 `display:block`、`line-height:15px`、`::after` 无 transform；Sticky 下 `[data-nav]` 应为 `display:flex`、主题行高 10.92px、`::after` transform 约 `-0.6px`。
+5. 数字同步：在发现页里点掉一条未读，`.ssd-navdot` 应立即 -1（`ssd:unread-changed` → 导航项重绘），不需要刷新。

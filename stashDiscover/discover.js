@@ -3078,12 +3078,6 @@
     if (!d.linkedCount) return true;
     return !count && d.fromCache === "stale";
   }
-  // 「—」的悬停说明：数字为什么是未知，按三种原因分开写
-  function blindReason(d) {
-    if (_dp.err && _dp.err.latest) return tc("这一轮没能从数据源取到内容", "This round could not load the source");
-    if (d && !d.linkedCount) return tc("这个源上还没有关联演员，匹配不出内容", "No linked performers on this source, so nothing can be matched");
-    return tc("显示的是上次缓存", "showing the last cached run");
-  }
 
   // ── 刷新反馈：页头文案 + 模块降暗（用户 2026-11-15）─────────────────────
   // 主动刷新不清卡：卡片降到半透明 + 图标转圈，数据集落地就整块亮回来。
@@ -3772,7 +3766,7 @@
     return card;
   }
   // 列表模式（一个场景一行）下的未读标记：表格行画不出卡片那圈红框，改给 <tr>
-  // 打 ssd-row-new（判定口径与卡片完全一致），封面描红 + 整行淡红，见 CSS。
+  // 打 ssd-row-new（判定口径与卡片完全一致），封面描红 + 整行淡红底（背景层），见 CSS。
   // 「记已读」只挂在封面链接上 —— 那才是打开场景弹窗的入口（用户 2026-10-28：
   // 光点行不该算看过）。标题列是跳 stash-box 的新标签页，也不算。
   // 不重排整表：此刻正在冒泡的可能是一个 target=_blank 的 <a>，重建表格有打断
@@ -4231,9 +4225,11 @@
 
 
   // 迷你卡副标题「最新 <日期>」：日期整体不可断行，窄卡上只会折在「最新 」之后，
-  // 不会出现「2026-10-」/「08」这种把日期劈成两半的断法（用户 2026-10-27 极窄屏）
+  // 不会出现「2026-10-」/「08」这种把日期劈成两半的断法（用户 2026-10-27 极窄屏）。
+  // 英文用 last 而不是 newest：768 四列时文字列约 95px，newest 需 98px 会截断；
+  // last 约 79px，能留出余量（用户 2026-12-04 iPad mini 实测）。
   function subLatest(day) {
-    return tc("最新 ", "newest ") + '<span class="ssd-dp-nw">' + (day || "—") + "</span>";
+    return tc("最新 ", "last ") + '<span class="ssd-dp-nw">' + (day || "—") + "</span>";
   }
 
   function miniPerfCard(o) {

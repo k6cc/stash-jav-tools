@@ -34,7 +34,9 @@ from cdp import CDPClient  # noqa: E402
 STASH = "http://127.0.0.1:9999"
 
 VARS = ["--fx-bg", "--card-bg", "--bg-0", "--bg-1", "--accent", "--accent-rgb",
-        "--primary", "--text", "--link", "--sx-acc", "--sx-ui", "--sx-bg"]
+        "--primary", "--text", "--link", "--sx-acc", "--sx-bg", "--sx-bg2",
+        "--sx-sheet", "--sx-panel", "--sx-panel-strong", "--sx-panel2", "--sx-bar",
+        "--sx-ui", "--sx-ui2", "--sx-ui3"]
 
 JS = r"""(() => {
   const cs = getComputedStyle(document.documentElement);
@@ -130,6 +132,10 @@ def main():
         print(json.dumps({
             "theme": name, "variant": variant, "htmlBg": d["htmlBg"], "bodyBg": d["bodyBg"],
             "cardBg": v.get("--card-bg"), "accent": v.get("--accent"), "primary": v.get("--primary"),
+            "sheet": v.get("--sx-sheet"),
+            "tokens": {k: v.get(k) for k in (
+                "--sx-bg", "--sx-bg2", "--sx-sheet", "--sx-panel", "--sx-panel-strong", "--sx-panel2",
+                "--sx-bar", "--sx-ui", "--sx-ui2", "--sx-ui3")},
             "htmlCls": d["htmlCls"], "bodyCls": d["bodyCls"],
             "themeCss": theme_css, "allCss": d["css"],
         }, ensure_ascii=False))
@@ -140,7 +146,10 @@ def main():
     print("页面底色：%s" % d["htmlBg"])
     if d.get("bodyBg") and d["bodyBg"] != d["htmlBg"]:
         print("body 底色：%s" % d["bodyBg"])
-    for k in ("--card-bg", "--bg-0", "--accent", "--primary", "--fx-bg"):
+    for k in ("--card-bg", "--bg-0", "--accent", "--primary", "--fx-bg",
+              "--sx-bg", "--sx-bg2", "--sx-sheet", "--sx-panel", "--sx-panel-strong",
+              "--sx-panel2",
+              "--sx-bar", "--sx-ui", "--sx-ui2", "--sx-ui3"):
         if v.get(k):
             print("%-10s %s" % (k + "：", v[k]))
     if d["htmlCls"]:

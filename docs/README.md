@@ -12,7 +12,7 @@
 
 ## 当前的活跃入口
 
-- **stashDiscover**：`dev/stashdiscover/handoff.md`（整份粘进新对话即可接手）→ `changelog.md` → `gender-pref-plan.md`（未发版增量的施工状态）
+- **stashDiscover**：`dev/stashdiscover/handoff.md`（整份粘进新对话即可接手）→ `changelog.md` → `ui-limits-spec-2026-12-03.md`（下一版主题/分页/页头统计/上限定稿）→ `gender-pref-plan.md`
 - **SceneBackfill**：`dev/scenebackfill/README.md`（表格式入口，指向 handoff / decisions / tasks / changelog / lessons）
 - **测试资产**：不在 docs，在 `stash-testkit/`（入口 `INVENTORY.md`，业务语义 `tests/<插件>/`）
 

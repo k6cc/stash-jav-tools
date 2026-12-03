@@ -125,10 +125,14 @@
       const dark = lum(bg) < lum(tx) || (lum(bg) < 0.18 && contrast(bg, tx) < 3);
       if (contrast(tx, bg) < 4.5) tx = dark ? "#F5F8FA" : "#1C2127";
       let ui = hex(over(pick(s.surface, parse(s.bg) ? bg : STASH.surface), bg));
-      // 面比页面底亮出半档就弃用面、直接吃页底（2026-11-30）：Stash 默认主题的面是
-      // #30404D、页面底 #202B33，拿面当面板底大面积铺开会明显发亮。先判 1.35，
-      // 只有面与底真的接近（带色调主题，1.35 以内）才进下面 1.04–3 的 mix 护栏。
-      if (contrast(ui, bg) > 1.35) ui = bg;
+      // B 方案（2026-12-03）：原生卡片确实是实色时，直接用它的表面色，不再因为
+      // 「面比页底亮」就丢弃。默认主题 #30404D 对 #202B33 的对比度是 1.352，
+      // 旧阈值 1.35 刚好把它压回页底色，四块面板因此看不出层级。
+      // 例外：Sticky 的卡片是近乎透明的白（.04）铺在整页渐变上。这时采样到的
+      // 「面」只是渐变某一点的合成值，拿它当实色会把卡片刷亮；保留旧的
+      // 「面明显离底就吃页底」行为，等透明分支单独实测后再定。
+      const gradientCard = !!s.pageGradient && !s.surfaceOpaque;
+      if (gradientCard && contrast(ui, bg) > 1.35) ui = bg;
       else if (contrast(ui, bg) < 1.04 || contrast(ui, bg) > 3 || (dark ? lum(ui) < lum(bg) : false)) ui = mix(bg, tx, dark ? 0.07 : 0.035);
       if (!dark && contrast(ui, bg) < 1.04) ui = bg;
       const t = { bg, ui, tx };
@@ -223,7 +227,18 @@
         // 而裸 .card 还是 Stash 的实色 #30404D。取错会让派生的 ui/bg2 比页面实际
         // 亮两三档（sticky 2026-11-30）。没有主题时 .scene-card 透明，退回 .card。
         const shBg = parse(sh.backgroundColor);
-        out.surface = shBg && shBg[3] > 0 ? sh.backgroundColor : c.backgroundColor;
+        if (shBg && shBg[3] > 0) {
+          out.surface = sh.backgroundColor;
+          out.surfaceOpaque = shBg[3] >= 0.5;
+        } else {
+          const cb = parse(c.backgroundColor);
+          out.surface = c.backgroundColor;
+          out.surfaceOpaque = !!(cb && cb[3] >= 0.5);
+        }
+        // 整页渐变（Sticky 是页头到页尾的渐变）：透明卡片采样到的「面」只是
+        // 渐变某一点的颜色，不能当实色铺开。只认真正的渐变，不把背景图算进来。
+        const bgImgs = [cs(h).backgroundImage, b ? cs(b).backgroundImage : ""].join(" ");
+        out.pageGradient = /(?:^|,\s*)(?:repeating-)?(?:linear|radial|conic)-gradient\(/i.test(bgImgs);
         if (parseFloat(c.borderTopWidth) > 0) out.border = c.borderTopColor;
         else if (parseFloat(sh.borderTopWidth) > 0) out.border = sh.borderTopColor;
         out.muted = cs(card.firstChild).color;
@@ -7744,7 +7759,8 @@
         perfBtn.className = "minimal btn btn-primary";
         perfBtn.innerHTML = SSD_ICON_USER + "<span>" + performers.length + "</span>";
         attachHoverPopover(perfBtn, function () {
-          return buildPerformerPopoverContent(performers, item.endpoint, st.localPerformerMaps);
+          return buildPerformerPopoverContent(performers, item.endpoint, st.localPerformerMaps,
+            { noActorJump: !!st.performerId });
         });
         perfCount.appendChild(perfBtn);
         popovers.appendChild(perfCount);
@@ -7868,9 +7884,12 @@
     return frag;
   }
 
-  function buildPerformerPopoverContent(performers, endpoint, localMaps) {
+  function buildPerformerPopoverContent(performers, endpoint, localMaps, opts) {
     var frag = document.createDocumentFragment();
     var localMap = (localMaps || _state.localPerformerMaps || {})[(endpoint || "").toLowerCase()] || {};
+    // 演员自己的「发现」tab 里，浮窗里的演员本来就是当前页这位（或同组的本地演员），
+    // 再跳发现页演员详情只会跨模块绕一圈；这时只展示头像，不挂跳转。
+    var noActorJump = !!(opts && opts.noActorJump);
 
     var local = [];
     var remote = [];
@@ -7890,6 +7909,22 @@
       img.alt = p.name || "";
       img.src = appUrl("/performer/" + lp.id + "/image");
       imgWrap.appendChild(img);
+      // 场景卡浮窗里的本地演员头像 → 发现页「本地有更新」的演员详情。
+      // 浮窗本身是 display-only，必须 stopPropagation，别让点击冒泡成打开场景弹窗。
+      // 但在演员页自己的「发现」tab 里（noActorJump）不挂，避免同一位演员原地绕圈。
+      if (!noActorJump) {
+        imgWrap.title = tc("查看本地演员详情", "Open local performer details");
+        imgWrap.style.cursor = "pointer";
+        imgWrap.addEventListener("click", function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (SSD.dp && typeof SSD.dp.openLocalPerformer === "function") SSD.dp.openLocalPerformer(lp.id, p.id);
+          // 点击已经离开浮窗：页面内 switchView 不会清 body 上的浮窗，手动收掉，
+          // 避免详情页上还挂着一层旧卡片的 hover 内容。
+          var pop = imgWrap.closest(".hover-popover-content");
+          if (pop) pop.remove();
+        });
+      }
       row.appendChild(imgWrap);
       var name = document.createElement("span");
       name.className = "tag-item tag-link d-block badge badge-secondary";

@@ -2327,6 +2327,18 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
 }
 
 .ssd-dp-pg:hover:not(:disabled) { color: var(--sx-hi); border-color: var(--sx-edge); }
+.ssd-dp-pg svg { width: 14px; height: 14px; display: block; pointer-events: none; }
+/* 末页是「跳到最后」的快捷入口：真实 flex 分隔项，占 1px 宽度 + 两侧间距，
+   不靠绝对定位的伪元素，窄屏也参与布局计算。 */
+.ssd-dp-pg-sep {
+  flex: none;
+  align-self: center;
+  width: 1px;
+  height: 14px;
+  margin: 0 1px;
+  background: var(--sx-line2);
+  pointer-events: none;
+}
 .ssd-dp-pg.on {
   color: var(--sx-hi);
   background: color-mix(in srgb, var(--sx-acc) 24%, var(--sx-ui2));
@@ -3347,7 +3359,19 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   gap: 10px;
   margin-left: auto; /* 靠右；换行后仍贴右，不与子 tab 抢位置 */
   min-width: 0;
+  flex: none; /* 翻页不被长工作室名压缩，「名字优先换行退避分页」 */
 }
+/* 发现演员：桌面只留底部翻页，窄屏才在子 tab 右侧再补一套（用户 2026-12-03） */
+.ssd-dp-headrow-pager.is-narrow-only { display: none; }
+/* 工作室合并列表：chips 与顶部分页同一行。chips 容器可收缩、内部换行；
+   分页 flex:none 留在右上角，名字多时由 chips 自己换行让位。 */
+.ssd-dp-headrow > .ssd-dp-grpstrip {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+}
+/* 演员/工作室详情：操作按钮与顶部分页同一行，分页靠右；窄屏整行落到下方 */
+.ssd-dp-pfactions > .ssd-dp-headrow-pager { margin-left: auto; }
 
 /* 「已按性别偏好隐藏 N 部」（2026-11-28 起）。一行小字，压在列表上方 ——
    不占控件位、不抢子 tab，只解释「这页为什么比平时稀」。 */
@@ -4249,6 +4273,13 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   .ssd-dp-toolbar { gap: 8px; }
   .ssd-dp-pfhead { padding: 12px; gap: 12px; }
   .ssd-dp-pfhead.has-back { padding-right: 50px; }
+  /* 详情页操作按钮 + 顶部分页：空间不够时整行落下一行并靠右 */
+  .ssd-dp-pfactions > .ssd-dp-headrow-pager {
+    flex-basis: 100%;
+    margin-left: 0;
+    justify-content: flex-end;
+  }
+  .ssd-dp-headrow-pager.is-narrow-only { display: flex; }
   /* 演员头像稍放大（原 64×96 太小 — 用户 2026-10-27） */
   .ssd-dp-pfavatar { width: 72px; height: 108px; }
   /* 窄屏头像翻页箭头收窄：12px 正好落在头部 12px 内边距 / 12px 列间距 */

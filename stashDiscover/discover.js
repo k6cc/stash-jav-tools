@@ -55,8 +55,20 @@
   var POPULAR_PER_PAGE = 100;
   var STUDIO_PAGE_SIZE = 100;     // §4.6 工作室管线
   // 显示上限（设置页可改；分组/详情内不受限 — 用户 2026-10-25 第七轮）
-  function capPerActor() { return Math.max(1, toNum(dpPrefs().capPerActor, 2)); }
-  function capPerStudio() { return Math.max(1, toNum(dpPrefs().capPerStudio, 2)); }
+  // 2026-12-03 拆成五个口径：总览演员/共演/工作室、最新列表、工作室列表。
+  // 旧 capPerActor/capPerStudio 没有迁移写入，读取时按旧键兜底即可 —— 用户
+  // 改过任一新键就以新键为准；没改过的老用户继续得到原来的观感。
+  function prefCap(key, legacyKey, dflt) {
+    var p = dpPrefs();
+    var v = p[key];
+    if (v === undefined || v === null || v === "") v = legacyKey ? p[legacyKey] : undefined;
+    return Math.max(1, toNum(v, dflt));
+  }
+  function overviewCapPerActor() { return prefCap("overviewCapPerActor", "capPerActor", 2); }
+  function latestCapPerActor() { return prefCap("latestCapPerActor", "capPerActor", 6); }
+  function overviewCapPerStudio() { return prefCap("overviewCapPerStudio", "capPerStudio", 2); }
+  function studioListCapPerStudio() { return prefCap("studioListCapPerStudio", null, 6); }
+  function overviewCoStarPerSource() { return prefCap("overviewCoStarPerSource", null, 2); }
   var CACHE_TTL_MS = 12 * 3600 * 1000;        // §4.4 12h 新鲜期
   var CACHE_STALE_MAX_MS = 7 * 24 * 3600 * 1000; // SWR 陈旧兜底 7d
   var TRENDING_PERF_CACHE_TTL_MS = 6 * 3600 * 1000;
@@ -1302,13 +1314,13 @@
     latest.sort(function (a, b) { return String(b.scene.release_date || "").localeCompare(String(a.scene.release_date || "")); });
     preview.sort(function (a, b) { return String(a.scene.release_date || "").localeCompare(String(b.scene.release_date || "")); });
 
-    // 每人 capPerActor()（§4.3：总览模块 + 最新/预告钻取；热门与过滤页不受限）。
-    // 软上限（用户 2026-11-08 定）：要压的是总览里同一演员的露出频次，不是硬配额 ——
+    // 每人 cap（§4.3）：总览用 overviewCapPerActor()，最新/预告钻取用
+    // latestCapPerActor()；热门与过滤页不受限。
+    // 软上限（用户 2026-11-08 定）：要压的是同一演员的露出频次，不是硬配额 ——
     // 只要「任一库内演员还有名额」就保留整条、全员 +1，所以单人会超过 N（cap=2 实测 8 条）。
     // 别改成严格 every：大库无感，小库会把多人共演场景成片砍掉（71 人共演满 1 人就整条丢）。
-    function capByActor(list) {
+    function capByActor(list, cap) {
       var n = {};
-      var cap = capPerActor();
       return list.filter(function (it) {
         var keep = false;
         var perfs = (it.scene.performers || []);
@@ -1345,8 +1357,16 @@
       return String(b.newest).localeCompare(String(a.newest));
     });
 
-    return { latest: capByActor(latest), preview: capByActor(preview), actorsWithNew: actorsWithNew,
-             hiddenByGender: hiddenG };
+    // full = 过滤管线后的全量（页头并集、缓存口径用）；overview = 总览模块派生的
+    // 2 部视图；list = 最新/预告钻取按 latestCapPerActor() 的软上限视图。
+    // 三者都从同一份内存数组派生，拆上限不触发任何额外请求。
+    var overviewActorCap = overviewCapPerActor(), listActorCap = latestCapPerActor();
+    return {
+      latestFull: latest, previewFull: preview,
+      latest: capByActor(latest, overviewActorCap), preview: capByActor(preview, overviewActorCap),
+      latestList: capByActor(latest, listActorCap), previewList: capByActor(preview, listActorCap),
+      actorsWithNew: actorsWithNew, hiddenByGender: hiddenG,
+    };
   }
 
   // ── 聚合入口（P3/P4 消费；暴露到 SSD.dp 供控制台验证）────────────────────
@@ -1526,7 +1546,10 @@
       // linked 一并暴露：发现演员"共同出演"排除在库演员（§3.5）、关注视图
       // 头像渲染、场景卡 popover 的本地演员映射（§8.1）都依赖完整列表。
       linked: linked,
-      latest: filtered.latest, preview: filtered.preview, actorsWithNew: filtered.actorsWithNew,
+      latest: filtered.latest, preview: filtered.preview,
+      latestFull: filtered.latestFull, previewFull: filtered.previewFull,
+      latestList: filtered.latestList, previewList: filtered.previewList,
+      actorsWithNew: filtered.actorsWithNew,
     };
   }
 
@@ -1736,10 +1759,23 @@
   function previewActive() {
     return _dp.view === "latest" && latestSub() === "preview";
   }
+  // 「未读场景」排序只在这些页面生效：它们既用全局排序，又能画出未读红框。
+  // 关注页是分组手风琴：组顺序仍按「有未读的演员组优先」，选中此排序时
+  // 只在展开的组内再按未读优先排场景。
+  function unreadSortAvailable(view) {
+    view = view || _dp.view;
+    return view === "overview" || view === "latest" || view === "studios" ||
+      view === "follow" || view === "perfFilter" || view === "studioFilter";
+  }
   function effectiveSort() {
     if (popSortLocked()) return "hot";
-    if (previewActive()) return _dp.previewSort || "date-asc";
-    return _dp.sort || "date-desc";
+    if (previewActive()) {
+      var ps = _dp.previewSort || "date-asc";
+      return ps === "unread" && !unreadSortAvailable(_dp.view) ? "date-asc" : ps;
+    }
+    var s = _dp.sort || "date-desc";
+    if (s === "unread" && !unreadSortAvailable(_dp.view)) return "date-desc";
+    return s;
   }
   // 累计热度期间把排序钉在「原榜顺序」：榜单位次就是它的语义，按日期/标题重排
   // 就不再是榜。进入时记住用户原来的选择，离开（切子 tab 或切视图）即还原。
@@ -1761,10 +1797,18 @@
   function syncSortControl() {
     var sel = _dp.refs.sort;
     if (!sel) return;
+    var refs = _dp.refs;
     var locked = popSortLocked();
     var want = effectiveSort();
     if (sel.value !== want) sel.value = want;
     sel.disabled = locked;
+    if (refs.sortUnread) {
+      var unreadOk = unreadSortAvailable();
+      refs.sortUnread.disabled = !unreadOk;
+      refs.sortUnread.title = unreadOk
+        ? tc("未读场景优先", "Unread scenes first")
+        : tc("只在有未读场景的列表页可用", "Only on list pages with unread scenes");
+    }
     sel.title = locked
       ? tc("累计热度按原榜顺序排列，不能换排序", "Popular is a ranking — its order can't be changed")
       : tc("排序方式", "Sort by");
@@ -1932,23 +1976,28 @@
         if (bn !== an) return bn - an;
         return String(statNewest(b)).localeCompare(String(statNewest(a)));
       });
-      // 每工作室 capPerStudio()（总览模块与工作室钻取列表按它截断；
-      // 分组计数与工作室过滤页不受限）。全量与已发布各 cap 一次 —— 否则关闭
-      // 统计时预告会占掉名额，已发布卡片反而变少。
-      function capStudio(list) {
+      // 总览模块用 overviewCapPerStudio()；工作室合并列表用
+      // studioListCapPerStudio()（新增的 6 部硬限制）。全量与已发布各 cap 一次
+      // —— 否则关闭统计时预告会占掉名额，已发布卡片反而变少。
+      function capStudio(list, cap) {
         var n = {};
         return list.filter(function (it) {
           var stId2 = it.scene.studio ? String(it.scene.studio.id) : "";
           if (!stId2) return true;
-          if ((n[stId2] || 0) >= capPerStudio()) return false;
+          if ((n[stId2] || 0) >= cap) return false;
           n[stId2] = (n[stId2] || 0) + 1;
           return true;
         });
       }
       return {
         source: base.source, fetchedAt: entry.fetchedAt, fromCache: fromCache,
-        studioCount: studios.length, items: capStudio(items), publishedItems: capStudio(publishedItems),
-        // 钻取/详情始终全量，不受总览上限截断
+        studioCount: studios.length,
+        items: capStudio(items, overviewCapPerStudio()),
+        publishedItems: capStudio(publishedItems, overviewCapPerStudio()),
+        // 合并列表的 6 部视图：按工作室硬截断，chips 仍用 groups 的全量新作品数
+        listItems: capStudio(items, studioListCapPerStudio()),
+        listPublishedItems: capStudio(publishedItems, studioListCapPerStudio()),
+        // 钻取/详情与页头并集始终全量，不受列表/总览上限截断
         allItems: items, allPublishedItems: publishedItems,
         groups: groups,
         hiddenByGender: hiddenG,
@@ -2023,6 +2072,7 @@
     invalidateLocalMemos: invalidateLocalMemos,
     sweepOrphanCaches: sweepOrphanCaches,
     prefs: dpPrefs,
+    openLocalPerformer: openLocalPerformer,
   };
 
   // 加入库事件 → 本地 memo 失效（缓存里场景仍含已拥有项，但 filterPipeline
@@ -2035,7 +2085,7 @@
     try { if (SSD.dpIgnore) SSD.dpIgnore.reload(); } catch (_) {}
     _dp.d = {};
     _dp.err = {};
-    ensureData(viewDataKeys(_dp.view));
+    ensureData(viewDataKeysWithHeader(_dp.view));
     render();
   });
 
@@ -2492,8 +2542,26 @@
     try { localStorage.setItem(READ_SEEDED_KEY, "1"); } catch (_) {}
   }
 
+  // 关注侧未读场景的 key 集合（2026-12-03）：总览 / 最新列表也要画同一批红框，
+  // 但不能把「未关注演员的新片」全标红。按关注演员的 notifyItems 建集合，
+  // 判定口径与 computeUnread() 完全一致；视图重绘时只建一次，卡片逐张查。
+  function followUnreadKeys() {
+    var out = Object.create(null), d = _dp.d.latest;
+    if (!d) return out;
+    var m = followStore().performers;
+    if (!Object.keys(m).length) return out;
+    (d.actorsWithNew || []).forEach(function (g) {
+      if (!m[String(g.performer.stashId)]) return;
+      notifyItems(g).forEach(function (it) {
+        if (!readIs(it.endpoint, it.scene.id)) out[sceneKey(it.endpoint, it.scene.id)] = 1;
+      });
+    });
+    return out;
+  }
   // 未读数（关注演员的新场景 − 已读）→ "ssd:unread-changed"（§10：导航角标
   // 与本页 follow tab 红点都监听该事件；P5 轮询复用同一事件流）
+  // 注意这里保留「按演员分组逐条累加」的旧口径：同一部片有两位关注演员时，
+  // 两个分组都会各算一次；followUnreadKeys() 是去重集合，只用于卡片红框。
   function computeUnread() {
     var d = _dp.d.latest;
     if (!d) return 0;
@@ -2877,7 +2945,13 @@
     }
     return n;
   }
-  function sortItems(list, sort) {
+  function sceneUnreadNow(it) {
+    var sc = it && it.scene;
+    if (!sc) return false;
+    if (!notifyPreviewScenes() && isPreviewScene(sc)) return false;
+    return !readIs(it.endpoint, sc.id);
+  }
+  function sortItems(list, sort, unreadMode) {
     var out = list.slice();
     if (sort === "perf-asc" || sort === "perf-desc") {
       var sign = sort === "perf-asc" ? 1 : -1;
@@ -2895,6 +2969,17 @@
       out.sort(function (a, b) {
         var ta = a.scene.title || a.scene.code || "", tb = b.scene.title || b.scene.code || "";
         return ta.localeCompare(tb);
+      });
+    } else if (sort === "unread") {
+      // 未读优先；同一档内仍按发布日期倒序，避免选择「未读场景」后其余卡片乱序。
+      // 总览 / 最新列表用关注侧未读集合（和红框同一口径）；详情 / 工作室列表
+      // 用场景已读口径（unreadMode 未指定时按 all 处理）。
+      var unreadSet = unreadMode === "follow" ? followUnreadKeys() : null;
+      out.sort(function (a, b) {
+        var ua = unreadSet ? !!unreadSet[sceneKey(a.endpoint, a.scene.id)] : sceneUnreadNow(a);
+        var ub = unreadSet ? !!unreadSet[sceneKey(b.endpoint, b.scene.id)] : sceneUnreadNow(b);
+        if (ua !== ub) return ua ? -1 : 1;
+        return String(b.scene.release_date || "").localeCompare(String(a.scene.release_date || ""));
       });
     } else if (sort === "hot") {
       // 原榜顺序（热门钻取的默认）：保持传入顺序
@@ -3155,7 +3240,7 @@
   // 以前只有 doRefresh 的收尾会 setRefreshNote({fail})，首屏失败就变成「刚更新 + 全错误框」。
   function finishBoot() {
     if (_dp.refreshing || bootPendingCount()) return;
-    var keys = viewDataKeys(_dp.view);
+    var keys = viewDataKeysWithHeader(_dp.view);
     if (!keys.length) return;
     var failedKeys = keys.filter(function (k) { return !!_dp.err[k]; });
     if (!failedKeys.length) return;
@@ -3176,7 +3261,7 @@
   // 页头时间只在「这页依赖全部成功落地」时才前进：以前 Math.max 任一数据集落地就盖章，
   // 会出现「刚刚更新」挂着、主场景卡还在骨架（用户 2026-12-02 实测 2s 盖章 / 6.1s 才有卡）
   function stampFetchedAt() {
-    var all = viewDataKeys(_dp.view);
+    var all = viewDataKeysWithHeader(_dp.view);
     var keys = all.filter(function (k) { return !SECONDARY_DATASETS[k]; });
     // 这一页只有次级榜单（热门 › 累计热度）：页头保持主数据时间，不动
     if (!keys.length) return;
@@ -3305,6 +3390,17 @@
       default: return [];
     }
   }
+  // 页头「N 个场景」是演员侧 + 工作室侧的并集（2026-12-03）。任意 tab 都要能
+  // 算出同一个数，所以进入视图时把当前视图依赖与 latest / studios 合并取数；
+  // 当前视图排前面，会话内已加载的由 ensureData 直接复用，不会重复请求。
+  function viewDataKeysWithHeader(view) {
+    var keys = viewDataKeys(view);
+    if (!keys.length) return keys;
+    ["latest", "studios"].forEach(function (k) {
+      if (keys.indexOf(k) < 0) keys.push(k);
+    });
+    return keys;
+  }
   // 每次发起领一个号：新的接管后，旧请求回来只丢弃、不覆盖状态。
   // 否则"重试 → 旧请求超时回来 → 界面又跳回错误"。
   var _dataSeq = {};
@@ -3430,7 +3526,7 @@
     return false;
   }
   function viewHasStale() {
-    var keys = viewDataKeys(_dp.view);
+    var keys = viewDataKeysWithHeader(_dp.view);
     for (var i = 0; i < keys.length; i++) if (_dp.stale[keys[i]] === true) return true;
     return false;
   }
@@ -3459,7 +3555,7 @@
     syncChrome();
     // 当前视图用不到这条数据（刷新会顺带拉另外几个数据集）：只更新页头，
     // 别整页重建 —— 重建会把当前视图的卡片全部重做，封面重新解码
-    if (viewDataKeys(_dp.view).indexOf(k) < 0) return;
+    if (viewDataKeysWithHeader(_dp.view).indexOf(k) < 0) return;
     if (refreshModules([k])) return;
     render();
   }
@@ -3521,7 +3617,7 @@
       _progressTimer = 0;
       // 总览的占位是骨架、不显示批次数 → 别为进度每 400ms 重画整页
       if (_dp.loading.latest && _dp.view !== "overview" && _dp.progress &&
-          viewDataKeys(_dp.view).indexOf("latest") >= 0) render();
+          viewDataKeysWithHeader(_dp.view).indexOf("latest") >= 0) render();
     }, 400);
   }
   function loadingText() {
@@ -3650,13 +3746,20 @@
       }
     }
     if (opts.unread) {
+      // opts.unread 既可以是 true（整片按「未读」处理），也可以是函数
+      // （总览 / 最新列表按关注侧未读集合逐条判定，别把未关注演员的新片标红）。
+      var markUnread = typeof opts.unread === "function" ? !!opts.unread(item) : true;
       // 红框只在"计入统计"时才画：默认预告不进未读（用户 2026-10-27）。
       // 关闭统计时点预告也不写已读 —— 发布后应该按已发布未读重新出现。
-      if (!readIs(item.endpoint, sc.id) && (notifyPreviewScenes() || !isPreviewScene(sc))) {
+      if (markUnread && !readIs(item.endpoint, sc.id) && (notifyPreviewScenes() || !isPreviewScene(sc))) {
         card.classList.add("ssd-card-new");
       }
+      // 点开即已读：不再只限「画了红框」的卡。总览 / 最新里未关注演员的卡
+      // 按浏览口径不标红，但用户查看后仍要写入同一份已读记录，切到关注 /
+      // 演员详情 / 工作室时才会同步消失（用户 2026-12-03）。
       card.addEventListener("click", function () {
         if (!notifyPreviewScenes() && isPreviewScene(sc)) return;
+        if (readIs(item.endpoint, sc.id)) return;
         readMark(item.endpoint, sc.id);
         card.classList.remove("ssd-card-new");
         emitUnread();
@@ -3674,45 +3777,56 @@
   // 光点行不该算看过）。标题列是跳 stash-box 的新标签页，也不算。
   // 不重排整表：此刻正在冒泡的可能是一个 target=_blank 的 <a>，重建表格有打断
   // 跳转的风险，所以只摘本行的标记，计数交给 emitUnread()。
-  function decorateUnreadRows(tbl, items) {
+  function decorateUnreadRows(tbl, items, unread) {
     var rows = tbl.querySelectorAll("tbody tr");
     for (var i = 0; i < items.length && i < rows.length; i++) {
       (function (row, it) {
         var sc = it && it.scene;
         if (!sc) return;
-        if (readIs(it.endpoint, sc.id)) return;
-        if (!notifyPreviewScenes() && isPreviewScene(sc)) return;
-        row.classList.add("ssd-row-new");
+        var markUnread = typeof unread === "function" ? !!unread(it) : !!unread;
         var coverLink = row.querySelector("td.cover_image-data a");
         if (!coverLink) return;
+        // 列表模式也只把「点封面」当查看：即使这一行没画红框（未关注演员），
+        // 打开弹窗后也要记已读，供关注 / 演员详情 / 工作室同步。
         coverLink.addEventListener("click", function () {
-          if (!row.classList.contains("ssd-row-new")) return;
           if (!notifyPreviewScenes() && isPreviewScene(sc)) return;
+          if (readIs(it.endpoint, sc.id)) return;
           readMark(it.endpoint, sc.id);
           row.classList.remove("ssd-row-new");
           emitUnread();
           // 列表模式点开一条也不 render，顶部数字得就地改（用户 2026-11-01）
           paintFollowCounts();
         });
+        if (!markUnread) return;
+        if (readIs(it.endpoint, sc.id)) return;
+        if (!notifyPreviewScenes() && isPreviewScene(sc)) return;
+        row.classList.add("ssd-row-new");
       })(rows[i], items[i]);
     }
   }
   function sceneGrid(items, opts) {
     opts = opts || {};
+    // unread: "follow" —— 只标关注演员名下的未读场景（总览 / 最新列表）。
+    // 其余视图仍传 true，保持「这个列表本身就是未读列表」的旧口径。
+    var unread = opts.unread;
+    if (unread === "follow") {
+      var unreadKeys = followUnreadKeys();
+      unread = function (it) { return !!unreadKeys[sceneKey(it.endpoint, it.scene.id)]; };
+    }
     if (_dp.mode === "list" && opts.allowList) {
       var tbl = SSD.buildSceneTable(items, opts);
       // 多选态靠 host.__ssdItem 找回条目：卡片与表格行都挂一份，选择逻辑
       // 就不用再猜「这一行对应哪个 item」（表格行没有 dataset 可依赖）
       var rows = tbl.querySelectorAll("tbody tr");
       for (var ri = 0; ri < rows.length && ri < items.length; ri++) rows[ri].__ssdItem = items[ri];
-      if (opts.unread) decorateUnreadRows(tbl, items);
+      if (unread) decorateUnreadRows(tbl, items, unread);
       return tbl;
     }
     var grid = el("div", "ssd-card-grid");
     grid.setAttribute("data-zoom", "0");
     var ctx = cardCtx();
     items.forEach(function (it, i) {
-      var card = decorateCard(SSD.buildSceneCard(it, i, ctx), it, opts);
+      var card = decorateCard(SSD.buildSceneCard(it, i, ctx), it, Object.assign({}, opts, { unread: unread }));
       card.__ssdItem = it;
       grid.appendChild(card);
     });
@@ -4111,7 +4225,7 @@
       });
       _dp.d.latest = null;
       _dp.d.studios = null;
-      ensureData(viewDataKeys(_dp.view));
+      ensureData(viewDataKeysWithHeader(_dp.view));
     }
   }
 
@@ -4344,9 +4458,10 @@
     list = list || [];
     var sort = _dp.sort;
     if (!sort || sort === "hot") return list;
-    if (mod === "latest" || mod === "studios") return sortItems(list, sort);
+    if (mod === "latest") return sortItems(list, sort, "follow");
+    if (mod === "studios") return sortItems(list, sort, "all");
     if (mod === "preview") {
-      return sortItems(list, sort === "date-desc" || sort === "date-asc" ? "date-asc" : sort);
+      return sortItems(list, sort === "date-desc" || sort === "date-asc" ? "date-asc" : sort, "follow");
     }
     return list;
   }
@@ -4406,7 +4521,7 @@
       return;
     }
     if (id === "latest") {
-      // 模块：最新发布（原生场景卡，按 capPerActor() 截断）
+      // 模块：最新发布（原生场景卡，按 overviewCapPerActor() 截断）
       // 回归 F3/F5：这轮没取到时，副标题的「0 部未拥有」和正文的「暂无未拥有新场景」
       // 都会被读成「源上真没有新片」，所以按失败/空洞缓存换成无数字 + 错误框
       var latestBlind = dataBlind(d, d ? (d.latest || []).length : 0);
@@ -4427,7 +4542,7 @@
       }
       else if (!(d.latest || []).length) secBody(s2, null).appendChild(stateBox("empty", tc("暂无未拥有新场景", "No unowned new scenes")));
       else {
-        var g2 = sceneGrid(orderModuleItems("latest", d.latest).slice(0, prefetchLimit(rows.latest)));
+        var g2 = sceneGrid(orderModuleItems("latest", d.latest).slice(0, prefetchLimit(rows.latest)), { unread: "follow" });
         g2.classList.add("ssd-dp-grid");
         s2.appendChild(g2);
         trimRows(g2, rows.latest);
@@ -4448,7 +4563,7 @@
       if (!t) modPlaceholder(s3, "scene", rows.trending, _dp.err.trending, function () { retryDataset("trending"); });
       else if (!(t.items || []).length) secBody(s3, null).appendChild(stateBox("empty", tc("榜单暂无内容", "Empty list")));
       else {
-        var g3 = sceneGrid(t.items.slice(0, prefetchLimit(rows.trending)), { inlib: true, owned: true });
+        var g3 = sceneGrid(t.items.slice(0, prefetchLimit(rows.trending)), { inlib: true, owned: true, unread: "follow" });
         g3.classList.add("ssd-dp-grid");
         s3.appendChild(g3);
         trimRows(g3, rows.trending);
@@ -4475,7 +4590,7 @@
       }
       else if (!(d.preview || []).length) secBody(s4, null).appendChild(stateBox("empty", tc("近期没有待发布场景", "No upcoming scenes")));
       else {
-        var g4 = sceneGrid(orderModuleItems("preview", d.preview).slice(0, prefetchLimit(rows.preview)), { days: true });
+        var g4 = sceneGrid(orderModuleItems("preview", d.preview).slice(0, prefetchLimit(rows.preview)), { days: true, unread: "follow" });
         g4.classList.add("ssd-dp-grid");
         s4.appendChild(g4);
         trimRows(g4, rows.preview);
@@ -4483,7 +4598,7 @@
       return;
     }
     if (id === "studios") {
-      // 模块：工作室新发布（收藏工作室，按 capPerStudio() 截断）
+      // 模块：工作室新发布（收藏工作室，按 overviewCapPerStudio() 截断）
       // 跟随统计开关：关闭时只算已发布，开启用全量
       var stItems = st ? (notifyPreviewScenes() ? (st.items || []) :
         (st.publishedItems || (st.items || []).filter(function (it) { return !isPreviewScene(it.scene); }))) : [];
@@ -4500,7 +4615,7 @@
           : tc("收藏的工作室暂无新作品", "No new releases from favorite studios")));
       }
       else {
-        var g5 = sceneGrid(orderModuleItems("studios", stItems).slice(0, prefetchLimit(rows.studios)));
+        var g5 = sceneGrid(orderModuleItems("studios", stItems).slice(0, prefetchLimit(rows.studios)), { unread: true });
         g5.classList.add("ssd-dp-grid");
         s5.appendChild(g5);
         trimRows(g5, rows.studios);
@@ -4529,10 +4644,10 @@
       }
       else {
         var g6 = el("div", "ssd-dp-grid mini");
-        // 总览只给每位已关注演员 2 个名额：一行 12 格要覆盖更多人，
+        // 总览只给每位已关注演员 N 个名额（默认 2）：一行 12 格要覆盖更多人，
         // 否则高产演员的共演者会把整行占满（用户 2026-11-07）
         var coBind6 = coAvatarBinder(d && d.source);
-        buildCoStars({ perSource: 2 }).slice(0, rows.performers * 12).forEach(function (cs) {
+        buildCoStars({ perSource: overviewCoStarPerSource() }).slice(0, rows.performers * 12).forEach(function (cs) {
           g6.appendChild(miniPerfCard({
             name: cs.meta.name,
             image: cs.meta.image,
@@ -4890,8 +5005,8 @@
   // 这里不要放 tc(…) 常量：模块加载时语言可能还没定，会把语言定死（同 META_LABEL 那个坑）。
   // 视图名的中英对照走 VIEWS 的 zh/en，用到时才 tc。
   var DRILL = {
-    latest: { key: "latest", items: function (d) { return d.latest || []; }, sort: "date-desc" },
-    preview: { key: "latest", items: function (d) { return d.preview || []; }, sort: "date-asc", days: true },
+    latest: { key: "latest", items: function (d) { return d.latestList || d.latestFull || d.latest || []; }, sort: "date-desc" },
+    preview: { key: "latest", items: function (d) { return d.previewList || d.previewFull || d.preview || []; }, sort: "date-asc", days: true },
     trending: { key: "trending", items: function (t) { return t.items || []; }, sort: "hot", inlib: true, owned: true },
     // 累计热度（K3）：与热门榜同形 —— 同样是「源给的榜单位次」，卡片同样标
     // 库内演员 / 在库中，不按日期过滤也不重排
@@ -4899,8 +5014,8 @@
     studios: {
       key: "studios",
       items: function (st) {
-        if (notifyPreviewScenes()) return st.allItems || st.items || [];
-        return st.allPublishedItems || st.publishedItems ||
+        if (notifyPreviewScenes()) return st.listItems || st.allItems || st.items || [];
+        return st.listPublishedItems || st.allPublishedItems || st.publishedItems ||
           (st.items || []).filter(function (it) { return !isPreviewScene(it.scene); });
       },
       sort: "date-desc",
@@ -4970,7 +5085,7 @@
     // 累计热度锁定「原榜顺序」：榜单位次就是语义（syncPopSort 会分别记住/还原）
     var sort = effectiveSort();
     var perPage = toNum(prefs.perPage, 24);
-    var all = sortItems(filterItems(cfg.items(ds)), sort);
+    var all = sortItems(filterItems(cfg.items(ds)), sort, view === "studios" ? "all" : "follow");
     // 搜索时不分页（用户 2026-11-29）：命中散落在各页，翻页只会让人以为
     // 「只有这一屏」；一次铺完，上限与多选一致，超出时在末尾说明。
     var searching = !!_dp.search.trim();
@@ -4989,8 +5104,8 @@
     // 「返回总览」已移除（用户 2026-10-25 第七轮）
     if (view === "latest") {
       var subRow = el("div", "ssd-dp-tabs ssd-dp-subtabs");
-      [["new", tc("已发布 · " + (ds.latest || []).length, "Released · " + (ds.latest || []).length)],
-       ["preview", tc("预告 · " + (ds.preview || []).length, "Upcoming · " + (ds.preview || []).length)]].forEach(function (pair) {
+      [["new", tc("已发布 · " + ((ds.latestList || ds.latest || []).length), "Released · " + ((ds.latestList || ds.latest || []).length))],
+       ["preview", tc("预告 · " + ((ds.previewList || ds.preview || []).length), "Upcoming · " + ((ds.previewList || ds.preview || []).length))]].forEach(function (pair) {
         var b = el("button", "ssd-dp-tab" + (sub === pair[0] ? " on" : ""), pair[1]);
         b.type = "button";
         b.addEventListener("click", function () {
@@ -5003,12 +5118,8 @@
       headrow.appendChild(subRow);
     }
     if (thead) thead.forEach(function (n) { headrow.appendChild(n); });
-    var topPager = pagerBar(view, all.length, totalPages, perPage, { top: true, trim: ds.cacheTrim });
-    if (topPager) headrow.appendChild(topPager);
-    if (headrow.firstChild) c.appendChild(headrow);
-
-    // 工作室钻取：按工作室分组入口条（§8.2 studioFilter 视图的进入点）
-    // 多 chip 会占满整行，不进 headrow
+    // 工作室钻取：chips 放在分页左侧、同一行。chips 容器可收缩并在内部换行，
+    // 分页 flex:none 留在右上角；名字多时先让 chips 换行，不把分页挤走。
     if (view === "studios" && ds.groups && ds.groups.length) {
       var strip = el("div", "ssd-dp-grpstrip");
       // chip 跟当前统计口径排序：关闭时按已发布计数，只有预告的组自然落到 0。
@@ -5025,8 +5136,11 @@
         ch.addEventListener("click", function () { _dp.studioGroup = gg; switchView("studioFilter"); });
         strip.appendChild(ch);
       });
-      c.appendChild(strip);
+      headrow.appendChild(strip);
     }
+    var topPager = pagerBar(view, all.length, totalPages, perPage, { top: true, trim: ds.cacheTrim });
+    if (topPager) headrow.appendChild(topPager);
+    if (headrow.firstChild) c.appendChild(headrow);
 
     if (!all.length) {
       // 工作室钻取无任何收藏工作室 → 提示 + 跳转 Stash 原生工作室列表
@@ -5060,7 +5174,10 @@
           tc("已按性别偏好隐藏 " + ds.hiddenByGender + " 部",
              ds.hiddenByGender + " hidden by gender preference")));
       }
-      c.appendChild(sceneGrid(pageItems, { days: cfg.days, allowList: true, inlib: cfg.inlib, owned: cfg.owned }));
+      c.appendChild(sceneGrid(pageItems, {
+        days: cfg.days, allowList: true, inlib: cfg.inlib, owned: cfg.owned,
+        unread: view === "studios" ? true : (view === "latest" ? "follow" : false),
+      }));
       // 命中超过上限：说清「不是只有这些」，让用户细化关键词（用户 2026-11-29）
       if (searchCapped) {
         c.appendChild(el("div", "ssd-dp-genderhint",
@@ -5073,15 +5190,19 @@
     SSD.layoutCardGrid();
   }
   // 纯按钮组（≥2 页才返回节点）
+  // 2026-12-03 改版：去掉单步 ‹ ›，最左固定「«」回第一页，最右固定总页数
+  // （当前页窗口没包含末页时追加），点击直接翻到最后一页。
   function pagerNav(totalPages) {
     if (totalPages <= 1) return null;
     var pg = el("div", "ssd-dp-pager");
-    var prev = el("button", "ssd-dp-pg", "‹");
-    prev.type = "button";
-    prev.disabled = _dp.page <= 1;
-    prev.addEventListener("click", function () { _dp.page--; render({ top: true }); });
-    pg.appendChild(prev);
-    var s = Math.max(1, _dp.page - 2), e = Math.min(totalPages, s + 4);
+    var first = el("button", "ssd-dp-pg", '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 17l-5-5 5-5"></path><path d="M18 17l-5-5 5-5"></path></svg>');
+    first.type = "button";
+    first.title = tc("第一页", "First page");
+    first.setAttribute("aria-label", tc("第一页", "First page"));
+    first.disabled = _dp.page <= 1;
+    first.addEventListener("click", function () { _dp.page = 1; render({ top: true }); });
+    pg.appendChild(first);
+    var s = Math.max(1, _dp.page - 2), e = Math.min(totalPages - 1, s + 4);
     if (e - s < 4) s = Math.max(1, e - 4);
     for (var p = s; p <= e; p++) {
       (function (pn) {
@@ -5091,18 +5212,23 @@
         pg.appendChild(b);
       })(p);
     }
-    var next = el("button", "ssd-dp-pg", "›");
-    next.type = "button";
-    next.disabled = _dp.page >= totalPages;
-    next.addEventListener("click", function () { _dp.page++; render({ top: true }); });
-    pg.appendChild(next);
+    // 末页是「跳到最后」的快捷入口，和顺序页码不是一组：竖线必须是真实
+    // flex 项，占 1px 宽度，不能再用绝对定位的伪元素只画在间隙里。
+    pg.appendChild(el("span", "ssd-dp-pg-sep"));
+    var last = el("button", "ssd-dp-pg ssd-dp-pg-last" + (_dp.page === totalPages ? " on" : ""), String(totalPages));
+    last.type = "button";
+    last.title = tc("最后一页", "Last page");
+    last.setAttribute("aria-label", tc("最后一页", "Last page"));
+    last.addEventListener("click", function () { _dp.page = totalPages; render({ top: true }); });
+    pg.appendChild(last);
     return pg;
   }
   // 分页条（§13.5 三档）
   //   {top:true}   嵌进 .ssd-dp-headrow 的紧凑版：左侧「共 N 部」+ 右侧按钮；
   //                只有 1 页时整块返回 null（调用方跳过，保持一行干净）
   //   {plain:true} 底部行：只有按钮，不再重复计数；1 页返回 null
-  //   默认         独立一行：页号 / 总数 / 每页 + 按钮（perfFilter、studioFilter 用）
+  //   默认         独立一行：页号 / 总数 / 每页 + 按钮；opts.noInfo 去掉左侧计数
+  //                （演员 / 工作室详情底部用 noInfo，用户 2026-12-03）
   //   {trim:true}  缓存被裁过 → 在计数后挂「缓存不完整」，点了重拉
   function pagerBar(view, total, totalPages, perPage, opts) {
     opts = opts || {};
@@ -5116,8 +5242,9 @@
     }
     if (opts.top && !pg && !opts.trim) return null;
     var bar = el("div", opts.top ? "ssd-dp-headrow-pager" : "ssd-dp-pagerow");
-    // 页号由按钮高亮表达、每页数筛选栏已有 → 紧凑版只留总数
-    bar.appendChild(el("span", "ssd-dp-pcount", opts.top
+    // 页号由按钮高亮表达、每页数筛选栏已有 → 紧凑版只留总数。
+    // 演员 / 工作室详情底部不要这行「第 N / M 页 · 共 N 部 · 每页 N」（用户 2026-12-03）。
+    if (!opts.noInfo) bar.appendChild(el("span", "ssd-dp-pcount", opts.top
       ? tc("共 " + total + " 部", total + " scenes")
       : tc("第 " + _dp.page + " / " + totalPages + " 页 · 共 " + total + " 部 · 每页 " + perPage,
            "Page " + _dp.page + " / " + totalPages + " · " + total + " items")));
@@ -5206,7 +5333,9 @@
     // 后者的计数文案写「共 N 部」，对演员是错的
     var topNav = paged ? pagerNav(totalPages) : null;
     if (topNav) {
-      var tw = el("div", "ssd-dp-headrow-pager");
+      // 宽屏隐藏、窄屏才显示（用户 2026-12-03）：发现演员的列表在桌面有底部
+      // 翻页，右上角再放一套会重复；窄屏底部翻页要滚到底，顶部的更方便。
+      var tw = el("div", "ssd-dp-headrow-pager is-narrow-only");
       tw.appendChild(topNav);
       headrow.appendChild(tw);
     }
@@ -5657,11 +5786,90 @@
     return NAMES[s] || "";
   }
 
+  // 场景卡浮窗里的本地演员头像（2026-12-03）：回到发现页「本地有更新」的
+  // 演员详情。优先用 actorsWithNew 里已有的分组（场景/统计都是现成的）；
+  // 没有分组时用 linked + 当前 latest 数据拼一个，保证仍落在同一个详情页，
+  // 而不是跳到 Stash 原生演员页。
+  function openLocalPerformer(localId, stashId) {
+    var lid = String(localId == null ? "" : localId);
+    var sid = String(stashId == null ? "" : stashId).toLowerCase();
+    var d = _dp.d.latest;
+    var g = null;
+    if (d) {
+      (d.actorsWithNew || []).some(function (x) {
+        var p = (x && x.performer) || {};
+        if ((lid && String(p.localId) === lid) ||
+            (sid && String(p.stashId || "").toLowerCase() === sid)) { g = x; return true; }
+        return false;
+      });
+      if (!g) {
+        var lp = null;
+        (d.linked || []).some(function (p) {
+          if ((lid && String(p.localId) === lid) ||
+              (sid && String(p.stashId || "").toLowerCase() === sid)) { lp = p; return true; }
+          return false;
+        });
+        if (lp) {
+          var key = String(lp.stashId || "").toLowerCase();
+          var all = (d.latestFull || d.latest || []).slice();
+          if (notifyPreviewScenes()) all = all.concat(d.previewFull || d.preview || []);
+          var seen = {}, items = [];
+          all.forEach(function (it) {
+            var sc = it && it.scene;
+            if (!sc) return;
+            var hit = (sc.performers || []).some(function (pe) {
+              var p = pe && pe.performer;
+              return p && key && String(p.id || "").toLowerCase() === key;
+            });
+            if (!hit) return;
+            var k = sceneKey(it.endpoint, sc.id);
+            if (seen[k]) return;
+            seen[k] = 1;
+            items.push(it);
+          });
+          items.sort(function (a, b) {
+            return String(b.scene.release_date || "").localeCompare(String(a.scene.release_date || ""));
+          });
+          var newest = "", publishedNewest = "";
+          items.forEach(function (it) {
+            var rd = (it.scene && it.scene.release_date) || "";
+            if (rd > newest) newest = rd;
+            if (rd && !isPreviewScene(it.scene) && rd > publishedNewest) publishedNewest = rd;
+          });
+          g = {
+            performer: {
+              localId: lp.localId || lid,
+              stashId: lp.stashId || stashId,
+              name: lp.name || "",
+              image: localPerformerImage(lp.localId || lid, lp.image || letterAvatar(lp.name || "")),
+              favorite: !!followHas(lp.stashId || stashId),
+            },
+            items: items,
+            newest: newest,
+            publishedNewest: publishedNewest,
+          };
+        }
+      }
+    }
+    if (g) { openPerfFilter(g); return; }
+    // 数据还没就绪（例如只从热门进来）：退到本地演员页，至少不是死点击。
+    if (lid) window.location.assign(SSD.appUrl("/performers/" + encodeURIComponent(lid)));
+  }
+
   // 进入演员过滤视图：记录来源视图，详情页右上角返回时回到列表
   // （总览卡片 / 本地有更新 / 关注「详情」— 用户 2026-10-27）
   function openPerfFilter(grp) {
     _dp.perfGroup = grp;
     _dp.perfFrom = _dp.view || "performers";
+    // 返回不仅要回原视图，还要回原页码 / 滚动位置。场景卡浮窗从列表中部点进来时
+    // 直接 switchView 会把 page 重置成 1 并滚到顶部，用户回来找不到刚才那张卡。
+    _dp.perfBack = {
+      view: _dp.perfFrom,
+      page: _dp.page || 1,
+      scrollY: pageScrollTop(),
+      followSeq: _dp.followSeq ? _dp.followSeq.slice() : null,
+      followOpenKey: _dp.followOpenKey || null,
+    };
     switchView("perfFilter");
   }
 
@@ -5683,7 +5891,16 @@
     backBtn.type = "button";
     backBtn.title = tc("返回列表", "Back to list");
     backBtn.setAttribute("aria-label", tc("返回列表", "Back to list"));
-    backBtn.addEventListener("click", function () { switchView(_dp.perfFrom || "performers"); });
+    backBtn.addEventListener("click", function () {
+      var b = _dp.perfBack;
+      if (!b) { switchView(_dp.perfFrom || "performers"); return; }
+      switchView(b.view, {
+        page: b.page,
+        scrollY: b.scrollY,
+        followSeq: b.followSeq,
+        followOpenKey: b.followOpenKey,
+      });
+    });
     h.head.appendChild(backBtn);
     h.head.classList.add("has-back");
     c.appendChild(h.head);
@@ -5765,16 +5982,13 @@
     var perPage = toNum(dpPrefs().perPage, 24);
     var totalPages = Math.max(1, Math.ceil(all.length / perPage));
     if (_dp.page > totalPages) _dp.page = 1;
-    // 顶部右侧翻页：与底部共用同一份 all / totalPages，始终跟列表结果
+    // 顶部右侧翻页：与底部共用同一份 all / totalPages，始终跟列表结果。
+    // 同一行优先（操作按钮在左、分页在右），窄屏才整行落到下方靠右。
     var topPager = pagerBar("perfFilter", all.length, totalPages, perPage, { top: true, trim: d.cacheTrim });
-    if (topPager) {
-      var topRow = el("div", "ssd-dp-headrow");
-      topRow.appendChild(topPager);
-      c.appendChild(topRow);
-    }
+    if (topPager) acts.appendChild(topPager);
     var start = (_dp.page - 1) * perPage;
     c.appendChild(sceneGrid(all.slice(start, start + perPage), { unread: true, allowList: true }));
-    if (all.length && totalPages > 1) c.appendChild(pagerBar("perfFilter", all.length, totalPages, perPage, {}));
+    if (all.length && totalPages > 1) c.appendChild(pagerBar("perfFilter", all.length, totalPages, perPage, { plain: true }));
     SSD.layoutCardGrid();
   }
 
@@ -5840,16 +6054,12 @@
     var perPage = toNum(dpPrefs().perPage, 24);
     var totalPages = Math.max(1, Math.ceil(all.length / perPage));
     if (_dp.page > totalPages) _dp.page = 1;
-    // 顶部右侧翻页：与底部共用同一份 all / totalPages，始终跟列表结果
+    // 顶部右侧翻页：与「工作室主页 / 源打开」同一行，窄屏才整行落到下方靠右。
     var topPager = pagerBar("studioFilter", all.length, totalPages, perPage, { top: true, trim: st.cacheTrim });
-    if (topPager) {
-      var topRow = el("div", "ssd-dp-headrow");
-      topRow.appendChild(topPager);
-      c.appendChild(topRow);
-    }
+    if (topPager) acts.appendChild(topPager);
     var start = (_dp.page - 1) * perPage;
     c.appendChild(sceneGrid(all.slice(start, start + perPage), { unread: true, allowList: true }));
-    if (all.length && totalPages > 1) c.appendChild(pagerBar("studioFilter", all.length, totalPages, perPage, {}));
+    if (all.length && totalPages > 1) c.appendChild(pagerBar("studioFilter", all.length, totalPages, perPage, { plain: true }));
     SSD.layoutCardGrid();
   }
 
@@ -6138,6 +6348,9 @@
         // 关注页是多组纵向堆叠，组内再嵌一整套翻页会出现多套分页条、且共用
         // _dp.page 会互相串号 → 只显示前「每页」条，要看全部走分组头「详情」
         var list = filterItems(g.items);
+        // 组顺序仍由 followSeq 冻住（有未读的演员组优先）；选中「未读场景」时
+        // 只叠加组内排序，不动分组顺序，避免正在看的分组被整页重排。
+        if (effectiveSort() === "unread") list = sortItems(list, "unread", "follow");
         var lim = toNum(dpPrefs().perPage, 24);
         if (!list.length) {
           body.appendChild(el("div", "ssd-dp-mini-sub", tc("这个分组里的新作品都不符合标签筛选", "No new scenes in this group match the tag filter")));
@@ -7369,7 +7582,7 @@
           // 热门演员榜的缓存 key 里带性别集合，会按新偏好自己取一份。
           resetDataState();
           if (SSD.pollFollowed) SSD.pollFollowed(true);
-          ensureData(viewDataKeys(_dp.view));
+          ensureData(viewDataKeysWithHeader(_dp.view));
           render();
         });
       });
@@ -7442,7 +7655,7 @@
       resetDataState();
       // 角标按当前数据源统计（单源口径），切源后立即重算一次
       if (SSD.pollFollowed) SSD.pollFollowed(true);
-      ensureData(viewDataKeys(_dp.view));
+      ensureData(viewDataKeysWithHeader(_dp.view));
       render();
     });
     rowS.appendChild(srcSel);
@@ -7464,7 +7677,7 @@
       dpSetPrefs({ recentDays: v });
       resetDataState();
       if (SSD.pollFollowed) SSD.pollFollowed(true);
-      ensureData(viewDataKeys(_dp.view));
+      ensureData(viewDataKeysWithHeader(_dp.view));
       render();
     });
     rowW.appendChild(inpW);
@@ -7678,21 +7891,21 @@
       "Scene cards on the Discover page and in performer dialogs only; the performer-page Discover tab is unchanged.")));
     wrap.appendChild(secB);
 
-    // ── 总览与列表上限（每位演员 / 每个工作室）— 用户 2026-10-25 第七轮 ──
-    // 作用范围（2026-11-07 实测，别再照着旧注释想）：
-    //   生效 —— 总览「最新发布 / 即将发布 / 工作室新发布」三个模块，以及最新（含预告子
-    //           tab）、工作室两个钻取列表；
-    //   不生效 —— 点开某位演员 / 某个工作室的过滤页显示全部（那里是「看这个人全部新作」
-    //           的地方，再截断就失去意义），热门榜、发现演员也不受它管。
-    // 命名：不写「显示上限」会被当成全局条数开关；不写「总览显示上限」又会漏掉两个钻取列表，
-    // 所以取「总览与列表上限」。
-    // 口径：不是严格上限 —— 多演员同场只保留一次整条场景，单人实际可能多于设定值
-    // （实测 cap=2 时单个演员最多出现 7～8 部）。保留该算法是为了不误删别人的唯一作品。
+    // ── 总览与列表上限（五口径）— 2026-12-03 拆分 ──────────────────────────
+    // 作用范围：
+    //   总览三项 —— 总览页的「最新发布 / 即将发布 / 工作室新发布」与共演网格；
+    //   最新列表 —— 最新钻取（已发布 + 预告两个子 tab），分页前按演员软上限；
+    //   工作室列表 —— 工作室合并列表，按工作室硬上限。
+    // 点开某位演员 / 某个工作室的过滤页仍显示全部；热门榜、发现演员不受限。
+    // 命名带「总览页 / 最新列表 / 工作室列表」，避免再把两个不同口径混成一个。
     wrap.appendChild(el("h3", "ssd-dp-set-h", tc("总览与列表上限", "Overview and list limits")));
     var secC = el("div", "ssd-dp-set-box");
     [
-      ["capPerActor", tc("每位演员最多场景", "Max scenes per performer"), capPerActor()],
-      ["capPerStudio", tc("每个工作室最多场景", "Max scenes per studio"), capPerStudio()],
+      ["overviewCapPerActor", tc("总览页单个演员场景数", "Overview scenes per performer"), overviewCapPerActor()],
+      ["overviewCoStarPerSource", tc("总览页共同出演重合数", "Overview co-stars per performer"), overviewCoStarPerSource()],
+      ["overviewCapPerStudio", tc("总览页单个工作室场景数", "Overview scenes per studio"), overviewCapPerStudio()],
+      ["latestCapPerActor", tc("最新列表单个演员场景数", "Latest scenes per performer"), latestCapPerActor()],
+      ["studioListCapPerStudio", tc("工作室列表工作室场景数", "Studio-list scenes per studio"), studioListCapPerStudio()],
     ].forEach(function (def) {
       var row = el("div", "ssd-dp-setrow");
       row.appendChild(el("span", "ssd-dp-setname", def[1]));
@@ -7836,7 +8049,7 @@
       resetDataState();
       if (_dp.refs.sort) _dp.refs.sort.value = "date-desc";
       if (_dp.refs.perPage) _dp.refs.perPage.value = "24";
-      ensureData(viewDataKeys(_dp.view));
+      ensureData(viewDataKeysWithHeader(_dp.view));
       render();
     });
 
@@ -8099,10 +8312,13 @@
      ["title", tc("标题 A-Z", "Title A-Z")],
      // 演员数：↑ 少→多（找单人场景），↓ 多→少
      ["perf-asc", tc("演员数 ↑", "Performers ↑")], ["perf-desc", tc("演员数 ↓", "Performers ↓")],
-     ["hot", tc("原榜顺序", "List order")]].forEach(function (o) {
+     ["hot", tc("原榜顺序", "List order")],
+     // 「未读场景」放最后：它是特殊排序，不打断日期 / 标题 / 演员数这组常规选项
+     ["unread", tc("未读场景", "Unread")]].forEach(function (o) {
       var op = document.createElement("option");
       op.value = o[0];
       op.textContent = o[1];
+      if (o[0] === "unread") refs.sortUnread = op;
       refs.sort.appendChild(op);
     });
     refs.sort.value = effectiveSort();
@@ -8218,7 +8434,7 @@
     root.appendChild(refs.content);
 
     bindResize();
-    ensureData(viewDataKeys(_dp.view));
+    ensureData(viewDataKeysWithHeader(_dp.view));
     render();
   }
 
@@ -8264,7 +8480,7 @@
     if (!ok || _dp.view === v) return;
     _dp.view = v;
     _dp.page = 1;
-    ensureData(viewDataKeys(v));
+    ensureData(viewDataKeysWithHeader(v));
     render();
   }
 
@@ -8284,7 +8500,8 @@
     }, true);
   }
 
-  function switchView(view) {
+  function switchView(view, opts) {
+    opts = opts || {};
     if (_dp.sel.busy) {
       SSD.toast(tc("入库进行中，等它跑完再切换", "Import in progress — wait for it to finish"));
       return;
@@ -8292,15 +8509,30 @@
     // 换视图 = 换数据集，选择集必须清掉（§13.3 控件去留的同一判据）
     if (_dp.sel.on) exitSel();
     _dp.view = view;
-    _dp.page = 1;
+    _dp.page = opts.page != null ? opts.page : 1;
     // 重进关注页 = 一次显式进入：重新按读状态分档排序（用户 2026-12-02）。
     // 页内的读状态变化不再重排，靠 _dp.followSeq 冻住顺序。
-    if (view === "follow") _dp.followSeq = null;
+    // 从演员详情返回时传回原快照，保持原来的分组顺序和展开组。
+    if (view === "follow") {
+      if (opts.followSeq) _dp.followSeq = opts.followSeq;
+      else _dp.followSeq = null;
+    }
+    if (opts.followOpenKey !== undefined) _dp.followOpenKey = opts.followOpenKey;
     // 换视图 = 换依赖集合：上一屏没落地的集合别算进新视图的「加载中 n/N」
     _dp.booting = {}; _dp.bootTotal = 0;
-    ensureData(viewDataKeys(view));
+    ensureData(viewDataKeysWithHeader(view));
     render();
-    try { var root = _dp.refs.content; if (root && root.closest(".ssd-dp-page")) window.scrollTo({ top: 0, behavior: "smooth" }); } catch (_) {}
+    if (opts.scrollY != null) {
+      // 内容重建后浏览器会先把 scrollTop 钳到 0；连续两帧写回，避开布局/图片
+      // 高度刚结算的那一帧。返回详情时用户还在同一位置，不做平滑滚动。
+      var restoreY = opts.scrollY;
+      requestAnimationFrame(function () {
+        setPageScrollTop(restoreY);
+        requestAnimationFrame(function () { setPageScrollTop(restoreY); });
+      });
+    } else {
+      try { var root = _dp.refs.content; if (root && root.closest(".ssd-dp-page")) window.scrollTo({ top: 0, behavior: "smooth" }); } catch (_) {}
+    }
   }
 
   function syncSourceSelect() {
@@ -8320,7 +8552,7 @@
         resetDataState();
         // 角标按当前数据源统计（单源口径），切源后立即重算一次
         if (SSD.pollFollowed) SSD.pollFollowed(true);
-        ensureData(viewDataKeys(_dp.view));
+        ensureData(viewDataKeysWithHeader(_dp.view));
         render();
       });
       refs.srcWrap.appendChild(sel);
@@ -8352,7 +8584,7 @@
     // 当前视图的次级榜单（累计热度）也要一起重拉：refreshAll 会清掉这个源的全部缓存，
     // 只重取四族的话会出现「缓存已清、卡片和时间都不动，只有重进才重拉」——
     // 用户 2026-12-02：卡片消失或卡片不变都像故障，点了刷新就得真重拉。
-    viewDataKeys(_dp.view).forEach(function (k) {
+    viewDataKeysWithHeader(_dp.view).forEach(function (k) {
       if (keys.indexOf(k) < 0) keys.push(k);
     });
     // 新增计数要拿刷新前的快照比。内存里没有旧数据（首次进入直接点刷新）就没法
@@ -8614,6 +8846,44 @@
     }
   }
 
+  // 页头「N 个场景」= 演员侧全量 + 工作室侧全量的并集（2026-12-03）。
+  // 不用总览派生的 latest/preview（那是 cap 后的 2 部视图），也不把两边直接相加：
+  // 同一部场景常同时出现在演员侧和收藏工作室侧，必须按 endpoint + scene.id 去重。
+  // 返回 { blind, reason, n, actorOnly, studioOnly }：单边失败时只显示另一边的数，
+  // 查询中 / 两边都失败时 blind=true 显示「—」。
+  function headerSceneCount() {
+    var d = _dp.d.latest, st = _dp.d.studios;
+    var lErr = !!(_dp.err && _dp.err.latest), sErr = !!(_dp.err && _dp.err.studios);
+    var lPending = !!(_dp.loading && _dp.loading.latest) || !!(_dp.booting && _dp.booting.latest);
+    var sPending = !!(_dp.loading && _dp.loading.studios) || !!(_dp.booting && _dp.booting.studios);
+    if (lPending || sPending) return { blind: true, reason: "loading" };
+    if (!d && !st) return { blind: true, reason: "none" };
+    if ((!d && !lErr) || (!st && !sErr)) return { blind: true, reason: "loading" };
+    if (lErr && sErr) return { blind: true, reason: "fail" };
+    var ep = String((d && d.source && d.source.endpoint) || (st && st.source && st.source.endpoint) || "");
+    var seen = {}, n = 0;
+    function add(list) {
+      (list || []).forEach(function (it) {
+        var id = it && it.scene && it.scene.id;
+        if (id == null) return;
+        var k = ep + ":" + String(id);
+        if (seen[k]) return;
+        seen[k] = 1; n++;
+      });
+    }
+    if (d && !lErr) {
+      add(d.latestFull || d.latest);
+      if (notifyPreviewScenes()) add(d.previewFull || d.preview);
+    }
+    if (st && !sErr) {
+      var stList;
+      if (notifyPreviewScenes()) stList = st.allItems || st.items;
+      else stList = st.allPublishedItems || (st.allItems || st.items || []).filter(function (it) { return !isPreviewScene(it.scene); });
+      add(stList);
+    }
+    return { blind: false, n: n, actorOnly: !!d && !lErr && sErr, studioOnly: !!st && !sErr && lErr };
+  }
+
   function syncChrome() {
     var refs = _dp.refs, d = _dp.d.latest;
     // 数据换了一批 → 主动按当前关注口径重算一次未读，避免"页内显示 5 部未读、
@@ -8624,23 +8894,25 @@
     }
     // meta chips（§3.1.1）
     if (refs.chips) {
-      if (!d) refs.chips.innerHTML = "";
+      if (!d && !_dp.d.studios) refs.chips.innerHTML = "";
       else {
-        // 页头 N 个场景跟随统计开关：关闭只算已发布，开启已发布 + 预告
-        var n = (d.latest || []).length + (notifyPreviewScenes() ? (d.preview || []).length : 0);
-        // 回归 F3：源全挂（或只剩一份空缓存）时写「0 scenes」等于宣布库被清空。
-        // 拿不到就写 —，把原因放 title；有真实数据时一律照常显示数字
-        var blind = dataBlind(d, n);
-        var blindTip = blind
-          ? tc("数字不是 0 而是未知：" + blindReason(d), "Counts are unknown, not zero: " + blindReason(d))
+        // 页头并集跟随统计开关：关闭只算已发布，开启已发布 + 预告
+        var hc = headerSceneCount();
+        // 单边失败只显示另一边的数字、不加说明；查询中 / 两边都失败才写 —。
+        // 回归 F3：源全挂时写「0 scenes」等于宣布库被清空，拿不到就写 —。
+        var blind = hc.blind;
+        var blindTip = hc.reason === "fail"
+          ? tc("这一轮没能从数据源取到内容", "This round could not load the source")
           : "";
-        var nTxt = blind ? "—" : String(n);
-        var perfTxt = blind ? "—" : String(d.linkedCount || 0);
+        var nTxt = blind ? "—" : String(hc.n);
+        var perfBlind = blind || !d || !!(_dp.err && _dp.err.latest);
+        var perfTxt = perfBlind ? "—" : String(d.linkedCount || 0);
         // 文案按窄屏算过（用户 2026-11-08）：四位数时「个新场景 / 位关联演员 /
         // 数据源」会顶到 321px，360 屏（容器 299）直接换行；缩成「个场景 /
         // 位演员 / 源」后中文 273px。英文用 DS（data source，不是 DB）+ 4px 间距
         // = 293px，留 6px 余量。完整措辞放 title 里。
-        var srcName = SSD.brandNameForEndpoint(d.source.endpoint, d.source.name);
+        var srcObj = d || _dp.d.studios;
+        var srcName = SSD.brandNameForEndpoint(srcObj.source.endpoint, srcObj.source.name);
         var srcTip = tc("数据源：", "Source: ") + srcName;
         refs.chips.innerHTML =
           '<span class="ssd-dp-chip"' + (blindTip ? ' title="' + blindTip + '"' : "") + '><b>' + nTxt + "</b> " + tc("个场景", "scenes") + "</span>" +
@@ -8756,7 +9028,7 @@
     var keepY = wantTop || _dp.view !== _renderedView ? 0 : pageScrollTop();
     _renderedView = _dp.view;
     c.innerHTML = "";
-    ensureData(viewDataKeys(_dp.view));
+    ensureData(viewDataKeysWithHeader(_dp.view));
     // 没配 stash-box 是全局状态：原先 6 个模块各挂一条「未配置」+ 重试，一屏
     // 重复 6 遍且没有去处提示。这里收敛成一条带「打开设置」的提示（用户 2026-10-28）。
     // 有旧数据时不挡（缓存还能看），仍走各模块内的行内提示。
@@ -8769,7 +9041,7 @@
       nbRetry.type = "button";
       nbRetry.addEventListener("click", function () {
         _dp.err.latest = null;
-        ensureData(viewDataKeys(_dp.view), true);
+        ensureData(viewDataKeysWithHeader(_dp.view), true);
       });
       nbActs.appendChild(nbRetry);
       var nbSet = el("button", "ssd-dp-retry ghost", tc("打开设置", "Open settings"));
@@ -8813,7 +9085,7 @@
     clearTimeout(_savedDebounce);
     _savedDebounce = setTimeout(function () {
       if (!_dp.refs.content) return;
-      var keys = viewDataKeys(_dp.view);
+      var keys = viewDataKeysWithHeader(_dp.view);
       if (!keys.length) return;          // 设置 / 已忽略管理页不挂数据集
       _dp.d = {}; _dp.err = {};
       ensureData(keys);
@@ -8868,7 +9140,7 @@
     window.addEventListener("ssd:prefs-changed", function () {
       if (!_dp.refs.page) return;
       resetDataState();
-      ensureData(viewDataKeys(_dp.view));
+      ensureData(viewDataKeysWithHeader(_dp.view));
       render();
     });
     followBootstrap();    // 共享关注名单：服务端优先，空则上传本机这份（论坛 #63）

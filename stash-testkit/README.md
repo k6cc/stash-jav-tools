@@ -20,6 +20,7 @@ stash-testkit/
 ├── ui_probe.py             # 多视口布局回归（对齐 / 列数 / 行数 / 横向溢出）
 ├── page_eval.py            # 在已开的 9222 里跑任意 JS 探针（stash_dev.py eval 挂住时的替代）
 ├── page_theme.py           # 打印当前生效主题（名字/变体/底色变量）—— 测主题适配前先跑
+├── theme_snapshot.py       # 主题令牌 + 角标几何快照/基线 diff（切一次主题存一份）
 ├── shot_clip.py            # 按选择器 clip 截图（只截目标控件，不整页）
 ├── scan_dead_refs.py       # 发版前死引用体检（CSS 类 / CSS 变量 / JS 函数，只报候选）
 ├── screenshots/            # Stash UI 截图链路（CDP + 登录 + 占位符匿名化，产出论坛帖配图）
@@ -148,6 +149,7 @@ stash-testkit/
 | `page_eval.py` | 在已开的 9222 调试 Chrome 里跑一个 JS 文件（导航 + 设视口 + `Runtime.evaluate(awaitPromise)`）。**`stash_dev.py eval` 本机会整条挂住**（无输出、CPU≈0）时用它；不启停浏览器，用完自己 `stop_chrome.py` |
 | `shot_clip.py` | 导航 → 跑一段 JS 摆状态 → **按选择器 clip 截图**（只截目标控件，不整页；整页截图含封面会被安全审核拦）。自动处理 `position:fixed` 元素的坐标偏移；`--vsize 390x420` 带手机模拟。用法见脚本头 |
 | `page_theme.py` | 只读打印当前生效主题：名字（Flexoki / Sticky / Refract / 默认）、Sticky 的 `sticky-theme-*` 变体、页面与卡片底色、`--accent` / `--primary` / `--fx-bg`、html 与 body 的 class、主题 CSS 地址。**任何主题适配实测前先跑**；`--json` 出机器可读版 |
+| `theme_snapshot.py` | 记忆化主题回归：抓「当前主题 → 令牌（`--sb-*` / `--sx-*`）+ body 下越界探针 + 导航角标几何」写成 JSON，可 `--baseline` 与上一套主题逐项 diff（删令牌/改值才判漂移，新增放行）。切主题本身只能手动，脚本负责把每轮缩成一条命令。**角标默认分支与主题接管分支必须各存一份基线** |
 | `scan_dead_refs.py` | 发版前「死代码」体检，一张表一类：CSS 类有没有 JS 里完全不出现的、CSS 自定义属性有没有零 `var()` 引用的、JS 函数有没有只在定义处出现一次的。**只报候选**：拼接生成的类名（`"ssd-chip--" + kind`）和 IIFE 命名（`(function name(){})()`）必然误报，删前搜前缀确认 |
 | `screenshots/` | 论坛帖配图：起调试 Chrome → 自动登录 → 注入占位符 → 全页截图落 `docs/forum/img/`；场景脚本按 `<插件名>-<视图>.mjs` 命名，用法与占位符规则见 `screenshots/NOTES.md` |
 | `tests/sceneTranslateAuto/` | 守卫语言判据 / 竞态 / worker 延迟 / scan_all 批量任务（分页聚合/dry-run 审计/单场景异常隔离/统计拆细）单测与 E2E；脚本统一放 `scripts/`，逐个用途与副作用见 `SCRIPTS.md`，从 `NOTES.md` 进入 |

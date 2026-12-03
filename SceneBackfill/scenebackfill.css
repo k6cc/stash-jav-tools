@@ -1,15 +1,32 @@
 /* SceneBackfill — 独立页面样式。
-   三层令牌：
+   三层令牌（与 stashDiscover 的 --sx-* 同一套做法）：
    1) 中性面全部用半透明叠层，跟着 Stash 主题底色自动变（不采样、不写死）；
-   2) 四个跟着主题走的：强调色（--sb-or，橙的那些用法全走它）、强调色上的字
-      （--sb-on）、确定绿（--sb-gr）、弹窗与多选条的实底（--sb-opt-*）。
-      这四个只在 :root 生产（scenebackfill.js 的 sbTheme 采样后写 html 行内
-      样式），元素上别再声明，否则换主题后那一块停在旧值；
-   3) 其余语义色用 Flexoki 双值，is-dark / is-light 各一套。
-   组件只引用令牌，不再出现字面色值。 */
+   2) 采样式令牌：强调色、确定绿、六个语义色（红黄青蓝紫品红）、弹窗实底、
+      角标投影、明暗模式 —— 由 scenebackfill.js 的 sbTheme 采样页面此刻真实
+      渲染的颜色后写到 html 行内样式。只在 :root 生产，元素上别再声明，
+      否则换主题后那一块停在旧值；
+   3) 文字与描边的明暗两套值在 :root 用 light-dark() 兜底，跟着根元素
+      color-scheme 走。
+   组件只引用令牌，不再出现字面色值。
+
+   为什么全挂 :root 而不是 .sb-page：导航栏角标在页面容器之外，设置页的自检
+   弹窗挂在 body 下，两处都继承不到 .sb-page 子树里的变量（曾经因此取空 → 弹窗
+   描边消失、角标只能把颜色写死）。 */
 
 /* 首帧兜底：脚本还没跑、或跑在主题样式之前时先按这两套值画 */
 :root {
+  /* ── 中性面 ── */
+  --sb-line: light-dark(rgba(0, 0, 0, .15), rgba(255, 255, 255, .13));
+  --sb-line-soft: light-dark(rgba(0, 0, 0, .08), rgba(255, 255, 255, .07));
+  --sb-raise: light-dark(rgba(255, 255, 255, .68), rgba(255, 255, 255, .05));
+  --sb-sink: light-dark(rgba(0, 0, 0, .055), rgba(0, 0, 0, .26));
+  --sb-hover: light-dark(rgba(0, 0, 0, .05), rgba(255, 255, 255, .08));
+  --sb-tx: light-dark(#45433e, #c9c7c0);
+  --sb-hi: light-dark(#100f0f, #eceae1);
+  --sb-tx2: light-dark(#78766f, #97958d);
+  --sb-tx3: light-dark(#a3a199, #6d6b63);
+
+  /* ── 强调色 / 确定绿 ── */
   --sb-or: light-dark(#bc5215, #ec8b49);
   --sb-or-rgb: 236, 139, 73;
   --sb-or-d: light-dark(#a04010, #bd6f3a);
@@ -17,31 +34,37 @@
   --sb-gr: light-dark(#66800b, #a9ba5a);
   --sb-gr-rgb: 169, 186, 90;
   --sb-gr-on: light-dark(#fffcf0, #16150f);
+
+  /* ── 语义色：Flexoki 双值；rgb 三元组给 rgba(var(--sb-x-rgb), .16) 这类
+        半透明底用，只能有一套（脚本跑起来后立刻换成当前主题的实测值）。
+        `-on` 只给真铺实底的三档（角标在用），红紫品红没有实底用法 ── */
+  --sb-re: light-dark(#af3029, #e8705f);
+  --sb-re-rgb: 232, 112, 95;
+  --sb-ye: light-dark(#ad8301, #dfb431);
+  --sb-ye-rgb: 223, 180, 49;
+  --sb-ye-on: light-dark(#ffffff, #16150f);
+  --sb-cy: light-dark(#24837b, #5abdac);
+  --sb-cy-rgb: 90, 189, 172;
+  --sb-cy-on: light-dark(#ffffff, #16150f);
+  --sb-bl: light-dark(#205ea6, #66a0c8);
+  --sb-bl-rgb: 102, 160, 200;
+  --sb-bl-on: light-dark(#ffffff, #16150f);
+  --sb-pu: light-dark(#5e409d, #a699d0);
+  --sb-pu-rgb: 166, 153, 208;
+  --sb-ma: light-dark(#a02f6f, #e47da8);
+  --sb-ma-rgb: 228, 125, 168;
+
+  /* ── 实底块 ── */
   --sb-opt-bg: light-dark(#fffdf7, #1e1d1b);
   --sb-opt-fg: light-dark(#100f0f, #e6e4d9);
   /* 凹进去的块（最佳候选的种子块）：卡片面再压深一档 */
   --sb-well: light-dark(#f4f2ea, #100809);
+  /* 阴影强度（暗 1 / 亮 .3），消费方自己乘 alpha；与 stashDiscover 的 --sx-k 同口径 */
+  --sb-k: 1;
 }
 
 .sb-page {
-  /* ── 中性面 ── */
-  --sb-line: rgba(255, 255, 255, .13);
-  --sb-line-soft: rgba(255, 255, 255, .07);
-  --sb-raise: rgba(255, 255, 255, .05);
-  --sb-sink: rgba(0, 0, 0, .26);
-  --sb-hover: rgba(255, 255, 255, .08);
-  --sb-tx: #c9c7c0;
-  --sb-hi: #eceae1;
-  --sb-tx2: #97958d;
-  --sb-tx3: #6d6b63;
-  /* ── 语义色（Flexoki dark）── */
-  --sb-re: #e8705f; --sb-re-rgb: 232, 112, 95;
-  --sb-ye: #dfb431; --sb-ye-rgb: 223, 180, 49;
-  --sb-cy: #5abdac; --sb-cy-rgb: 90, 189, 172;
-  --sb-bl: #66a0c8; --sb-bl-rgb: 102, 160, 200;
-  --sb-pu: #a699d0; --sb-pu-rgb: 166, 153, 208;
-  --sb-ma: #e47da8; --sb-ma-rgb: 228, 125, 168;
-
+  /* 令牌全部在 :root（见文件头）；这里只管布局与原生控件的明暗 */
   color-scheme: dark;
 
   /* 1440 / 250px 卡片正好五列，第六列要 1560 */
@@ -50,27 +73,11 @@
   padding: 18px 20px 56px;
   color: var(--sb-tx);
 }
+/* 采样判定为亮页面时（sbTheme 写在 html 上的 data-sb-mode）原生控件换浅色，
+   不需要等 React 重渲染，换主题立刻跟 */
+:root[data-sb-mode="light"] .sb-page { color-scheme: light; }
 /* Stash 的 Bootstrap 给 label 挂了 7px 下边距，会把工具条里的搜索框顶高一格 */
 .sb-page label { margin-bottom: 0; }
-
-.sb-page.is-light {
-  --sb-line: rgba(0, 0, 0, .15);
-  --sb-line-soft: rgba(0, 0, 0, .08);
-  --sb-raise: rgba(255, 255, 255, .68);
-  --sb-sink: rgba(0, 0, 0, .055);
-  --sb-hover: rgba(0, 0, 0, .05);
-  --sb-tx: #45433e;
-  --sb-hi: #100f0f;
-  --sb-tx2: #78766f;
-  --sb-tx3: #a3a199;
-  --sb-re: #af3029; --sb-re-rgb: 175, 48, 41;
-  --sb-ye: #ad8301; --sb-ye-rgb: 173, 131, 1;
-  --sb-cy: #24837b; --sb-cy-rgb: 36, 131, 123;
-  --sb-bl: #205ea6; --sb-bl-rgb: 32, 94, 166;
-  --sb-pu: #5e409d; --sb-pu-rgb: 94, 64, 157;
-  --sb-ma: #a02f6f; --sb-ma-rgb: 160, 47, 111;
-  color-scheme: light;
-}
 
 /* 语义色工具类：设好 --c/--cr，组件只管取 */
 .is-h-tx3 { --c: var(--sb-tx3); --cr: 127, 127, 127; }
@@ -353,8 +360,8 @@
 .sb-ico--solid { width: 15px; height: 15px; }
 
 /* 导航条上的角标：数字是「有结果」里的场景数，压在按钮左上角。
-   导航用的是 Stash 自己的配色（拿不到 --sb-*），这里写死哑绿 + 白字，
-   深浅两套主题下都读得清。
+   角标底色跟当前显示的那一组走（绿=有结果、青=下载中、蓝=待入库、黄=待处理），
+   令牌全在 :root，采样值与页面里的同名字义色是同一个色。
    三处是有原因的，改之前先看 docs/reference/nav-badge.md：
    元素是 <b>（Sticky 手机底栏把 .btn span clip 成 1px，span 角标会消失）、
    数字走 data-n + ::after（元素没有文本节点，不会被主题当成导航页名或删纯数字）、
@@ -363,25 +370,39 @@
 .sb-nav-item { position: relative; }
 .sb-nav-n {
   position: absolute; top: 2px; left: 2px; z-index: 2;
-  width: max-content; min-width: 15px; height: 15px; padding: 0 4px;
+  /* right: auto 与 width: max-content 是两道保险：主题常按
+     `> a ~ *` / `.btn > span ~ *` 补 `right: 0`，left + right 同时有值会按两边
+     撑开，15px 的数字被拉成横杠（Sticky 实测 15 → 65）。 */
+  right: auto; width: max-content; min-width: 15px; height: 15px; padding: 0 4px;
   border-radius: 999px;
-  background: #7d8c42; color: #fff;
+  background: var(--sb-gr); color: var(--sb-gr-on);
   font-size: 10px; font-weight: 700; line-height: 15px; text-align: center;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
-  box-shadow: 0 0 5px rgba(0, 0, 0, .55);
+  /* 投影 alpha 跟明暗走：暗 1 / 亮 .3，与 stashDiscover 的 --sx-k 同口径 */
+  box-shadow: 0 0 5px rgba(0, 0, 0, calc(.5 * var(--sb-k)));
 }
 .sb-nav-n::after { content: attr(data-n); }
+/* 默认主题：15px 高 + 15px 行高，行盒正好填满，数字自然居中。
+   这一支不要加 flex、不要加位移。 */
 /* 主题接管（Sticky 会把项搬进 .sticky-tab / .sticky-more，自带角标定位）。
-   三个方向全放行：只放 left 不够，width: max-content 会把主题给的 right 压掉。 */
-.sb-nav-n[data-nav] { left: auto; right: auto; width: auto; }
-/* 角标底色跟着当前显示的那一组：有结果绿、下载中青、已完成蓝、待处理黄。
-   导航条在插件页面之外，拿不到 .sb-page 里的令牌——但 :root 的够得到，
-   所以「绿」这一档直接取采样值，和页面里的确定绿保持同一个色。 */
+   1) 先放行 left / right / width：只放 left 不够，width: max-content 会把
+      主题给的 right 压掉；
+   2) 再管 15px 内的垂直对齐：主题把字号行高压成 .65rem / 1.2（实测 9.1 / 10.92px）
+      但不改角标高度，10.92px 的行盒贴顶就偏上。flex 居中修行盒，::after 再上移
+      0.6px 修字体基线；transform 只能加在 ::after 上，加到本体上会盖掉主题自己的
+      translate(25%, -25%) 外定位。 */
+.sb-nav-n[data-nav] {
+  left: auto; right: auto; width: auto;
+  display: flex; align-items: center; justify-content: center;
+  line-height: 1;
+}
+.sb-nav-n[data-nav]::after { transform: translateY(-.6px); }
+/* 角标底色跟着当前显示的那一组：有结果绿、下载中青、已完成蓝、待处理黄。 */
 .sb-nav-n.is-gr { background: var(--sb-gr); color: var(--sb-gr-on); }
-.sb-nav-n.is-cy { background: #5abdac; color: #16150f; }
-.sb-nav-n.is-bl { background: #66a0c8; color: #16150f; }
-.sb-nav-n.is-ye { background: #dfb431; color: #16150f; }
+.sb-nav-n.is-cy { background: var(--sb-cy); color: var(--sb-cy-on); }
+.sb-nav-n.is-bl { background: var(--sb-bl); color: var(--sb-bl-on); }
+.sb-nav-n.is-ye { background: var(--sb-ye); color: var(--sb-ye-on); }
 
 /* ── 分组 ─────────────────────────────────────────────── */
 .sb-group { padding-bottom: 14px; }
@@ -1372,20 +1393,13 @@ select.sb-input option {
 .sb-test-ico { font-size: .92em; }
 
 .modal-dialog.sb-test-dialog { max-width: 520px; }
+/* 弹窗挂在 body 下（Modal portal），不在 .sb-page 子树里——令牌全部从 :root
+   继承，这里不再重声明任何 --sb-*（重声明会让它在换主题后停在旧值）。 */
 .modal-content.sb-test-content {
-  --sb-tx: #c9c7c0; --sb-tx2: #97958d;
-  --sb-line: rgba(255, 255, 255, .13);
-  --sb-re: #e8705f;
   background: var(--sb-opt-bg);
   color: var(--sb-opt-fg);
-  border: 1px solid rgba(255, 255, 255, .16);
+  border: 1px solid var(--sb-line);
   border-radius: 12px;
-}
-.modal-content.sb-test-content.is-light {
-  --sb-tx: #45433e; --sb-tx2: #78766f;
-  --sb-line: rgba(0, 0, 0, .15);
-  --sb-re: #af3029;
-  border-color: rgba(0, 0, 0, .18);
 }
 .sb-test-content .modal-header {
   padding: 12px 16px;
@@ -1407,7 +1421,10 @@ select.sb-input option {
   opacity: .65;
   font-weight: 400;
 }
-.sb-test-content:not(.is-light) .btn-close { filter: invert(1) grayscale(1) brightness(1.6); }
+/* 深底上的 X 要反色；亮页面（采样写下的 data-sb-mode）保持原样 */
+:root:not([data-sb-mode="light"]) .sb-test-content .btn-close {
+  filter: invert(1) grayscale(1) brightness(1.6);
+}
 .sb-test-content .close:hover,
 .sb-test-content .btn-close:hover { opacity: 1; color: var(--sb-tx); }
 

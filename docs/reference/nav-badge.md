@@ -84,12 +84,23 @@ React.createElement("b", {
 
 默认主题没有 `data-nav`，角标保持原样式：`height: 15px` + `line-height: 15px`，行高正好填满高度，数字自然居中。**不要给默认主题加 flex 或位移**。
 
+> 「默认分支 = `line-height: 15px`」只在**主题完全没碰这个元素**时成立。Sticky 生效期间人为摘掉 `data-nav` 实测：`display` 回到 `block`、`::after` 回 `none`、高仍是 15，但 `line-height` 还是主题的 `10.92px` —— 因为那条 `!important` 与 `data-nav` 无关，`line-height: 1` 也压不过它。换句话说这条分支防的是「结构判据漏判」，不是「主题不生效」；判断当前是哪种情况要 `display` 与 `data-nav` 一起看，别看行高。
+
 Sticky 把导航项接走后，会用自己的 `font-size: 0.65rem !important` / `line-height: 1.2 !important` 覆盖字号和行高（实测 9.1px / 10.92px），但**不定义 15px 角标高度**。10.92px 行盒贴在 15px 顶部就会偏上，所以只在 `[data-nav]` 分支里：
 
 - `display: flex; align-items: center; justify-content: center;` 让主题行盒在 15px 内居中。
 - `::after { transform: translateY(-0.6px); }` 修字体基线造成的约 0.6px 偏低。
 - `line-height: 1` 写在分支里只是默认值；Sticky 的 `!important` 仍会覆盖成 10.92px，别误以为它会生效。
 - transform 只能加在 `::after` 上，不能加在角标本体，否则会覆盖主题自己的 `translate(25%, -25%)` 外定位。
+
+> **`-0.6px` 是经验常量，不是测出来的目标值**。它成立的前提是「主题固定 `.65rem / 1.2`、角标固定 15px 高、字体同族」。主题改字号、角标改高度、换 `font-family`（不同字体的基线不同）都会让它偏。**验收不要写成「transform ≈ -0.6」** —— 那是拿实现自证实现，量到 -0.6 只说明 CSS 没被人改，不说明字居中了。正确的判据是「数字在 15px 盒内的上白/下白差值 ≤ 1px」，`-0.6` 只是当前主题下达到这个判据的手段；换主题要重新量，量不居中就调这个数，允许它不是 0.6。
+
+### 颜色不分主题，布局必须分
+
+两份文档并读时会显得矛盾：`theme-follow.md` 说「不写主题分支」，这里说「必须有 `[data-nav]` 分支」。准确的说法是分开两件事：
+
+- **颜色**不许按主题名分支。同一套令牌在五套主题下都是 `var(--sb-*)`，主题是谁由采样决定，不由 `if (isSticky)` 决定。
+- **布局**必须按结构分支。主题会把元素搬进自己的容器并改字号、定位、`transform`，这些不是颜色，没法用令牌吸收；判据也只能是结构（`closest('.sticky-tab')`），不能是主题名。
 
 ## 主题接管
 
@@ -106,6 +117,11 @@ el.closest(".sticky-tab") ? "tab" : el.closest(".sticky-more") ? "more" : ""
 
 结构判据关掉主题自然会失效，不会像读计算样式那样被自身布局反推污染、锁死在让位态。
 
+接管后的**外定位完全由主题决定**，上文的「贴左上角 2px」只在默认主题下成立。Sticky 对命中元素下的是 `position:absolute !important; top:0; right:0; margin:0 !important; transform:translate(25%, -25%)`（选择器 `> * > a ~ *` / `> * > .btn ~ *` / `.btn > span ~ *`，特异性高于插件类名，`top/right` 一定归它）。所以我们只在 `[data-nav]` 里把 `left/right/width` 交给它，不改 `top`，也不碰本体 `transform`。两种宿主（`.sticky-tab` 手机底栏、`.sticky-more` 平板 More 面板）用的是同一套选择器，**主题没为两者写区分规则**，我们也不该凭空分支。
+
+另外基态要带 `right: auto`：主题给 `right: 0` 时，若基态留着别的 `right` 值，`left` + `right` 会按两边撑开 15px 圆；`auto` 让主题的值独立生效。这条容易漏，因为默认主题下看不出来。
+
+
 重新判定的时机：`MutationObserver(nav.top-nav, childList/subtree/attributes[class])` + `resize` + 挂载 800ms 后补一次（主题常在首帧之后才重排导航）。
 
 ## 和 SceneBackfill 角标的边界
@@ -113,17 +129,24 @@ el.closest(".sticky-tab") ? "tab" : el.closest(".sticky-more") ? "more" : ""
 导航上可能同时出现 Discover 的 `.ssd-navdot` 和 SceneBackfill 的 `.sb-nav-n`。两者 DOM/`data-nav` 判据同源，但 CSS 各一份：
 
 - 本文的默认主题/Sticky 分支只针对 `.ssd-navdot`。
-- `.sb-nav-n` 在 `SceneBackfill/scenebackfill.css`，目前没有同步这次 flex + `-0.6px` 分支。
+- `.sb-nav-n` 在 `SceneBackfill/scenebackfill.css`，**2026-12-04 已与上述实现对齐**：`[data-nav]` 先放行 `left/right/width`，再 `display:flex` + 居中 + `::after translateY(-.6px)`；基态同样带 `right: auto`（Sticky 会给元素补 `right: 0`，`left` + `right` 同时有值会把 15px 的圆撑成横杠）；默认主题仍是 `line-height: 15px`。验证数据：默认主题 `display:block` / 行高 15px / `::after` 无 transform / 15×15 / `top:2px left:2px`；Sticky 下 `display:flex` / 行高 10.92px / transform `-0.6px` / 18.5×15；拿掉 `data-nav` 立即回到默认分支。它的四档底色取 `--sb-gr/cy/bl/ye` + 同名 `-on`，投影按 `0 0 5px rgba(0,0,0,calc(.5 * var(--sb-k)))`，全部挂在 `:root`。
 - 不要用一个选择器同时命中两者，否则会误改另一个插件，或让默认主题也被卷进 Sticky 分支。
+
+**同主题、同视口（Sticky / 1801×1007）逐属性对比**：两个角标的 `position / top(0) / right(0) / width·min-width / height(15) / padding(0 4px) / radius(999px) / font-size(9.1) / weight(700) / line-height(10.92) / text-align / display(flex) / align-items / justify-content / z-index(1 —— 主题同属性特异性更高，压过我们写的 2) / margin(0) / pointer-events / box-shadow(`rgba(0,0,0,.5) 0 0 5px`) / `::after` 的 content 与 `translateY(-.6px)` 全部一致**。只剩两处不同，且都不是规则差异：
+
+- 本体 `transform` 的 X 分量随**自身宽度**走（`translateX = 宽 × 25%`）：一位数 15 → `3.75`，两位 18.47 → `4.617`；把 SB 的 `data-n` 临时改成两位后宽 `18.47`，与 Discover 的 `18.5` 只差 0.03px（`tabular-nums` 的取整）。
+- SB 多 `font-variant-numeric: tabular-nums`。
+
 
 ## 和主题令牌的关系
 
-导航栏在页面容器之外，页面/a 子树里定义的 CSS 变量在那里取不到 —— 所以令牌必须挂在 `:root`（见 `theme-follow.md`）。角标底色用 `--sx-re`（主题红）+ 白字，投影 alpha 用 `--sx-k`。如果哪天想让它更贴原生，注意 Stash 原生导航本身没有角标，没有可抄的对象。
+导航栏在页面容器之外，页面/a 子树里定义的 CSS 变量在那里取不到 —— 所以令牌必须挂在 `:root`（见 `theme-follow.md`）。角标底色用 `--sx-re`（主题红）+ 白字，投影 alpha 用 `--sx-k`；SceneBackfill 对应 `--sb-k`。如果哪天想让它更贴原生，注意 Stash 原生导航本身没有角标，没有可抄的对象。
 
 ## 怎么验证
 
 1. 读缓存与 DOM，比三个数必须一致：`localStorage['SSD:dp:unread.v1'].n`、`.ssd-navdot` 的 `data-n`、`aria-label`（>99 时前两者是 `99+`、后者是完整数字）。
 2. 量颜色：`.ssd-navdot` 的 `background-color` 必须等于 `--sx-re`。
 3. 判主题接管：`.ssd-nav-item` 的 `closest('.sticky-tab')` 结果要和 `data-nav` 属性一致；切到窄屏（或手机底栏主题）后 `data-nav` 要出现。
-4. 看垂直分支：默认主题 `.ssd-navdot` 应为 `display:block`、`line-height:15px`、`::after` 无 transform；Sticky 下 `[data-nav]` 应为 `display:flex`、主题行高 10.92px、`::after` transform 约 `-0.6px`。
+4. 看垂直分支：默认主题 `.ssd-navdot` 应为 `display:block`、`line-height:15px`、`::after` 无 transform；Sticky 下 `[data-nav]` 应为 `display:flex`、主题行高 10.92px（注意这一项在 Sticky 下摘掉 `data-nav` 也还是 10.92，所以判据看 `display` + `data-nav`，不要只看行高）。**判据是数字在 15px 盒内目视居中（上/下留白差 ≤ 1px），不要拿 `transform ≈ -0.6` 当验收标准**（见上文 `-0.6px` 的说明）。
 5. 数字同步：在发现页里点掉一条未读，`.ssd-navdot` 应立即 -1（`ssd:unread-changed` → 导航项重绘），不需要刷新。
+6. **切主题要留基线**：`python stash-testkit/theme_snapshot.py --plugin <插件> --out snap-<主题>.json`，换一套主题再跑 `--baseline`。两条分支（默认 / 主题接管）各存一份，否则「换主题后角标歪了」没法复现，只能靠记忆。

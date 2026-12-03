@@ -16,7 +16,7 @@
   window.__sbLoaded = true;
 
   var PLUGIN_ID = "SceneBackfill";
-  var PLUGIN_VERSION = "1.2.3";
+  var PLUGIN_VERSION = "1.2.4";
   var Api = window.PluginApi;
 
   // The nav entry and the page logo are the same magnet. Resolved lazily so a
@@ -360,27 +360,14 @@
   // until qB agrees, or until this window runs out.
   var PENDING = {};
 
-  // Stash does not expose its theme as a CSS variable, and this plugin's own
-  // fallbacks are dark-theme values -- on a light theme the selects ended up
-  // near-white on near-white. Read the real page colour once and let the CSS
-  // follow it.
-  function pageIsDark() {
-    try {
-      var bg = window.getComputedStyle(document.body).backgroundColor || "";
-      var m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(bg);
-      if (!m) return true;
-      var r = +m[1], g = +m[2], b = +m[3];
-      return (0.299 * r + 0.587 * g + 0.114 * b) < 128;
-    } catch (e) { return true; }
-  }
-
-  // 主题跟随：橙（强调色）、绿（确定语态）、弹窗与多选条的实底，四处改为采样。
+  // 主题跟随：强调色、确定绿、六个语义色、弹窗实底、角标投影，全部采样后
+  // 写到 :root；中性面（描边 / 叠层 / 文字）是半透明量与两套中性色，留在 CSS。
   //
   // 不能读主题变量：Sticky 的 --accent: #f97316 自己标着 "not used yet"，
   // 页面上真正的强调色是它那颗「白底深字」的主按钮（components.css）。
   // 所以塞一颗探针照原生结构画一遍，读回来的是页面此刻真实生效的颜色；
-  // 换主题、换配色，采样值跟着变。同 stashDiscover 的 suiteTheme()，只是
-  // 这里只产四个东西，其余色（红黄青蓝紫品红、中性面）仍是我们的设计。
+  // 换主题、换配色，采样值跟着变，插件里没有「默认 / Refract / Sticky 分支」。
+  // 同 stashDiscover 的 suiteTheme()，只是产出的令牌少得多。
   var sbTheme = (function () {
     var DARK_BG = "#202b33";       // 没主题时的 Stash 默认底
 
@@ -455,6 +442,59 @@
       return contrast(white, fill) >= contrast(ink, fill) ? white : ink;
     }
 
+    // 六个语义色：Flexoki 双值（暗 / 亮各一套）。刻意不跟主题的 --accent 走——
+    // 红黄青蓝紫品红表达的是状态，不是品牌色；但亮度要按页面底色 fit，
+    // 否则主题换了底色（近黑 / 亮玻璃）这些色会糊掉。fit 只往上抬，五个
+    // 主流主题的下沉量都是 0，所以默认观感不变。
+    var HUES = {
+      re: ["#e8705f", "#af3029"],
+      ye: ["#dfb431", "#ad8301"],
+      cy: ["#5abdac", "#24837b"],
+      bl: ["#66a0c8", "#205ea6"],
+      pu: ["#a699d0", "#5e409d"],
+      ma: ["#e47da8", "#a02f6f"],
+    };
+    // 三种形态都要：本色、rgb 三元组（rgba(var(--sb-re-rgb), .16) 这类半透明底）、
+    // 铺在实底上的字（角标里的白或墨）。against 为空时不做 fit（首帧兜底）。
+    // 只给真铺实底的那三档（青 / 蓝 / 黄，角标在用）出 `-on`：红紫品红没有实底
+    // 用法，多产一个就是没人消费的死令牌（theme-follow.md 的 EMIT 纪律）。
+    var ON_TONES = { ye: 1, cy: 1, bl: 1 };
+    function hueTokens(dark, against) {
+      var out = {};
+      Object.keys(HUES).forEach(function (k) {
+        var c = parse(HUES[k][dark ? 0 : 1]);
+        if (against && against.length) c = fit(c, against, 3, dark);
+        out["--sb-" + k] = hex(c);
+        out["--sb-" + k + "-rgb"] = triple(c);
+        if (ON_TONES[k]) out["--sb-" + k + "-on"] = hex(onColour(c));
+      });
+      return out;
+    }
+    // 阴影强度：与 stashDiscover 的 --sx-k 同口径（暗 1 / 亮 .3）。CSS 里拿它
+    // 去乘 alpha：`rgba(0,0,0,calc(.5 * var(--sb-k)))`。亮底上 55% 的黑会把
+    // 15px 的小圆压成一圈脏边。
+    function shadowK(dark) {
+      return dark ? "1" : "0.3";
+    }
+
+    // 明暗两套中性面。CSS 里的 :root 兜底写的是 light-dark()，但 light-dark()
+    // 在自定义属性里是按**取用元素**的 color-scheme 求值的：挂着 body 的弹窗、
+    // 导航栏角标不在 .sb-page 里，会取到另一套值。所以这里按采样出的 dark
+    // 直接给出字面值，写完就是全页唯一口径。
+    function neutrals(dark) {
+      return {
+        "--sb-line": dark ? "rgba(255, 255, 255, .13)" : "rgba(0, 0, 0, .15)",
+        "--sb-line-soft": dark ? "rgba(255, 255, 255, .07)" : "rgba(0, 0, 0, .08)",
+        "--sb-raise": dark ? "rgba(255, 255, 255, .05)" : "rgba(255, 255, 255, .68)",
+        "--sb-sink": dark ? "rgba(0, 0, 0, .26)" : "rgba(0, 0, 0, .055)",
+        "--sb-hover": dark ? "rgba(255, 255, 255, .08)" : "rgba(0, 0, 0, .05)",
+        "--sb-tx": dark ? "#c9c7c0" : "#45433e",
+        "--sb-hi": dark ? "#eceae1" : "#100f0f",
+        "--sb-tx2": dark ? "#97958d" : "#78766f",
+        "--sb-tx3": dark ? "#6d6b63" : "#a3a199",
+      };
+    }
+
     // 采样：探针照原生结构（卡片 / 主按钮 / 成功按钮 / 成功文字）画一遍，
     // 主题的规则只认这些类名，探针不进布局、不抢焦点，读完即拆
     function sample() {
@@ -487,7 +527,12 @@
         "--sb-opt-bg": dark ? "#1e1d1b" : "#fffdf7",
         "--sb-opt-fg": dark ? "#e6e4d9" : "#100f0f",
         "--sb-well": dark ? "#100809" : "#f4f2ea",
+        "--sb-k": shadowK(dark),
       };
+      var n0 = neutrals(dark);
+      Object.keys(n0).forEach(function (k) { out[k] = n0[k]; });
+      var hues = hueTokens(dark, null);
+      Object.keys(hues).forEach(function (k) { out[k] = hues[k]; });
       try {
         var sceneBg = parse(getComputedStyle(host.querySelector(".scene-card")).backgroundColor);
         var cardBg = parse(getComputedStyle(host.querySelector(".card")).backgroundColor);
@@ -551,37 +596,49 @@
 
         // 弹窗 / 多选条的实底：按 stashDiscover 的取值位置——就用采到的卡片面
         // （`.scene-card.card` 的半透明底先叠到页面底上，拿不到再退回 `.card`）。
-        // 但面比页面亮出半档就不用了，直接吃页面底色：Stash 默认主题的面是
+        // 但面比页面亮一档就不用了，直接吃页面底色：Stash 默认主题的面是
         // #30404d、页面底 #202b33，拿面当弹窗底会明显发亮，用底更干净。
-        // 面与底几乎同色（带色调的主题，比 1.35 以内）才继续用面。
+        // 阈值取 1.1 而不是 1.35：抬升玻璃主题（Refract / StashUI / Sticky）的
+        // 卡片面就是对页底做了一层提亮，弹窗壳不该跟着这一层走。
         var optBg = surface;
         var optRatio = contrast(optBg, bg);
-        if (optRatio > 1.35) optBg = bg;
+        if (optRatio > 1.1) optBg = bg;
         else if (optRatio < 1.04 || optRatio > 3) optBg = mix(bg, txt || onColour(bg), 0.07);
         // 「种子块」这类凹进去的块：同一个面再压深一档（暗色混 30% 黑，亮色 5%）
         var well = mix(surface, parse("#000000"), dark ? 0.3 : 0.05);
         var optFg = txt || onColour(optBg);
         if (contrast(optFg, optBg) < 4.5) optFg = onColour(optBg);
 
+        var h2 = hueTokens(dark, [surface, bg]);
+        var n2 = neutrals(dark);
         out = {
           "--sb-or": hex(acc), "--sb-or-rgb": triple(acc), "--sb-or-d": hex(accD),
           "--sb-on": hex(on),
           "--sb-gr": hex(gr), "--sb-gr-rgb": triple(gr), "--sb-gr-on": hex(onColour(gr)),
           "--sb-opt-bg": hex(optBg), "--sb-opt-fg": hex(optFg),
           "--sb-well": hex(well),
+          "--sb-k": shadowK(dark),
         };
+        Object.keys(h2).forEach(function (k) { out[k] = h2[k]; });
+        Object.keys(n2).forEach(function (k) { out[k] = n2[k]; });
       } catch (e) {
         // 采样失败就保留上面那套静态值：没主题的页面上观感与改造前一致
       } finally {
         host.remove();
       }
-      return out;
+      return { tokens: out, dark: dark };
     }
 
     var last = "", started = false, timer = 0;
     function apply() {
       if (!document.body) return;
-      var t = sample();
+      var r = sample();
+      var t = r.tokens;
+      // 明暗属性给 CSS 用（color-scheme、X 按钮反色）；换主题时不用等 React
+      // 重渲染，属性一变样式立刻跟。
+      try {
+        document.documentElement.setAttribute("data-sb-mode", r.dark ? "dark" : "light");
+      } catch (e) { /* 极老的引擎 */ }
       var key = JSON.stringify(t);
       if (key === last) return;
       last = key;
@@ -616,7 +673,7 @@
       setTimeout(apply, 800);
       setTimeout(apply, 2000);
     }
-    return { start: start, apply: apply, sample: sample };
+    return { start: start, apply: apply };
   })();
 
   // ─── helpers ────────────────────────────────────────────────────────────
@@ -803,8 +860,6 @@
     var h = React.createElement;
     var useState = React.useState, useEffect = React.useEffect, useCallback = React.useCallback;
     useLocale();
-    // 强调色 / 确定绿 / 弹窗实底由采样得到，挂到 :root；只有本页需要
-    useEffect(function () { sbTheme.start(); }, []);
 
     var tabState = useState(function () {
       try {
@@ -4667,8 +4722,8 @@
     var healthy = self && self.ok;
     var fails = ((self && self.checks) || []).filter(function (c) { return !c.ok; });
     var daemonAlive = !!(ctrl && ctrl.daemon && ctrl.daemon.alive);
-    return h("div", { className: "sb-page " + (pageIsDark() ? "is-dark" : "is-light") +
-        " sb-fx-" + coverFx() + " sb-r-" + coverRatio() + (selOn ? " is-selecting" : "") },
+    return h("div", { className: "sb-page sb-fx-" + coverFx() +
+        " sb-r-" + coverRatio() + (selOn ? " is-selecting" : "") },
       h("header", { className: "sb-head" },
         h("div", { className: "sb-brand" },
           h("span", { className: "sb-logo" }, faIcon("faMagnet", "sb-logo-ico") || "SF"),
@@ -4761,6 +4816,15 @@
       return;
     }
     var React = Api.React;
+    // 主题令牌必须尽早挂上 :root：导航栏角标在页面容器之外，设置页的自检
+    // 弹窗挂在 body 下，两者都取不到 .sb-page 子树里的值；而且它们在任何
+    // 一页都可能出现，不能等用户打开插件页才开始采样。
+    try {
+      if (document.body) sbTheme.start();
+      else document.addEventListener("DOMContentLoaded", function () { sbTheme.start(); });
+    } catch (e) {
+      console.warn("[SF] theme probe failed:", e);
+    }
     try {
       Api.register.route("/plugins/SceneBackfill", Page);
     } catch (e) {
@@ -4988,8 +5052,6 @@
 
     function TestDialog(props) {
       var st = props.state;
-      // 弹窗的实底与绿/红也走采样令牌；设置页没有 .sb-page 作用域，靠 :root
-      React.useEffect(function () { if (props.show) sbTheme.start(); }, [props.show]);
       // Backdrop and drag both need to be handled here (backdrop:"static"
       // turns off the built-in onHide):
       // 1) a light click on the backdrop closes the dialog;
@@ -5055,7 +5117,7 @@
       return h(Modal, {
         show: !!props.show, onHide: props.onClose, backdrop: "static",
         centered: true, dialogClassName: "sb-test-dialog",
-        contentClassName: "sb-test-content" + (pageIsDark() ? "" : " is-light"),
+        contentClassName: "sb-test-content",
       },
         h(Modal.Header, { closeButton: true, onClick: stopBubble, onMouseDown: stopBubble },
           h(Modal.Title, null, tc("插件自检", "Plugin checks"))),
@@ -5157,3 +5219,4 @@
     });
   }
 })();
+

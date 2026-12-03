@@ -22,7 +22,7 @@
   window.__ssdLoaded = true;
 
   var PLUGIN_ID = "stashDiscover";
-  var PLUGIN_VERSION = "2.9.8";
+  var PLUGIN_VERSION = "2.9.9";
   // DOM event fired after a discover-page scene is saved to the library;
   // discover.js listens and drops the card from its results
   var SCENE_SAVED_EVENT = "ssd:scene-saved";
@@ -11831,13 +11831,16 @@
   // 元数据这几条写请求本来就小，30 秒还没回来基本就是卡住了。加超时不是为了
   // 自动重试，而是为了能对用户说出「超时」这个原因（用户 2026-12-01 要求失败
   // 提示要能判断：超时 / 文件占用）。
+  // 2026-12-03：已读/设置这类小请求 15 秒就够，失败提示不用等半分钟；忽略名单
+  // 可能几百 KB，仍保留 30 秒，避免慢网络下误报超时。
   var DP_META_TIMEOUT_MS = 30000;
-  function dpMetaCall(args) {
+  var DP_META_TIMEOUT_SHORT_MS = 15000;
+  function dpMetaCall(args, timeoutMs) {
     var ctrl = typeof AbortController === "function" ? new AbortController() : null;
     var timer = 0, timedOut = false;
     var p = new Promise(function (resolve, reject) {
       if (ctrl) {
-        timer = setTimeout(function () { timedOut = true; ctrl.abort(); }, DP_META_TIMEOUT_MS);
+        timer = setTimeout(function () { timedOut = true; ctrl.abort(); }, timeoutMs || DP_META_TIMEOUT_MS);
       }
       fetch(appUrl("/graphql"), {
         method: "POST",
@@ -11860,9 +11863,9 @@
     function clear() { if (timer) { clearTimeout(timer); timer = 0; } }
     return p;
   }
-  function dpMetaGet(name) { return dpMetaCall({ mode: "meta_get", name: name }); }
-  function dpMetaPut(name, data) {
-    return dpMetaCall({ mode: "meta_put", name: name, rev: _dpMetaRev[name] || 0, data: data })
+  function dpMetaGet(name, timeoutMs) { return dpMetaCall({ mode: "meta_get", name: name }, timeoutMs); }
+  function dpMetaPut(name, data, timeoutMs) {
+    return dpMetaCall({ mode: "meta_put", name: name, rev: _dpMetaRev[name] || 0, data: data }, timeoutMs)
       .then(function (r) {
         if (r && r.ok) { _dpMetaRev[name] = r.rev; return { ok: true }; }
         if (r && r.stale) { _dpMetaRev[name] = r.rev; return { ok: false, stale: true, data: r.data, rev: r.rev }; }
@@ -12525,7 +12528,7 @@
     });
     if (patch.import) Object.keys(patch.import).forEach(function (k) { doc.import[k] = patch.import[k]; });
     if (typeof patch.notify === "boolean") doc.notify = patch.notify;
-    dpMetaPut("prefs", doc).then(function (r) {
+    dpMetaPut("prefs", doc, DP_META_TIMEOUT_SHORT_MS).then(function (r) {
       if (r && r.ok) {
         _sharedPrefs.busy = false;
         _sharedPrefs.warned = false;
@@ -12557,7 +12560,7 @@
           sharedPrefsWarn(tc("另一台设备同时在改", "another device is editing"));
           return;
         }
-        dpMetaPut("prefs", merged).then(function (r2) {
+        dpMetaPut("prefs", merged, DP_META_TIMEOUT_SHORT_MS).then(function (r2) {
           _sharedPrefs.busy = false;
           if (r2 && r2.ok) {
             _sharedPrefs.warned = false;
@@ -12601,7 +12604,7 @@
         }
         return changed;
       }
-      return dpMetaPut("prefs", sharedDocNow()).then(function (w) {
+      return dpMetaPut("prefs", sharedDocNow(), DP_META_TIMEOUT_SHORT_MS).then(function (w) {
         if (w && w.stale && w.data) return sharedPrefsAdopt(w.data);
         if (!w || !w.ok) sharedPrefsWarn((w && w.error) || tc("未知原因", "unknown"));
         return false;

@@ -3073,7 +3073,7 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.ssd-dp-mini-sub.has-unread { color: var(--sx-re-tx); font-weight: 600; }
+.ssd-dp-mini-sub.has-unread { color: var(--sx-re-tx); }
 /* 不可断行的片段（日期等）：折行只允许发生在外层空格处，
    否则浏览器会在连字符后断开，出现「2026-10-」/「08」这种半截日期 */
 .ssd-dp-nw { white-space: nowrap; }
@@ -4103,6 +4103,17 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   white-space: nowrap;
 }
 .ssd-dp-igmodal .ssd-dp-pfactions { margin-top: 14px; }
+/* 初始化确认弹窗：两个动作按钮按设置页 30px 规格收一档，别在 420px 弹窗里显得过大 */
+.ssd-dp-initmodal .ssd-dp-pfactions { gap: 8px; margin-bottom: 0; }
+.ssd-dp-initmodal .ssd-dp-pfactions .ssd-dp-btn {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+/* 宽屏把两个动作按钮放到弹窗右下角；窄屏仍跟在文案下方靠左 */
+@media (min-width: 721px) {
+  .ssd-dp-initmodal .ssd-dp-pfactions { justify-content: flex-end; }
+}
 .ssd-dp-fgrp {
   border: 1px solid var(--sx-ui3);
   border-radius: 12px;
@@ -4430,7 +4441,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   width: 16px;
   height: 16px;
   flex-shrink: 0;
-  accent-color: var(--sx-bl);
+  accent-color: var(--sx-acc);
   cursor: pointer;
 }
 /* 右侧滑块开关（用户 2026-10-26：勾选框不好看） */
@@ -4570,7 +4581,15 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   display: inline-flex;
   align-items: center;
 }
-.ssd-dp-btn.ssd-dp-reset { align-self: flex-end; }
+.ssd-dp-setfoot {
+  align-self: flex-end;
+  display: flex;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: 100%;
+}
+.ssd-dp-setfoot .ssd-dp-btn { flex: 0 0 auto; white-space: nowrap; }
 .ssd-dp-btn:disabled { opacity: 0.38; cursor: default; }
 .ssd-dp-btn.loading { opacity: 0.6; pointer-events: none; }
 

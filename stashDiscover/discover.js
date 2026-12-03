@@ -2178,7 +2178,9 @@
   }
 
   function metaGet(name) { return SSD.dpMeta.get(name); }
-  function metaPut(name, data) { return SSD.dpMeta.put(name, data); }
+  // 已读/设置这类小请求 15 秒就够；关注与说明类写入仍沿用主模块默认的 30 秒。
+  var META_SHORT_TIMEOUT = 15000;
+  function metaPut(name, data, timeoutMs) { return SSD.dpMeta.put(name, data, timeoutMs); }
   function metaReload(name) { return SSD.dpMeta.reload(name); }
   function metaSetRev(name, rev) { SSD.dpMeta.setRev(name, rev); }
   function metaFailToast(name, r) {
@@ -2206,7 +2208,7 @@
         }
         return;
       }
-      return metaPut("gender", { filter: genderFilterPrefs(dpPrefs()) })
+      return metaPut("gender", { filter: genderFilterPrefs(dpPrefs()) }, META_SHORT_TIMEOUT)
         .then(function (w) { if (!w.ok) metaFailToast("gender", w); });
     }).catch(function (e) {
       SSD.toast(tc("性别偏好读取失败：" + ((e && e.message) || e), "Could not read the gender preference: " + ((e && e.message) || e)),
@@ -2376,7 +2378,7 @@
   // allowStale：stale 只重来一次，避免服务端一直被别人抢先时死循环
   function submitRead(batch, allowStale) {
     var st = readStore();
-    return metaPut("read", { marks: st.marks }).then(function (w) {
+    return metaPut("read", { marks: st.marks }, META_SHORT_TIMEOUT).then(function (w) {
       if (w && w.ok) {
         _readFailed = null;
         _readDirty = Object.keys(_readBatch).length > 0;   // 提交期间又标了新的
@@ -2725,6 +2727,25 @@
     var h = Math.floor(m / 60);
     if (h < 24) return tc(h + " 小时前更新", "updated " + h + " h ago");
     return tc(Math.floor(h / 24) + " 天前更新", "updated " + Math.floor(h / 24) + " d ago");
+  }
+  // 关注记录里的 image 是关注当时的绝对地址（Stash GraphQL 的 image_path 会带
+  // 当时访问的 host，可能是 127.0.0.1、局域网 IP 或 Tailscale 地址）。换网络后
+  // 旧 host 往往不可达，头像就会一直挂到 onerror 才落到字母头像。有 localId 时
+  // 一律走当前页面的 Stash 图片端点，跨主机/跨协议都能命中（用户 2026-12-03）。
+  function localPerformerImage(localId, fallback) {
+    if (localId != null && localId !== "") {
+      return SSD.appUrl("/performer/" + encodeURIComponent(String(localId)) + "/image");
+    }
+    var u = fallback || "";
+    // 没有 localId 的旧记录也尽量救：只要还是 /performer/*/image，就把 host
+    // 换回当前页面（保留 ?t= 缓存戳）；外站头像原样返回，不能误改。
+    try {
+      var x = new URL(u, location.href);
+      if (/^\/performer\/[^/]+\/image$/.test(x.pathname)) {
+        return SSD.appUrl(x.pathname + x.search);
+      }
+    } catch (_) {}
+    return u;
   }
   // 字母头像（stash-box 场景数据不带演员头像时的兜底；原型 avatar() 同款）
   function letterAvatar(name) {
@@ -6035,7 +6056,8 @@
       var img = document.createElement("img");
       img.loading = "lazy";
       img.alt = f.name || "";
-      img.src = f.image || g && g.performer.image || letterAvatar(f.name);
+      img.src = localPerformerImage(f.localId,
+        f.image || g && g.performer.image || letterAvatar(f.name));
       img.onerror = function () { this.src = letterAvatar(f.name); };
       head.appendChild(img);
       var info = el("div", "ssd-dp-fgrp-info");
@@ -6384,17 +6406,17 @@
       if (backId) { SSD.modalBack.release(backId); backId = 0; }
     }
     SSD.bindOverlayClose(overlay, shutdown);
-    var m = el("div", "ssd-dp-modal ssd-dp-igmodal");
+    var m = el("div", "ssd-dp-modal ssd-dp-igmodal ssd-dp-initmodal");
     m.setAttribute("role", "dialog");
     m.setAttribute("aria-modal", "true");
     m.setAttribute("aria-label", tc("初始化插件", "Reset plugin"));
     var body = el("div", "ssd-dp-modal-body");
     body.appendChild(el("div", "ssd-dp-igmodaltitle", tc("初始化插件", "Reset plugin")));
     body.appendChild(el("div", "ssd-dp-igmodalmeta", tc(
-      "将清除设置、关注、已读、忽略名单、性别偏好与全部缓存，然后重新加载页面。插件配置 stashDiscover.yml 不受影响。此操作不可撤销。",
-      "This clears settings, follows, read marks, ignored items, gender preference and every cache, then reloads the page. The plugin config stashDiscover.yml is left untouched. This cannot be undone.")));
+      "将清除设置、关注、已读、忽略名单、性别偏好与全部缓存，然后重新加载页面。此操作不可撤销。",
+      "This clears settings, follows, read marks, ignored items, gender preference and every cache, then reloads the page. This cannot be undone.")));
     var acts = el("div", "ssd-dp-pfactions");
-    var yes = el("button", "ssd-dp-btn primary", tc("初始化并重载", "Reset and reload"));
+    var yes = el("button", "ssd-dp-btn solid danger", tc("初始化并重载", "Reset and reload"));
     yes.type = "button";
     yes.addEventListener("click", function () {
       yes.disabled = true;
@@ -7334,7 +7356,7 @@
           : cur.concat([o.value]);
         if (!next.length) return;                 // 兜一层，正常由 disabled 挡住
         b.disabled = true;
-        metaPut("gender", { filter: next }).then(function (r) {
+        metaPut("gender", { filter: next }, META_SHORT_TIMEOUT).then(function (r) {
           b.disabled = false;
           if (!r.ok) {
             if (r.stale) { metaReload("gender"); metaStaleToast("gender"); }
@@ -7806,7 +7828,7 @@
 
     // 恢复默认（清 prefs：order/modules/rows/source/perPage/sort/mode 全回默认；
     // notify 是独立 key，保留用户选择）
-    var reset = el("button", "ssd-dp-btn ghost sm ssd-dp-reset", tc("恢复默认布局", "Reset to defaults"));
+    var reset = el("button", "ssd-dp-btn ghost sm", tc("恢复默认布局", "Reset to defaults"));
     reset.type = "button";
     reset.addEventListener("click", function () {
       try { localStorage.removeItem(LS_PREFIX + "prefs"); } catch (_) {}
@@ -7817,17 +7839,17 @@
       ensureData(viewDataKeys(_dp.view));
       render();
     });
-    wrap.appendChild(reset);
 
-    // 初始化插件（2026-12-03）：清全部插件数据，stashDiscover.yml 只读不碰
-    var initBtn = el("button", "ssd-dp-btn ghost sm danger ssd-dp-reset",
+    // 初始化插件（2026-12-03）：清全部插件数据，stashDiscover.yml 只读不碰。
+    // 危险说明只放确认弹窗，设置页不留常驻文案；两个按钮同排，初始化在左。
+    var initBtn = el("button", "ssd-dp-btn ghost sm danger",
       tc("初始化插件", "Reset plugin"));
     initBtn.type = "button";
     initBtn.addEventListener("click", confirmPluginInit);
-    wrap.appendChild(initBtn);
-    wrap.appendChild(el("div", "ssd-dp-sethint", tc(
-      "清除设置、关注、已读、忽略名单、性别偏好与全部缓存，然后重新加载。插件配置 stashDiscover.yml 不受影响。",
-      "Clears settings, follows, read marks, ignored items, gender preference and every cache, then reloads. The plugin config stashDiscover.yml is left untouched.")));
+    var setFoot = el("div", "ssd-dp-setfoot");
+    setFoot.appendChild(initBtn);
+    setFoot.appendChild(reset);
+    wrap.appendChild(setFoot);
 
     // 无障碍：设置页下拉统一补 aria-label —— 屏幕阅读器只念 value（「2」「左上」），
     // 听不出是哪个设置。名称取同行标题（设置项 .ssd-dp-setname / 模块行 .ssd-dp-settoggle

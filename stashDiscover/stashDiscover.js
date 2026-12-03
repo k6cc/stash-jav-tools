@@ -22,7 +22,7 @@
   window.__ssdLoaded = true;
 
   var PLUGIN_ID = "stashDiscover";
-  var PLUGIN_VERSION = "2.9.7";
+  var PLUGIN_VERSION = "2.9.8";
   // DOM event fired after a discover-page scene is saved to the library;
   // discover.js listens and drops the card from its results
   var SCENE_SAVED_EVENT = "ssd:scene-saved";
@@ -11877,6 +11877,19 @@
       return r;
     });
   }
+  // 初始化插件：一次性删掉服务器上五份共享数据。后端直接删文件（没有 rev），
+  // 所以这里只发请求，成功后把本地 rev 表清零。失败把原因带回去给设置页 toast。
+  function dpMetaReset() {
+    return dpMetaCall({ mode: "meta_reset" }).then(function (r) {
+      if (r && r.ok) {
+        Object.keys(_dpMetaRev).forEach(function (k) { _dpMetaRev[k] = 0; });
+        return { ok: true, removed: r.removed || [] };
+      }
+      return { ok: false, error: (r && r.error) || "" };
+    }, function (e) {
+      return { ok: false, error: (e && e.message) || String(e) };
+    });
+  }
 
   // 共享忽略记录的首屏同步。发现页可以被关掉（enableDiscoverPage=off），那时
   // discover.js 根本不加载，但演员页的「发现」tab 照样要忽略/入库 —— 所以这一步
@@ -12778,6 +12791,7 @@
     // 共享元数据通道（关注/忽略/性别偏好/已读）：四份数据、一张 rev 表
     dpMeta: {
       rev: _dpMetaRev, get: dpMetaGet, put: dpMetaPut, reload: dpMetaReload,
+      resetAll: dpMetaReset,
       setRev: function (name, rev) { _dpMetaRev[name] = rev || 0; },
     },
     // 忽略记录的跨设备同步（发现页关掉时，发现 tab 靠它拿服务器那份）
@@ -12788,6 +12802,11 @@
       patch: sharedPrefsQueue,
       doc: sharedDocNow,
       adopt: sharedPrefsAdopt,
+      // 初始化插件前停掉排队写：避免刚清完服务器又被 200ms 的队列补回一份
+      cancel: function () {
+        if (_sharedPrefs.timer) { clearTimeout(_sharedPrefs.timer); _sharedPrefs.timer = 0; }
+        _sharedPrefs.pending = null;
+      },
     },
     // TPDB REST fallback（列表接口故障）
     callBoxSceneList: callBoxSceneList,

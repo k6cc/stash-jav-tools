@@ -165,30 +165,78 @@
     return zh ? "回看：不限" : "lookback: unlimited";
   }
 
-  // 「预告也计入提醒」（用户 2026-10-27）：默认关闭 = 预告不参与任何口径。
-  // 开启后预告场景才计入未读、导航角标、红框、总览计数；无论开关如何，点开演员
-  // 或展开分组都照常显示预告内容。
+  // 「预告（未上映）也计入统计」（用户 2026-12-03）：默认关闭 = 预告不参与
+  // 统计、未读、红框、总览计数；无论开关如何，列表与详情都照常显示预告。
   // 与「关注演员新发布提醒」是两个独立维度，不互为父子：后者是强提醒总闸（导航
-  // 数字角标），本开关只决定预告算不算进这些口径。
+  // 数字角标），本开关只决定预告算不算进由场景数据派生的统计口径。
   function notifyPreviewScenes() { return dpPrefs().notifyPreviewScenes === true; }
   function isPreviewScene(sc) {
     return !!(sc && sc.release_date && sc.release_date > SSD.localDateStr(new Date()));
   }
-  // 分组的「提醒口径」场景：默认剔除预告，开关开启后等于 g.items。
-  // 关注排序 / 未读统计 / 总览计数统一走这里，保证口径一致。
-  function notifyItems(g) {
-    var items = (g && g.items) || [];
-    if (notifyPreviewScenes()) return items;
-    return items.filter(function (it) { return !isPreviewScene(it.scene); });
+  // 分组的「统计口径」场景：关闭时剔除预告，开启后等于全量。
+  // 页头 / 总览计数 / 未读 / 排序 / 过滤页 meta 统一走这里，保证口径一致。
+  // 演员组只有 items（全量）；工作室组额外提供 allItems，items 始终是已发布那份。
+  function statItems(g) {
+    if (!g) return [];
+    var all = g.allItems || g.items || [];
+    if (notifyPreviewScenes()) return all;
+    if (g.allItems) return g.items || [];
+    return all.filter(function (it) { return !isPreviewScene(it.scene); });
   }
-  function notifyNewest(g) {
+  function previewItems(g) {
+    var all = (g && (g.allItems || g.items)) || [];
+    return all.filter(function (it) { return isPreviewScene(it.scene); });
+  }
+  function statNewest(g) {
+    if (!g) return "";
+    if (notifyPreviewScenes()) return g.allNewest || g.newest || "";
+    if (g.publishedNewest != null) return g.publishedNewest || "";
+    // 工作室组的 items 本来就是已发布那份；演员旧数据没有 publishedNewest，
+    // 现算一遍保证「最新」不会取到预告日期。
+    if (g.allItems) return g.newest || "";
     var best = "";
-    notifyItems(g).forEach(function (it) {
+    statItems(g).forEach(function (it) {
       var d = (it.scene && it.scene.release_date) || "";
       if (d > best) best = d;
     });
     return best;
   }
+  // 演员 / 工作室过滤页 meta：关闭时有预告才多一段「M 部预告」。
+  // N 关闭只算已发布，开启为全量；只有预告时 N=0、最新自然为空 → 「—」。
+  function statMetaText(g) {
+    var n = statItems(g).length;
+    var newest = statNewest(g) || "—";
+    if (notifyPreviewScenes()) {
+      return tc(n + " 部新作品 · 最新 " + newest, n + " new · newest " + newest);
+    }
+    var m = previewItems(g).length;
+    return m
+      ? tc(n + " 部新作品 · " + m + " 部预告 · 最新 " + newest,
+           n + " new · " + m + " preview · newest " + newest)
+      : tc(n + " 部新作品 · 最新 " + newest, n + " new · newest " + newest);
+  }
+  // 兼容旧调用点：语义已从「提醒」升级为「统计」，实现保持同一份
+  function notifyItems(g) { return statItems(g); }
+  function notifyNewest(g) { return statNewest(g); }
+
+  // 关注页行文案（2026-12-03 定稿矩阵）：关闭时预告单独成段，只有预告时
+  // 不写「0 部新作品」；开启时全量合并成一条，不再单列预告。
+  function followSubText(g, unread) {
+    if (!g) return tc("回看期内暂无新作品", "No new releases in the lookback window");
+    var pubN = statItems(g).length;
+    var prevN = previewItems(g).length;
+    var readText = unread ? unread + " 部未读" : "已读";
+    if (notifyPreviewScenes()) {
+      var allN = (g.items || []).length;
+      return tc(allN + " 部新作品 · " + readText,
+        allN + " new · " + (unread ? unread + " unread" : "all read"));
+    }
+    if (!pubN && prevN) return tc(prevN + " 部预告", prevN + " preview");
+    return tc(pubN + " 部新作品 · " + (prevN ? prevN + " 部预告 · " : "") + readText,
+      pubN + " new · " + (prevN ? prevN + " preview · " : "") +
+      (unread ? unread + " unread" : "all read"));
+  }
+
 
   // 活动数据源：localStorage 持久化值（若仍有效）→ yml preferredBox → 第一个
   function resolveSource(boxes, ymlSettings) {
@@ -1244,9 +1292,10 @@
         var lp = linkedByStashId[String(pf.id)];
         if (!lp) continue;
         var g = byActor[lp.localId];
-        if (!g) g = byActor[lp.localId] = { performer: lp, items: [], newest: "" };
+        if (!g) g = byActor[lp.localId] = { performer: lp, items: [], newest: "", publishedNewest: "" };
         g.items.push(item);
         if (sc.release_date && sc.release_date > g.newest) g.newest = sc.release_date;
+        if (!isFuture && sc.release_date && sc.release_date > g.publishedNewest) g.publishedNewest = sc.release_date;
       }
     });
 
@@ -1835,7 +1884,7 @@
       // 键统一小写防止 localId/image 丢失
       studios.forEach(function (s) { studioByStashId[String(s.stashId).toLowerCase()] = s; });
       var today = SSD.localDateStr(new Date());
-      var seenCode = {}, items = [], byStudio = {};
+      var seenCode = {}, items = [], publishedItems = [], byStudio = {};
       var hiddenG = 0;   // 性别偏好剪掉的条数（口径提示条用）
       var codeDedupe = codeDedupeOn();
       (entry.scenes || []).forEach(function (sc) {
@@ -1851,37 +1900,57 @@
           seenCode[ck] = true;
         }
         var item = shapeBoxItem(box, sc);
+        var preview = isPreviewScene(sc);
         items.push(item);
+        if (!preview) publishedItems.push(item);
         var stId = String(sc.studio.id);
         var g = byStudio[stId];
-        if (!g) g = byStudio[stId] = { studio: studioByStashId[stId.toLowerCase()] || { name: sc.studio.name, stashId: stId }, items: [], newest: "" };
-        g.items.push(item);
-        if (sc.release_date && sc.release_date > g.newest) g.newest = sc.release_date;
+        if (!g) g = byStudio[stId] = {
+          studio: studioByStashId[stId.toLowerCase()] || { name: sc.studio.name, stashId: stId },
+          items: [], allItems: [], newest: "", allNewest: "",
+        };
+        g.allItems.push(item);
+        if (!preview) g.items.push(item);
+        if (sc.release_date && sc.release_date > g.allNewest) g.allNewest = sc.release_date;
+        if (!preview && sc.release_date && sc.release_date > g.newest) g.newest = sc.release_date;
       });
-      items.sort(function (a, b) { return String(b.scene.release_date || "").localeCompare(String(a.scene.release_date || "")); });
+      function byReleaseDesc(a, b) {
+        return String((b.scene && b.scene.release_date) || "").localeCompare(String((a.scene && a.scene.release_date) || ""));
+      }
+      items.sort(byReleaseDesc);
+      publishedItems.sort(byReleaseDesc);
       var groups = [];
       Object.keys(byStudio).forEach(function (k) {
         var g = byStudio[k];
-        g.items.sort(function (a, b) { return String(b.scene.release_date || "").localeCompare(String(a.scene.release_date || "")); });
+        g.items.sort(byReleaseDesc);
+        g.allItems.sort(byReleaseDesc);
         groups.push(g);
       });
+      // 初始顺序按当前统计口径；开关切回来后 renderDrill 会再按当下口径排一次
       groups.sort(function (a, b) {
-        if (b.items.length !== a.items.length) return b.items.length - a.items.length;
-        return String(b.newest).localeCompare(String(a.newest));
+        var an = statItems(a).length, bn = statItems(b).length;
+        if (bn !== an) return bn - an;
+        return String(statNewest(b)).localeCompare(String(statNewest(a)));
       });
       // 每工作室 capPerStudio()（总览模块与工作室钻取列表按它截断；
-      // 分组计数与工作室过滤页不受限）
-      var n = {};
-      var capped = items.filter(function (it) {
-        var stId2 = it.scene.studio ? String(it.scene.studio.id) : "";
-        if (!stId2) return true;
-        if ((n[stId2] || 0) >= capPerStudio()) return false;
-        n[stId2] = (n[stId2] || 0) + 1;
-        return true;
-      });
+      // 分组计数与工作室过滤页不受限）。全量与已发布各 cap 一次 —— 否则关闭
+      // 统计时预告会占掉名额，已发布卡片反而变少。
+      function capStudio(list) {
+        var n = {};
+        return list.filter(function (it) {
+          var stId2 = it.scene.studio ? String(it.scene.studio.id) : "";
+          if (!stId2) return true;
+          if ((n[stId2] || 0) >= capPerStudio()) return false;
+          n[stId2] = (n[stId2] || 0) + 1;
+          return true;
+        });
+      }
       return {
         source: base.source, fetchedAt: entry.fetchedAt, fromCache: fromCache,
-        studioCount: studios.length, items: capped, groups: groups,
+        studioCount: studios.length, items: capStudio(items), publishedItems: capStudio(publishedItems),
+        // 钻取/详情始终全量，不受总览上限截断
+        allItems: items, allPublishedItems: publishedItems,
+        groups: groups,
         hiddenByGender: hiddenG,
         cacheTrim: fromCache === "network" ? null : cacheTrimOf(entry),
       };
@@ -2469,10 +2538,7 @@
       unreadTotal += unread;
       var sub = grps[i].querySelector(".ssd-dp-mini-sub");
       if (!sub) continue;
-      // 全是预告（不提醒）时是另一套文案，别覆盖
-      if (!items.length && g.items && g.items.length) continue;
-      sub.textContent = tc(g.items.length + " 部新作品 · " + (unread ? unread + " 部未读" : "已读"),
-        g.items.length + " new · " + (unread ? unread + " unread" : "all read"));
+      sub.textContent = followSubText(g, unread);
       if (unread) sub.classList.add("has-unread"); else sub.classList.remove("has-unread");
     }
     // 每个关注演员都有一个分组（没有新作品也会建），所以分组数就是顶部的「位关注」
@@ -2933,15 +2999,18 @@
     if (!d) return null;
     if (k === "latest") {
       var out = sceneIdsOf(d.latest);
-      var pv = sceneIdsOf(d.preview);
-      Object.keys(pv).forEach(function (id) { out[id] = 1; });
+      if (notifyPreviewScenes()) {
+        var pv = sceneIdsOf(d.preview);
+        Object.keys(pv).forEach(function (id) { out[id] = 1; });
+      }
       (d.actorsWithNew || []).forEach(function (g) {
-        var s = sceneIdsOf(g && g.items);
+        var s = sceneIdsOf(statItems(g));
         Object.keys(s).forEach(function (id) { out[id] = 1; });
       });
       return out;
     }
-    if (k === "trending" || k === "studios") return sceneIdsOf(d.items);
+    if (k === "trending") return sceneIdsOf(d.items);
+    if (k === "studios") return sceneIdsOf(notifyPreviewScenes() ? d.items : d.publishedItems);
     return null;
   }
 
@@ -2986,6 +3055,81 @@
     _dp.page = 1;
     setRefreshNote(null);
   }
+
+  // ── 初始化插件（2026-12-03）──────────────────────────────────────────────
+  // 清空插件自己的全部内容：设置、关注、已读、忽略、性别偏好、所有源缓存。
+  // stashDiscover.yml 是插件配置，永远只读，不在这套清理范围内。
+  // 顺序：先停排队写 → 服务器删五份共享 meta → 清本地/IDB → reload。
+  // 服务器失败就中止：否则本地清了、服务器还在，reload 后 bootstrap 会把旧数据灌回来。
+  function stopDiscoverWrites() {
+    if (_readTimer) { clearTimeout(_readTimer); _readTimer = 0; }
+    _readBatch = {};
+    _readDirty = false;
+    _readFailed = null;
+    _readCache = null;
+    try {
+      if (SSD.dpSharedPrefs && SSD.dpSharedPrefs.cancel) SSD.dpSharedPrefs.cancel();
+    } catch (_) {}
+  }
+
+  function clearDiscoverStorage() {
+    try {
+      for (var i = localStorage.length - 1; i >= 0; i--) {
+        var k = localStorage.key(i);
+        if (!k) continue;
+        // SSD: 是插件自己的命名空间（dp / ign / codeDedupe / discoverOn / cfgMigrated）
+        if (k.indexOf("SSD:") === 0) localStorage.removeItem(k);
+      }
+    } catch (_) {}
+    try {
+      for (var j = sessionStorage.length - 1; j >= 0; j--) {
+        var sk = sessionStorage.key(j);
+        if (sk && sk.indexOf("SSD:") === 0) sessionStorage.removeItem(sk);
+      }
+    } catch (_) {}
+  }
+
+  function wipeDiscoverIdb() {
+    return idbOpen().then(function (db) {
+      if (!db) return false;
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction(IDB_STORE, "readwrite");
+          tx.objectStore(IDB_STORE).clear();
+          tx.oncomplete = function () { resolve(true); };
+          tx.onerror = tx.onabort = function () { resolve(false); };
+        } catch (_) { resolve(false); }
+      });
+    }).catch(function () { return false; });
+  }
+
+  function runPluginInit() {
+    stopDiscoverWrites();
+    var reset = SSD.dpMeta && SSD.dpMeta.resetAll;
+    if (!reset) {
+      SSD.toast(tc("初始化失败：当前插件版本没有提供清理接口", "Reset failed: this build has no reset endpoint"),
+        { duration: 8000 });
+      return Promise.resolve(false);
+    }
+    return reset().then(function (r) {
+      if (!r || !r.ok) {
+        SSD.toast(tc("初始化失败：服务器上的共享数据没能删除" +
+          (r && r.error ? "（" + r.error + "）" : ""), "Reset failed: the shared data on the server was not removed" +
+          (r && r.error ? " (" + r.error + ")" : "")), { duration: 8000 });
+        return false;
+      }
+      clearDiscoverStorage();
+      return wipeDiscoverIdb().then(function () {
+        try { window.location.reload(); } catch (_) {}
+        return true;
+      });
+    }, function (e) {
+      SSD.toast(tc("初始化失败：" + ((e && e.message) || e),
+        "Reset failed: " + ((e && e.message) || e)), { duration: 8000 });
+      return false;
+    });
+  }
+
   // 本轮首屏收尾：依赖全部 settle 且确实有失败时，把失败口径写进页头。
   // 以前只有 doRefresh 的收尾会 setRefreshNote({fail})，首屏失败就变成「刚更新 + 全错误框」。
   function finishBoot() {
@@ -3485,12 +3629,13 @@
       }
     }
     if (opts.unread) {
-      // 红框只在"计入提醒"时才画：默认预告不进未读（用户 2026-10-27）。
-      // 点击仍一律标已读 —— 看过就是看过，之后打开「预告也计入提醒」不会翻旧账。
+      // 红框只在"计入统计"时才画：默认预告不进未读（用户 2026-10-27）。
+      // 关闭统计时点预告也不写已读 —— 发布后应该按已发布未读重新出现。
       if (!readIs(item.endpoint, sc.id) && (notifyPreviewScenes() || !isPreviewScene(sc))) {
         card.classList.add("ssd-card-new");
       }
       card.addEventListener("click", function () {
+        if (!notifyPreviewScenes() && isPreviewScene(sc)) return;
         readMark(item.endpoint, sc.id);
         card.classList.remove("ssd-card-new");
         emitUnread();
@@ -3521,6 +3666,7 @@
         if (!coverLink) return;
         coverLink.addEventListener("click", function () {
           if (!row.classList.contains("ssd-row-new")) return;
+          if (!notifyPreviewScenes() && isPreviewScene(sc)) return;
           readMark(it.endpoint, sc.id);
           row.classList.remove("ssd-row-new");
           emitUnread();
@@ -4189,7 +4335,7 @@
 
     if (id === "actors") {
       // 模块：有新发布的演员（迷你卡，点击 → 演员过滤视图 §8.1）
-      // 「预告内容不提醒」开启时，只有预告没有正式新作的演员直接剔除（用户 2026-10-27）
+      // 关闭统计时，只有预告没有正式新作的演员直接剔除；开启后恢复出现（用户 2026-12-03 定稿）
       var aw = (d ? (d.actorsWithNew || []) : []).filter(function (g) { return notifyItems(g).length > 0; });
       var awScenes = aw.reduce(function (n, g) { return n + notifyItems(g).length; }, 0);
       var actorsBlind = dataBlind(d, aw.length);
@@ -4214,7 +4360,7 @@
         secBody(s1, null).appendChild(stateBox("empty", noLinked
           ? tc("本地演员还没有关联 stash-box 编号，无法匹配源数据", "No local performers are linked to stash-box IDs yet")
           : (d.actorsWithNew || []).length
-            ? tc("仅有预告内容（已在设置中静音预告提醒）", "Preview-only releases (preview alerts are muted in Settings)")
+            ? tc("仅有预告内容（未计入统计）", "Preview-only releases (not counted in stats)")
             : tc("回看期内没有新作品", "No new releases in the lookback window")));
       }
       else {
@@ -4317,20 +4463,23 @@
     }
     if (id === "studios") {
       // 模块：工作室新发布（收藏工作室，按 capPerStudio() 截断）
+      // 跟随统计开关：关闭时只算已发布，开启用全量
+      var stItems = st ? (notifyPreviewScenes() ? (st.items || []) :
+        (st.publishedItems || (st.items || []).filter(function (it) { return !isPreviewScene(it.scene); }))) : [];
       var s5 = sec(parent, {
         icon: I.studios, title: tc("工作室新发布", "Studio releases"), mod: "studios",
         count: st ? tc((st.studioCount || 0) + " 个工作室", (st.studioCount || 0) + " studios") : "",
         more: function () { switchView("studios"); },
       });
       if (!st) modPlaceholder(s5, "scene", rows.studios, _dp.err.studios, function () { retryDataset("studios"); });
-      else if (!(st.items || []).length) {
+      else if (!(stItems || []).length) {
         // 区分「还没有收藏工作室」与「收藏的工作室窗口内无新片」（用户 2026-10-26）
         secBody(s5, null).appendChild(stateBox("empty", !st.studioCount
           ? tc("还没有收藏工作室，先在本地库里收藏工作室", "No favorite studios yet — favorite some in your library")
           : tc("收藏的工作室暂无新作品", "No new releases from favorite studios")));
       }
       else {
-        var g5 = sceneGrid(orderModuleItems("studios", st.items).slice(0, prefetchLimit(rows.studios)));
+        var g5 = sceneGrid(orderModuleItems("studios", stItems).slice(0, prefetchLimit(rows.studios)));
         g5.classList.add("ssd-dp-grid");
         s5.appendChild(g5);
         trimRows(g5, rows.studios);
@@ -4594,7 +4743,7 @@
       // 只给一个场景数看不出是和谁演的（用户 2026-10-27）
       var srcId = String((g.performer && g.performer.stashId) || "");
       var srcName = (g.performer && g.performer.name) || "";
-      g.items.forEach(function (it) {
+      statItems(g).forEach(function (it) {
         var scId = it.scene && it.scene.id;
         var sceneKey = scId ? String(scId) : "anon:" + (anonSeq++);
         ((it.scene && it.scene.performers) || []).forEach(function (pp) {
@@ -4726,7 +4875,15 @@
     // 累计热度（K3）：与热门榜同形 —— 同样是「源给的榜单位次」，卡片同样标
     // 库内演员 / 在库中，不按日期过滤也不重排
     popular: { key: "popular", items: function (t) { return t.items || []; }, sort: "hot", inlib: true, owned: true },
-    studios: { key: "studios", items: function (st) { return st.items || []; }, sort: "date-desc" },
+    studios: {
+      key: "studios",
+      items: function (st) {
+        if (notifyPreviewScenes()) return st.allItems || st.items || [];
+        return st.allPublishedItems || st.publishedItems ||
+          (st.items || []).filter(function (it) { return !isPreviewScene(it.scene); });
+      },
+      sort: "date-desc",
+    },
   };
   function latestSub() {
     return dpPrefs().latestSub === "preview" ? "preview" : "new";
@@ -4833,9 +4990,16 @@
     // 多 chip 会占满整行，不进 headrow
     if (view === "studios" && ds.groups && ds.groups.length) {
       var strip = el("div", "ssd-dp-grpstrip");
-      ds.groups.forEach(function (gg) {
+      // chip 跟当前统计口径排序：关闭时按已发布计数，只有预告的组自然落到 0。
+      // 组本身保留 → 0 的 chip 仍可点进详情看全量（用户 2026-12-03 的 A 方案）。
+      ds.groups.slice().sort(function (a, b) {
+        var an = statItems(a).length, bn = statItems(b).length;
+        if (bn !== an) return bn - an;
+        return String(statNewest(b)).localeCompare(String(statNewest(a)));
+      }).forEach(function (gg) {
+        var cnt = statItems(gg).length;
         var ch = el("button", "ssd-dp-grpchip",
-          (gg.studio && gg.studio.name || "?") + " · " + gg.items.length);
+          (gg.studio && gg.studio.name || "?") + " · " + cnt);
         ch.type = "button";
         ch.addEventListener("click", function () { _dp.studioGroup = gg; switchView("studioFilter"); });
         strip.appendChild(ch);
@@ -5001,8 +5165,13 @@
     if (src === "local") {
       emptyMsg = tc("回看期内没有新作品", "No new releases in the lookback window");
       all = (d.actorsWithNew || []).filter(function (grp) {
+        // 关闭统计时预告-only 演员整行隐藏；开启后照常出现
+        if (!notifyPreviewScenes() && !statItems(grp).length) return false;
         return !q || (grp.performer.name || "").toLowerCase().indexOf(q) !== -1;
       });
+      if (!all.length && !q && !notifyPreviewScenes() && (d.actorsWithNew || []).length) {
+        emptyMsg = tc("仅有预告内容（未计入统计）", "Preview-only releases (not counted in stats)");
+      }
     } else if (src === "co") {
       all = buildCoStars({ q: q });
     }
@@ -5027,9 +5196,9 @@
           name: grp.performer.name || "",
           image: grp.performer.image,
           stashId: grp.performer.stashId,
-          sub: subLatest(grp.newest),
-          badge: tc("新作 " + grp.items.length, grp.items.length + " new"),
-          badgeTitle: tc(grp.items.length + " 部新作品", grp.items.length + " new"),
+          sub: subLatest(statNewest(grp)),
+          badge: tc("新作 " + statItems(grp).length, statItems(grp).length + " new"),
+          badgeTitle: tc(statItems(grp).length + " 部新作品", statItems(grp).length + " new"),
           heart: followHas(grp.performer.stashId),
           onClick: function () { openPerfFilter(grp); },
         }));
@@ -5486,8 +5655,7 @@
     // 头部：共享演员详情模块（与发现演员弹层同构 — 用户 2026-10-25）
     // 统计行走详情区 info 列（第四轮：不放按钮区下面）
     var h = buildPerfHead({ name: pf.name, image: pf.image, stashId: pf.stashId, endpoint: endpoint,
-      stat: tc(g.items.length + " 部新作品 · 最新 " + (g.newest || "—"),
-        g.items.length + " new · newest " + (g.newest || "—")) });
+      stat: statMetaText(g) });
     // 右上角返回：回到进入本视图前的列表（总览 / 本地有更新 / 关注）
     // — 取代原 stash-box 外链图标（用户 2026-10-27）
     var backBtn = el("button", "ssd-dp-extbtn", I.back);
@@ -5576,6 +5744,13 @@
     var perPage = toNum(dpPrefs().perPage, 24);
     var totalPages = Math.max(1, Math.ceil(all.length / perPage));
     if (_dp.page > totalPages) _dp.page = 1;
+    // 顶部右侧翻页：与底部共用同一份 all / totalPages，始终跟列表结果
+    var topPager = pagerBar("perfFilter", all.length, totalPages, perPage, { top: true, trim: d.cacheTrim });
+    if (topPager) {
+      var topRow = el("div", "ssd-dp-headrow");
+      topRow.appendChild(topPager);
+      c.appendChild(topRow);
+    }
     var start = (_dp.page - 1) * perPage;
     c.appendChild(sceneGrid(all.slice(start, start + perPage), { unread: true, allowList: true }));
     if (all.length && totalPages > 1) c.appendChild(pagerBar("perfFilter", all.length, totalPages, perPage, {}));
@@ -5611,8 +5786,7 @@
     var info = el("div", "ssd-dp-pfinfo");
     info.appendChild(el("div", "ssd-dp-pfname", studio.name || ""));
     var meta = el("div", "ssd-dp-pfmeta");
-    meta.textContent = tc(g.items.length + " 部新作品 · 最新 " + (g.newest || "—"),
-      g.items.length + " new · newest " + (g.newest || "—"));
+    meta.textContent = statMetaText(g);
     info.appendChild(meta);
     head.appendChild(info);
     // 右上角返回（用户 2026-10-27）：进到工作室详情后比「去 stash-box」更常用的是
@@ -5640,10 +5814,18 @@
     c.appendChild(acts);
 
     // 场景卡 + 分页（父工作室聚合实测可达 500 条 — §13.1）；unread 见 §13.6
-    var all = sortItems(filterItems(g.items), _dp.sort || "date-desc");
+    // 详情始终显示全量（已发布 + 预告），分页、标签面板都跟这份列表走
+    var all = sortItems(filterItems(g.allItems || g.items), _dp.sort || "date-desc");
     var perPage = toNum(dpPrefs().perPage, 24);
     var totalPages = Math.max(1, Math.ceil(all.length / perPage));
     if (_dp.page > totalPages) _dp.page = 1;
+    // 顶部右侧翻页：与底部共用同一份 all / totalPages，始终跟列表结果
+    var topPager = pagerBar("studioFilter", all.length, totalPages, perPage, { top: true, trim: st.cacheTrim });
+    if (topPager) {
+      var topRow = el("div", "ssd-dp-headrow");
+      topRow.appendChild(topPager);
+      c.appendChild(topRow);
+    }
     var start = (_dp.page - 1) * perPage;
     c.appendChild(sceneGrid(all.slice(start, start + perPage), { unread: true, allowList: true }));
     if (all.length && totalPages > 1) c.appendChild(pagerBar("studioFilter", all.length, totalPages, perPage, {}));
@@ -5861,11 +6043,7 @@
       var unread = 0;
       if (g) notifyItems(g).forEach(function (it) { if (!readIs(it.endpoint, it.scene.id)) unread++; });
       var sub = el("div", "ssd-dp-mini-sub");
-      var prevOnly = !!(g && g.items.length && !notifyItems(g).length);
-      sub.textContent = !g ? tc("回看期内暂无新作品", "No new releases in the lookback window")
-        : prevOnly ? tc(g.items.length + " 部预告（不提醒）", g.items.length + " preview only (muted)")
-        : tc(g.items.length + " 部新作品 · " + (unread ? unread + " 部未读" : "已读"),
-             g.items.length + " new · " + (unread ? unread + " unread" : "all read"));
+      sub.textContent = followSubText(g, unread);
       if (g && unread) sub.classList.add("has-unread");
       info.appendChild(sub);
       head.appendChild(info);
@@ -6198,6 +6376,45 @@
   }
 
   // 还原全部：弹窗确认（不可撤销的大批量操作，不用 4 秒两步确认）
+  function confirmPluginInit() {
+    var overlay = el("div", "ssd-dp-modal-overlay");
+    var backId = 0;
+    function shutdown() {
+      overlay.remove();
+      if (backId) { SSD.modalBack.release(backId); backId = 0; }
+    }
+    SSD.bindOverlayClose(overlay, shutdown);
+    var m = el("div", "ssd-dp-modal ssd-dp-igmodal");
+    m.setAttribute("role", "dialog");
+    m.setAttribute("aria-modal", "true");
+    m.setAttribute("aria-label", tc("初始化插件", "Reset plugin"));
+    var body = el("div", "ssd-dp-modal-body");
+    body.appendChild(el("div", "ssd-dp-igmodaltitle", tc("初始化插件", "Reset plugin")));
+    body.appendChild(el("div", "ssd-dp-igmodalmeta", tc(
+      "将清除设置、关注、已读、忽略名单、性别偏好与全部缓存，然后重新加载页面。插件配置 stashDiscover.yml 不受影响。此操作不可撤销。",
+      "This clears settings, follows, read marks, ignored items, gender preference and every cache, then reloads the page. The plugin config stashDiscover.yml is left untouched. This cannot be undone.")));
+    var acts = el("div", "ssd-dp-pfactions");
+    var yes = el("button", "ssd-dp-btn primary", tc("初始化并重载", "Reset and reload"));
+    yes.type = "button";
+    yes.addEventListener("click", function () {
+      yes.disabled = true;
+      runPluginInit().then(function (ok) {
+        if (!ok) { yes.disabled = false; shutdown(); }
+      });
+    });
+    acts.appendChild(yes);
+    var no = el("button", "ssd-dp-btn ghost", tc("取消", "Cancel"));
+    no.type = "button";
+    no.addEventListener("click", shutdown);
+    acts.appendChild(no);
+    body.appendChild(acts);
+    m.appendChild(body);
+    guardDpScroll(overlay);
+    overlay.appendChild(m);
+    document.body.appendChild(overlay);
+    backId = SSD.modalBack.hold(shutdown);
+  }
+
   function confirmRestoreAll(kind) {
     var n = ignRows(kind).length;
     if (!n) return;
@@ -7256,22 +7473,23 @@
     rowN.appendChild(swN);
     secG.appendChild(rowN);
 
-    // 预告是否参与提醒（用户 2026-10-27 语义反转，默认关闭）：关闭时预告场景
-    // 不计未读、不进角标、不标红框、不在「有新发布的演员」里单独占位；点开演员
-    // 仍照常显示。与上面的强提醒总闸是两个独立维度，互不覆盖。
-    var prevLabel = tc("预告（未上映）也计入提醒", "Count preview (upcoming) releases too");
+    // 预告是否参与统计（用户 2026-12-03 语义定稿，默认关闭）：关闭时预告场景
+    // 不计未读、不进角标、不标红框、不计总览与列表计数；列表与详情仍照常显示。
+    // 与上面的强提醒总闸是两个独立维度，互不覆盖。
+    var prevLabel = tc("预告（未上映）也计入统计", "Count preview (upcoming) in stats");
     var rowP = el("div", "ssd-dp-setrow");
     rowP.appendChild(el("span", "ssd-dp-setname", prevLabel));
     rowP.appendChild(switchToggle(notifyPreviewScenes(), function (on) {
       dpSetPrefs({ notifyPreviewScenes: !!on });
+      _dp.page = 1;
       emitUnread();
       if (SSD.pollFollowed) SSD.pollFollowed(true); // 角标立即按新口径重算
       render();
     }, prevLabel));
     secG.appendChild(rowP);
     secG.appendChild(el("div", "ssd-dp-sethint", tc(
-      "预告算不算进统计：关闭时未读、红框、总览计数、角标都不含预告（点开演员照常显示）。",
-      "Whether upcoming scenes count toward unread marks, red borders, overview totals and the nav badge. Opening a performer always shows them.")));
+      "关闭时：预告不计未读、红框、总览计数与关注页计数；列表和详情仍显示预告。开启后预告与已发布一起统计。",
+      "When off, upcoming scenes are excluded from unread marks, red borders, overview totals and follow counts; lists and details still show them. When on, they count together with released scenes.")));
 
     // 从收藏导入（§6.2；P5 工厂复用）
     // 这行只有按钮、没有左侧标题，is-end 让它贴右，与其他行的下拉/开关对齐
@@ -7600,6 +7818,16 @@
       render();
     });
     wrap.appendChild(reset);
+
+    // 初始化插件（2026-12-03）：清全部插件数据，stashDiscover.yml 只读不碰
+    var initBtn = el("button", "ssd-dp-btn ghost sm danger ssd-dp-reset",
+      tc("初始化插件", "Reset plugin"));
+    initBtn.type = "button";
+    initBtn.addEventListener("click", confirmPluginInit);
+    wrap.appendChild(initBtn);
+    wrap.appendChild(el("div", "ssd-dp-sethint", tc(
+      "清除设置、关注、已读、忽略名单、性别偏好与全部缓存，然后重新加载。插件配置 stashDiscover.yml 不受影响。",
+      "Clears settings, follows, read marks, ignored items, gender preference and every cache, then reloads. The plugin config stashDiscover.yml is left untouched.")));
 
     // 无障碍：设置页下拉统一补 aria-label —— 屏幕阅读器只念 value（「2」「左上」），
     // 听不出是哪个设置。名称取同行标题（设置项 .ssd-dp-setname / 模块行 .ssd-dp-settoggle
@@ -8376,7 +8604,8 @@
     if (refs.chips) {
       if (!d) refs.chips.innerHTML = "";
       else {
-        var n = (d.latest || []).length + (d.preview || []).length;
+        // 页头 N 个场景跟随统计开关：关闭只算已发布，开启已发布 + 预告
+        var n = (d.latest || []).length + (notifyPreviewScenes() ? (d.preview || []).length : 0);
         // 回归 F3：源全挂（或只剩一份空缓存）时写「0 scenes」等于宣布库被清空。
         // 拿不到就写 —，把原因放 title；有真实数据时一律照常显示数字
         var blind = dataBlind(d, n);
@@ -8578,6 +8807,8 @@
     var d = (e && e.detail) || {};
     var item = d.item;
     if (!item || !item.endpoint || !item.scene) return;
+    // 关闭统计时预告不写已读：从卡片点开也会走到这里，卡片那条 guard 不够
+    if (!notifyPreviewScenes() && isPreviewScene(item.scene)) return;
     readMark(item.endpoint, item.scene.id);
     var el = d.el;
     if (el && el.classList) {

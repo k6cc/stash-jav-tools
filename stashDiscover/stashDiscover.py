@@ -14,6 +14,7 @@ Modes:
                     args: magnet / link (Torznab download URL), (optional) savepath
   meta_get        — read the shared metadata file (follow / ignore / gender / read)
   meta_put        — replace it, args: rev (int), data (object)
+  meta_reset      — delete all shared metadata files (plugin reset)
 """
 
 import sys
@@ -300,6 +301,30 @@ def do_meta_put(stash, zh=True):
         return
     emit_result({"mode": "meta_put", "name": name, "ok": True, "rev": doc["rev"],
                  "updatedAt": doc["updatedAt"]})
+
+
+def do_meta_reset(stash, zh=True):
+    """初始化插件：删掉全部共享 meta 文件。
+
+    直接删文件而不是写空对象：reload 后各端的 bootstrap 只有在「服务器为空」
+    时才会上传本机镜像；留下 rev 递增的空文件反而可能被当成有效数据。
+    yml 配置不在 META_NAMES 里，永远不碰。
+    """
+    removed = []
+    for name in META_NAMES:
+        p = meta_path(name)
+        try:
+            os.remove(p)
+            removed.append(name)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            log_warn(f"meta_reset {name} failed: {e}")
+            emit_error(_t(zh,
+                          f"共享数据删除失败：{_oserror_reason(e)}",
+                          f"Could not remove the shared metadata: {e}"))
+            return
+    emit_result({"mode": "meta_reset", "ok": True, "removed": removed})
 
 
 # ─── 界面语言 ────────────────────────────────────────────────────────────
@@ -1571,6 +1596,8 @@ def main():
             do_meta_get(stash, zh)
         elif mode == "meta_put":
             do_meta_put(stash, zh)
+        elif mode == "meta_reset":
+            do_meta_reset(stash, zh)
         else:
             emit_error(f"Unknown mode: {mode or '(empty)'}")
 

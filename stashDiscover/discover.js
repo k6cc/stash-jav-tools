@@ -3881,6 +3881,43 @@
     });
     return out;
   }
+  // 多选动作按页面类型分工（用户 2026-12-04）：
+  //   · 场景页只给「已读」，不再出现「关注」；演员页只给「关注」，不出现「已读」
+  //   · 预告 / 热门不参与关注未读，两个都不显示
+  //   · 「入库」只处理当前页真正能入库的那一类：总览只入库场景，演员页只入库演员
+  // 同一份按钮在桌面与窄屏（多选栏落第二行）共用，显隐只由这里决定，不另做移动端分支。
+  function selProfile() {
+    var view = _dp.view;
+    if (view === "overview") {
+      return { follow: true, read: false, import: true, importKind: "scene" };
+    }
+    if (view === "follow") {
+      return { follow: false, read: true, import: true, importKind: "scene" };
+    }
+    if (view === "latest") {
+      // 预告发布后会重新成为已发布未读，预告页不写已读（§6.4 的同一口径）
+      if (latestSub() === "preview") {
+        return { follow: false, read: false, import: true, importKind: "scene" };
+      }
+      return { follow: false, read: true, import: true, importKind: "scene" };
+    }
+    if (view === "trending") {
+      return { follow: false, read: false, import: true, importKind: "scene" };
+    }
+    if (view === "performers") {
+      var src = dpPrefs().perfSrc || "co";
+      // 本地有更新里的演员已经在库，入库只会全部跳过；这里只留关注/忽略
+      if (src === "local") {
+        return { follow: true, read: false, import: false, importKind: "performer" };
+      }
+      // 共同出演 / 热门演员榜：这些演员通常还没入库，保留入库、去掉关注
+      return { follow: false, read: false, import: true, importKind: "performer" };
+    }
+    if (view === "perfFilter" || view === "studios" || view === "studioFilter") {
+      return { follow: false, read: true, import: true, importKind: "scene" };
+    }
+    return { follow: true, read: false, import: true, importKind: "scene" };
+  }
   function syncSelBar() {
     var refs = _dp.refs;
     if (!refs.selCount) return;
@@ -3913,9 +3950,23 @@
         : "<b>" + n + "</b>" + lab + mix;
     }
     if (refs.selIgnore) refs.selIgnore.disabled = !n || _dp.sel.busy;
-    if (refs.selImport) refs.selImport.disabled = !n || _dp.sel.busy;
-    // 关注只对演员成立：全是场景时置灰（不是隐藏——隐藏会让按钮组左右抽动）
+    // 动作按钮按页面类型显隐：桌面与窄屏「更多」共用同一份 DOM
+    var prof = selProfile();
+    function showSelAct(btn, on) {
+      if (!btn) return;
+      btn.style.display = on ? "" : "none";
+      btn.setAttribute("aria-hidden", on ? "false" : "true");
+    }
+    showSelAct(refs.selFollow, prof.follow);
+    showSelAct(refs.selRead, prof.read);
+    showSelAct(refs.selImport, prof.import);
     if (refs.selFollow) refs.selFollow.disabled = !pfN || _dp.sel.busy;
+    if (refs.selRead) refs.selRead.disabled = !scN || _dp.sel.busy;
+    if (refs.selImport) {
+      // 总览只入库场景、演员页只入库演员：所选里没有对应类型时置灰
+      var importN = prof.importKind === "performer" ? pfN : scN;
+      refs.selImport.disabled = !importN || _dp.sel.busy;
+    }
     if (refs.selAll) {
       // 复选框图案自己就是状态显示：本页全选后填成「已勾选」，否则空盒
       var allOn = pageN > 0 && n >= pageN;
@@ -4079,6 +4130,30 @@
     });
   }
 
+  // ── 批量已读（用户 2026-12-04）：场景页的多选动作 ─────────────────────
+  // 只处理选中的场景；同一部片在关注分组里出现多次时按 endpoint:id 去重。
+  // 写本地后立刻重绘，把红框和未读计数一起收掉，再交给 readFlush 批量提交。
+  function batchReadSelected() {
+    var items = _dp.sel.items.filter(function (it) {
+      return selKind(it) === "scene" && it.scene && it.scene.id;
+    });
+    if (!items.length) return;
+    var seen = {}, pairs = [];
+    items.forEach(function (it) {
+      var k = sceneKey(it.endpoint, it.scene.id);
+      if (seen[k]) return;
+      seen[k] = 1;
+      pairs.push([it.endpoint, it.scene.id]);
+    });
+    if (!pairs.length) return;
+    readMarkAll(pairs);
+    exitSel();
+    emitUnread();
+    render();
+    SSD.toast(tc("已标记 " + pairs.length + " 部为已读",
+                 "Marked " + pairs.length + " scene(s) as read"));
+  }
+
   // ── 批量关注（用户 2026-10-29）：只对选中的演员生效 ─────────────────────
   // 关注要写服务器，改成串行：并发写会让后一条带旧 rev 撞 stale。
   function batchFollowSelected() {
@@ -4126,8 +4201,22 @@
       SSD.toast(tc("入库组件未就绪，刷新页面再试", "Import is not ready — reload the page"));
       return;
     }
+    var prof = selProfile();
     var perfItems = [], sceneItems = [];
-    all.forEach(function (it) { (selKind(it) === "performer" ? perfItems : sceneItems).push(it); });
+    all.forEach(function (it) {
+      var kind = selKind(it);
+      // 总览可能同时选中演员与场景：按当前页的动作分工只取一类
+      if (kind === "performer") {
+        if (prof.importKind === "performer") perfItems.push(it);
+      } else if (prof.importKind === "scene") {
+        sceneItems.push(it);
+      }
+    });
+    if (!perfItems.length && !sceneItems.length) {
+      SSD.toast(tc("当前页的「入库」只处理" + (prof.importKind === "performer" ? "演员" : "场景"),
+                   "Add on this page only handles " + (prof.importKind === "performer" ? "performers" : "scenes")));
+      return;
+    }
     _dp.sel.busy = true;
     _selProg = tc("准备中…", "Preparing…");
     syncSelBar();
@@ -8285,6 +8374,12 @@
     refs.selFollow.title = tc("关注选中的演员", "Follow the selected performers");
     refs.selFollow.addEventListener("click", function () { batchFollowSelected(); });
     selbar.appendChild(refs.selFollow);
+    // 已读（用户 2026-12-04）：场景页替换「关注」；关注/最新/工作室/详情共用
+    refs.selRead = el("button", "ssd-dp-selact", tc("已读", "Read"));
+    refs.selRead.type = "button";
+    refs.selRead.title = tc("标记选中的场景为已读", "Mark the selected scenes as read");
+    refs.selRead.addEventListener("click", function () { batchReadSelected(); });
+    selbar.appendChild(refs.selRead);
     refs.selIgnore = el("button", "ssd-dp-selact", tc("忽略", "Ignore"));
     refs.selIgnore.type = "button";
     refs.selIgnore.addEventListener("click", function () { batchIgnoreSelected(); });

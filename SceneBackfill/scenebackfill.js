@@ -52,12 +52,26 @@
 
   // ─── 偏好词表（后缀 / 地址关键词）─────────────────────────────────────────
   // 这两份列表是用户可编辑的，所以按「字面词」处理，不按正则：逗号、顿号、
-  // 分号、空格、竖线都算分隔符，长度与条数设上限，跟后端 pref_tokens 同一口径。
-  var PREF_SPLIT = /[,，、;；|\s]+/;
+  // 分号、空格、竖线、斜杠都算分隔符，长度与条数设上限，跟后端 pref_tokens 同一口径。
+  var PREF_SPLIT = /[,，、;；|\s/]+/;
   var PREF_MAX = 20;
   var PREF_LEN = 40;
+  // 同 wordsOf：粘进来的带空格短语不拆成单字（后端 pref_tokens 同一口径）。
+  var PREF_CJK1 = /^[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff]$/;
+  function prefMergeCjk(tokens) {
+    var out = [], run = "";
+    for (var i = 0; i < tokens.length; i++) {
+      var t = tokens[i];
+      if (PREF_CJK1.test(t)) { run += t; continue; }
+      if (run) { out.push(run); run = ""; }
+      out.push(t);
+    }
+    if (run) out.push(run);
+    return out;
+  }
   function prefTokens(v) {
     var raw = (v && typeof v.join === "function") ? v : String(v == null ? "" : v).split(PREF_SPLIT);
+    raw = prefMergeCjk(raw.map(function (x) { return String(x == null ? "" : x).trim(); }));
     var out = [], seen = {};
     for (var i = 0; i < raw.length; i++) {
       var s = String(raw[i] == null ? "" : raw[i]).trim().slice(0, PREF_LEN);
@@ -844,6 +858,11 @@
       ico("alert"), tc("入库失败", "Import failed"));
   }
   function dlStatePill(p) {
+    // 磁力刚推、清单还没到：这时说「取元数据」不够，用户要知道判完才算数
+    if (p && p.verify === "pending") {
+      return Api.React.createElement("span", { className: "sb-pill is-h-cy" },
+        ico("magnet"), tc("复核中", "Verifying"));
+    }
     var m = DL_STATE[(p || {}).state];
     return m ? Api.React.createElement("span", { className: "sb-pill is-h-" + m[0] },
       ico(m[1]), tc(m[2], m[3])) : null;
@@ -1023,10 +1042,13 @@
     var evalPickState = useState("");
     var evalPick = evalPickState[0], setEvalPick = evalPickState[1];
 
-    // 补清单的实时进度：{ sid, done, total }。规则要判大小/文件数，必须先有
-    // .torrent 清单，而搜索那一步只拿候选，所以要在这块空着的时候把话说清楚。
-    var pfState = useState(null);
-    var pf = pfState[0], setPf = pfState[1];
+    // 取清单队列（K48）：搜索返回后清单由后台任务取，这里只存进度。
+    // 键是 sceneId，值形如 {done, total, status}；状态是 "running" 时详情里
+    // 显示进度条、并且不亮「最佳选择」（半份清单选出来的不算）。
+    var pjState = useState({});
+    var pj = pjState[0], setPj = pjState[1];
+    var jobOnState = useState(false);
+    var jobOn = jobOnState[0], setJobOn = jobOnState[1];
 
     var ctrlState = useState(CACHE.ctrl);
     var ctrl = ctrlState[0], setCtrl = ctrlState[1];
@@ -1408,48 +1430,52 @@
       }).then(function () { setBusy(""); });
     }
 
-    // A scene the rules could not judge is usually just missing file lists.
-    // Fetch them in the background and re-screen, without blocking the page.
-    // 一轮请求有 10 秒预算，取不完就接着下一轮：这样候选顶上能显示「2/5」，
-    // 而不是让人对着满屏「强推」猜是不是坏了。
-    function screenInBackground(sid, total) {
-      var want = Math.max(1, Number(total) || 1);
-      var key = String(sid);
-      setPf({ sid: key, done: 0, total: want });
-      var round = 0;
-      function step() {
-        round++;
-        return op({ mode: "prefetch", sceneId: sid, budget: 10,
-          force: round === 1 ? "true" : "" })
-          .then(function (r) {
-            var pend = Number((r && r.pending) || 0);
-            var got = Math.max(0, want - pend);
-            setPf(function (p) {
-              return p && p.sid === key
-                ? { sid: key, done: Math.min(got, want), total: want } : p;
-            });
-            if (pend > 0 && Number((r && r.fetched) || 0) > 0) return step();
-            return null;
-          });
+    // 清单由后台取（K48）：页面只轮询进度。搜索那一步是即时的，返回时清单
+    // 还没到，所以这段空窗期要让人看到「在取」，而不是对着满屏「强推」猜。
+    // 页面关掉也不影响后台把清单取完。
+    useEffect(function () {
+      op({ mode: "prefetch_status" }).then(function (r) {
+        if (!r) return;
+        setPj(r.jobs || {});
+        if (r.pending) setJobOn(true);
+      }).catch(function () { /* 队列文件读不到就当没有任务 */ });
+    }, []);
+
+    useEffect(function () {
+      if (!jobOn) return undefined;
+      var stop = false;
+      function pull() {
+        if (stop) return;
+        op({ mode: "prefetch_status" }).then(function (r) {
+          if (stop || !r) return;
+          setPj(r.jobs || {});
+          if (!r.pending) {
+            setJobOn(false);
+            return Promise.all([loadCapture(), loadProgress()]);
+          }
+          return null;
+        }).catch(function () { /* progress is best-effort */ });
       }
-      step().then(function () {
-        setPf(null);
-        return loadCapture();
-      }).catch(function () { setPf(null); });
-    }
+      pull();
+      var t = window.setInterval(pull, 2000);
+      return function () { stop = true; window.clearInterval(t); };
+    }, [jobOn]);
 
     function doSearch(sid) {
       setBusy("search:" + sid);
       op({ mode: "search", sceneId: sid }).then(function (r) {
         var scr = (r && r.screen) || {};
+        var want = Number((r && r.prefetch && r.prefetch.total) || 0);
+        if (want) setJobOn(true);
         if (r && r.status === "matched") {
           toast(tc("通过筛选 " + scr.pass + " 个，淘汰 " + scr.fail,
             scr.pass + " passed, " + scr.fail + " rejected"));
           switchTab("pending");
         } else if (r && r.status === "low_confidence") {
-          toast(tc(scr.unknown + " 个候选缺清单，正在补",
-            scr.unknown + " need a file list, fetching"));
-          screenInBackground(sid, scr.unknown);
+          toast(tc(want ? want + " 个候选缺清单，后台正在取"
+            : scr.unknown + " 个候选缺清单，正在补",
+            want ? want + " need a file list, fetching in the background"
+              : scr.unknown + " need a file list, fetching"));
         } else {
           toast(tc(r && r.candidates && r.candidates.length
             ? "规则淘汰了全部 " + r.candidates.length + " 个"
@@ -1463,8 +1489,22 @@
     function doPush(sid, index) {
       setBusy("push:" + sid);
       op({ mode: "push", sceneId: sid, index: index }).then(function (r) {
-        toast(isWsp() ? tc("已交给 Whisparr", "Sent to Whisparr")
-          : tc("已推送：" + ((r && r.picked) || ""), "Pushed: " + ((r && r.picked) || "")));
+        if (r && r.ok === false && r.verify === "fail") {
+          // 磁力推完复核没通过：任务已经删了、场景已退回待推送并锁住，
+          // 所以这里不切到下载页，把命中的规则原样告诉用户
+          var why = ((r.rejected || {}).rules || []).join(" / ");
+          toast(tc("已否决并撤回：" + why, "Vetoed and withdrawn: " + why), true);
+          return Promise.all([loadCapture(), loadProgress()]);
+        }
+        if (r && r.verify === "pass") {
+          toast(tc("已推送（清单已核过）：" + ((r && r.picked) || ""),
+            "Pushed, list verified: " + ((r && r.picked) || "")));
+        } else if (r && r.verify === "pending") {
+          toast(tc("已推送，清单到齐后再核一遍", "Pushed, will verify once the list arrives"));
+        } else {
+          toast(isWsp() ? tc("已交给 Whisparr", "Sent to Whisparr")
+            : tc("已推送：" + ((r && r.picked) || ""), "Pushed: " + ((r && r.picked) || "")));
+        }
         setDetailId("");
         switchTab("downloading");
         return Promise.all([loadCapture(), loadProgress()]);
@@ -1690,7 +1730,11 @@
         setBusy("bulk:import");
         job = op({ mode: "import", ids: ids });
       } else if (kind === "push") {
-        job = eachSel(ids, function (sid) {
+        // 清单还在取的那几个先跳过：半份清单选出来的「最佳」不能推
+        job = eachSel(ids.filter(function (sid) {
+          var j = pj[String(sid)];
+          return !(j && j.status === "running");
+        }), function (sid) {
           if (isWsp()) return op({ mode: "push", sceneId: sid });
           var s = byId[sid] || {};
           var all = s.candidates || [];
@@ -1756,15 +1800,24 @@
         .then(function () { setBusy(""); });
     }
 
-    // A dry run needs the file lists, which means downloading .torrent files.
-    // Each round is time-boxed on the backend; stop when nothing is left or
-    // after a few rounds, so a dead indexer cannot hang the page.
+    // 规则预检要立刻有清单，所以走同步的补清单（sync=true），并且一轮取不完
+    // 就接着再来一轮：预算在后端，页面只管循环到 pending 归零。
     function runEval(sid) {
       if (!sid) return;
       setEvalPick(sid);
       setEvalBusy(sid);
       setEvalResult(null);
-      op({ mode: "prefetch", sceneId: sid, force: true }).then(function () {
+      var round = 0;
+      function step() {
+        round++;
+        return op({ mode: "prefetch", sceneId: sid, sync: "true", budget: 18,
+          force: round === 1 ? "true" : "" }).then(function (r) {
+          var pend = Number((r && r.pending) || 0);
+          if (pend > 0 && Number((r && r.fetched) || 0) > 0 && round < 4) return step();
+          return null;
+        });
+      }
+      step().then(function () {
         return op({ mode: "eval_rules", sceneId: sid });
       }).then(function (r) {
         setEvalResult(r);
@@ -2377,20 +2430,54 @@
       return badgeIco(hue, iconName, String(n), tc(zh, en));
     }
 
+    // 补取两轮还是没清单：角标只放三个字（封面上的字要短），原因进 tooltip
+    var TOPUP_WHY = {
+      no_peers: ["死种无元数据", "no peers"],
+      export_failed: ["导出种子失败", "export failed"],
+      indexer: ["索引器没给种子", "indexer error"],
+      error: ["取清单报错", "fetch error"],
+      no_meta: ["拿不到元数据", "no metadata"],
+      no_candidates: ["没有可补的候选", "nothing to retry"],
+    };
+    function topupWhy(code) {
+      var r = TOPUP_WHY[code];
+      return r ? tc(r[0], r[1]) : tc("未取到清单", "no list");
+    }
+
     // 判定计数：数字前置、语言中立，四枚并排也放得下
     function verdictBadges(s) {
       var all = s.candidates || [];
       var pass = all.filter(function (c) { return c.verdict === "pass"; });
+      // 磁力：文件类规则要推完才判得了，既不算通过也不算未知
+      var wait = all.filter(function (c) { return c.verdict === "pending"; });
       var unk = all.filter(function (c) { return c.verdict === "unknown"; });
       var bad = all.filter(function (c) { return c.verdict === "fail"; });
       var out = [countBadge("gr", "check", pass.length,
         "通过筛选 " + pass.length + " 个", pass.length + " passed")];
+      if (wait.length) out.push(countBadge("cy", "magnet", wait.length,
+        wait.length + " 个缺清单", wait.length + " without list"));
       if (unk.length) out.push(countBadge("ye", "alert", unk.length,
         unk.length + " 个待确认", unk.length + " to check"));
       if (bad.length) out.push(countBadge("", "x", bad.length,
         "规则淘汰 " + bad.length + " 个", bad.length + " rejected"));
+      // 补不到清单：三个字，原因只在 tooltip 里说（弹窗不新增行）
+      var tp = s.topup || {};
+      if (tp.reason === "no_content") {
+        out.push(badgeIco("ye", "alert", tc("无清单", "No list"),
+          tc("补两轮仍无清单：" + topupWhy(tp.why), "No list after top-up: " + (tp.why || ""))));
+      }
+      if (s.reject) out.push(rejectBadge(s));
       if (s.hold) out.push(lockMark());
       return out;
+    }
+
+    // 已否决：磁力推完拿到清单，命中落选规则又被撤回的那一条。语义和锁一样
+    // （不自动推送），所以紧挨着锁出现，理由是「为什么撤回来」。
+    function rejectBadge(s) {
+      var r = s.reject || {};
+      var why = (r.rules || []).join(" / ");
+      return badgeIco("re", "ban", tc("已否决", "Vetoed"),
+        tc("推送后复核命中：" + (why || "落选规则"), "Vetoed after push: " + (why || "rule failed")));
     }
 
     // 待处理卡不再写成句子：数量进徽章，次数与下次时间各占一枚
@@ -2403,6 +2490,8 @@
         "搜到 " + cands + " 个候选", cands + " candidates"));
       if (scr.pass) out.push(countBadge("gr", "check", scr.pass,
         "通过筛选 " + scr.pass + " 个", scr.pass + " passed"));
+      if (scr.pending) out.push(countBadge("cy", "magnet", scr.pending,
+        scr.pending + " 个缺清单", scr.pending + " without list"));
       if (scr.unknown) out.push(countBadge("ye", "alert", scr.unknown,
         scr.unknown + " 个待确认", scr.unknown + " to check"));
       if (scr.fail) out.push(countBadge("", "x", scr.fail,
@@ -2425,6 +2514,7 @@
       }
       if (isWsp() && s.status === "captured") out.push(badgeIco("", "download",
         tc("待加片", "To add"), tc("等下一次自动加片", "waits for the next auto add")));
+      if (s.reject) out.push(rejectBadge(s));
       if (s.hold) out.push(lockMark());
       return out;
     }
@@ -2725,7 +2815,10 @@
           ? reasonChip("ok", tc("日期命中", "date matched"))
           : reasonChip("na", tc("标题无日期", "no date in name")));
       }
-      if (c.isMagnet) out.push(reasonChip("na", tc("磁力无清单", "magnet, no list")));
+      // 短词只占一枚 chip：有清单就标已预取；名额之外没排队的单独标出来
+      if (c.prefetched) out.push(reasonChip("ok", tc("已预取", "prefetched")));
+      else if (c.overQuota) out.push(reasonChip("na", tc("未筛选", "not queued")));
+      else if (c.isMagnet) out.push(reasonChip("na", tc("缺清单", "no list")));
       else if (c.hasContent === false) out.push(reasonChip("na", tc("未取到清单", "list not fetched")));
       return out;
     }
@@ -2739,7 +2832,9 @@
     // something a glance cannot tell: a freeleech release, or a -C/-U/-UC
     // re-upload.
     function topCandidate(s) {
-      var pass = (s.candidates || []).filter(function (c) { return c.verdict === "pass"; });
+      var pass = (s.candidates || []).filter(function (c) {
+        return c.verdict === "pass" || c.verdict === "pending";
+      });
       return pass.slice().sort(function (a, b) {
         return (b.score || 0) - (a.score || 0) || (b.seeders || 0) - (a.seeders || 0);
       })[0];
@@ -2763,7 +2858,8 @@
       var o = opts || {};
       var i = (s.candidates || []).indexOf(c);
       var pushing = busy === "push:" + s.id;
-      var pass = c.verdict === "pass";
+      // pending（磁力待复核）也能推：文件类规则要推完才判得了，推完立刻判一次
+      var pass = c.verdict === "pass" || c.verdict === "pending";
       return h("div", {
         className: "sb-cand" + (c.verdict === "fail" ? " is-off" : "") + (o.best ? " is-best" : ""),
         key: (c.infohash || c.title || i) + "",
@@ -2886,7 +2982,8 @@
     function resultCard(s) {
       var all = s.candidates || [];
       var pass = all.filter(function (c) { return c.verdict === "pass"; });
-      var best = pass.slice().sort(function (a, b) {
+      // 磁力候选（pending）也能当最佳：文件类规则推完就判，不该把它挡在门外
+      var best = pass.concat(all.filter(function (c) { return c.verdict === "pending"; })).sort(function (a, b) {
         return (b.score || 0) - (a.score || 0) || (b.seeders || 0) - (a.seeders || 0);
       })[0];
       var bestIdx = best ? all.indexOf(best) : -1;
@@ -2919,7 +3016,8 @@
     function resultRow(s) {
       var all = s.candidates || [];
       var pass = all.filter(function (c) { return c.verdict === "pass"; });
-      var best = pass.slice().sort(function (a, b) {
+      // 磁力候选（pending）也能当最佳：文件类规则推完就判，不该把它挡在门外
+      var best = pass.concat(all.filter(function (c) { return c.verdict === "pending"; })).sort(function (a, b) {
         return (b.score || 0) - (a.score || 0) || (b.seeders || 0) - (a.seeders || 0);
       })[0];
       var bestIdx = best ? all.indexOf(best) : -1;
@@ -3255,10 +3353,32 @@
       { v: 0.3, zh: "≥ 30%（默认）", en: "≥ 30% (default)" },
       { v: 0.6, zh: "≥ 60%", en: "≥ 60%" },
     ];
+    // 取清单强度：三档预设，数字与后端 PREFETCH_PRESETS 一一对应。
+    // 深档写明代价的代价：磁力多时下载器加删更频繁、整体更慢，别让人以为白拿。
+    var PREFETCH_LEVELS = [
+      { id: "light", zh: "轻 · 12 颗 / 90 秒", en: "Light · 12 / 90s" },
+      { id: "normal", zh: "标准 · 24 颗 / 3 分钟", en: "Standard · 24 / 3min" },
+      { id: "deep", zh: "深 · 40 颗 / 4 分钟（更慢）", en: "Deep · 40 / 4min (slower)" },
+    ];
 
-    function escRe(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
+    function escRe(s) { return String(s).replace(/[.*+?^${}()|[\]\\|/]/g, "\\$&"); }
+    // 空格是分隔符，也是别人文件名里的排版（「最 新 位 址 獲 取」）。粘带空格的短语
+    // 进来时会碎成一堆单字，`新` 这种词几乎命中一切；连着的单个汉字拼回一个词。
+    // 后端 plain_words / pref_tokens 走同一口径。
+    var CJK1 = /^[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff]$/;
+    function mergeCjk(tokens) {
+      var out = [], run = "";
+      for (var i = 0; i < tokens.length; i++) {
+        var t = tokens[i];
+        if (CJK1.test(t)) { run += t; continue; }
+        if (run) { out.push(run); run = ""; }
+        out.push(t);
+      }
+      if (run) out.push(run);
+      return out;
+    }
     function wordsOf(s) {
-      return String(s || "").split(/[\s,，、]+/).filter(function (w) { return !!w; });
+      return mergeCjk(String(s || "").split(/[\s,，、]+/).filter(function (w) { return !!w; }));
     }
     function mbLine(mb) {
       var n = Number(mb) || 0;
@@ -3402,6 +3522,9 @@
       // 词表按集合比：换顺序不算改动，改大小写也不算（大小写不影响匹配）。
       if (prefKey(draft.suffixList) !== prefKey(rulesSaved.suffixList)) return true;
       if (prefKey(draft.adFileList) !== prefKey(rulesSaved.adFileList)) return true;
+      if (String(draft.prefetchLevel || "normal") !== String(rulesSaved.prefetchLevel || "normal")) return true;
+      if (!!draft.fallbackVerify !== !!rulesSaved.fallbackVerify) return true;
+      if (Number(draft.fallbackCount || 2) !== Number(rulesSaved.fallbackCount || 2)) return true;
       if (Math.abs(Number(draft.fileMinShare) - Number(rulesSaved.fileMinShare)) > 1e-6) return true;
       return false;
     }
@@ -3419,6 +3542,11 @@
       gate: ["推送受限", "push gated", "", ""],
       qb: ["", "", "下载器报错", "downloader error"],
       whisparr: ["", "", "Whisparr 报错", "Whisparr error"],
+      // 补取（K51）：补到 / 补不到 / 搁置，日志里别露原始码
+      "topup:ok": ["补到清单", "list fetched", "", ""],
+      "topup:miss": ["补不到清单", "no list", "", ""],
+      "topup:hold": ["无清单搁置", "held: no list", "", ""],
+      topup: ["", "", "补取清单失败", "top-up failed"],
     };
 
     function actionText(code) {
@@ -3593,6 +3721,8 @@
       var adLabel = prefLabel(prefTokens(draft.adFileList), false);
       var selId = matchPreset(FILE_SCOPE, draft.fileSelect);
       var excId = matchPreset(EXCLUDE_SCOPE, draft.fileExclude);
+      var prefetchLevelId = PREFETCH_LEVELS.some(function (o) { return o.id === draft.prefetchLevel; })
+        ? draft.prefetchLevel : "normal";
       var shareId = "";
       SHARE_CHOICES.forEach(function (s) {
         if (Math.abs(Number(draft.fileMinShare) - s.v) < 0.001) shareId = String(s.v);
@@ -3719,7 +3849,8 @@
                 onChange: function (e) { patch("unknown", e.target.value); },
               }, ["ask", "allow", "reject"].map(function (k) {
                 return h("option", { value: k, key: k }, UNKNOWN_POLICY[k]());
-              })), tc("磁力看不到包内文件", "Magnets hide their files"))),
+              })), tc("只对非文件类的未知字段生效；磁力缺清单时先补取",
+                "Only for non-file unknowns; magnets are checked after push"))),
           h("details", { className: "sb-adv" },
             h("summary", null, tc("其他规则（高级）", "Other rules (advanced)")),
             h("div", { className: "sb-rank" },
@@ -3745,8 +3876,8 @@
                   : tc("含站址文件（需勾选）", "Ships an address note (if ticked)")),
                 h("code", null, "+0.30")),
               h("span", { className: "sb-field-hint" },
-                tc("只在已经通过筛选的候选里比，同分取做种多的；分数不参与淘汰",
-                  "Compared only among candidates that already passed; ties go to more seeders. The score never rejects anything"))),
+                tc("只在推送前算一次、只在已通过的候选里比，同分取做种多的；分数不参与淘汰，也不参与推后复核",
+                  "Scored once, before push, only among candidates that already passed; ties go to more seeders. The score never rejects anything and is not recalculated after push"))),
             h("div", { className: "sb-prefs" },
               h("div", { className: "sb-pref" },
                 h("label", { className: "sb-check-inline" },
@@ -3786,7 +3917,8 @@
                 h("input", {
                   className: "sb-input sb-pref-input", value: adText, spellCheck: false,
                   disabled: !draft.preferAdFile,
-                  placeholder: tc("例如 489155.com, 最新位址獲取", "e.g. 489155.com, 最新位址獲取"),
+                  placeholder: tc("例如 最新位址獲取, 社區最新情報",
+                    "e.g. 最新位址獲取, 社區最新情報"),
                   onChange: function (e) {
                     setAdText(e.target.value);
                     prefEdit("adFileList", e.target.value);
@@ -3794,8 +3926,42 @@
                   onBlur: function () { prefBlur("preferAdFile", adText); },
                 }),
                 h("span", { className: "sb-field-hint" },
-                  tc("按文件名包含匹配；磁力看不到清单，不加分",
-                    "Substring match on file names; magnets hide their list, so no bonus")))),
+                  tc("按文件名包含匹配；只在推送前加分，磁力的清单要到预取/补取后才有，排序不等它（复核不改排序）",
+                    "Substring match on file names; pre-push only -- a magnet's file list arrives later, and the post-push check never re-ranks")))),
+            // 自动化复核：两项都影响后台行为、改动频率低，放在规则块最下面。
+            // 一左一右，和上面「两条排序偏好」同一套网格，窄屏各自整行。
+            h("div", { className: "sb-prefs sb-prefs--even" },
+              h("div", { className: "sb-pref" },
+                h("label", { className: "sb-field-label" }, tc("取清单强度", "File-list effort")),
+                h("select", {
+                  className: "sb-input", value: prefetchLevelId,
+                  onChange: function (e) { patch("prefetchLevel", e.target.value); },
+                }, PREFETCH_LEVELS.map(function (o) {
+                  return h("option", { value: o.id, key: o.id }, tc(o.zh, o.en));
+                })),
+                h("span", { className: "sb-field-hint" },
+                  tc("搜索后后台补清单的数量与时长；改动从下一次搜索起生效",
+                    "How many file lists are fetched in the background; applies from the next search"))),
+              h("div", { className: "sb-pref" },
+                h("div", { className: "sb-fb-head" },
+                  h("label", { className: "sb-check-inline" },
+                    h("input", {
+                      type: "checkbox", checked: !!draft.fallbackVerify,
+                      onChange: function (e) { patch("fallbackVerify", e.target.checked); },
+                    }),
+                    h("span", null, tc("磁力补取", "Top-up lists"))),
+                  h("span", { className: "sb-fb-count" + (draft.fallbackVerify ? "" : " is-off") },
+                    tc("每轮", "per round"),
+                    h("input", {
+                      className: "sb-input sb-fb-num", type: "number", min: 1, max: 5,
+                      value: String(draft.fallbackCount == null ? 2 : draft.fallbackCount),
+                      disabled: !draft.fallbackVerify,
+                      onChange: function (e) { patch("fallbackCount", e.target.value); },
+                    }),
+                    tc("颗", "lists"))),
+                h("span", { className: "sb-field-hint" },
+                  tc("推前再取一轮；两轮都没有就留手动",
+                    "One more round before pushing; left to you after two empty rounds")))),
             h("div", { className: "sb-extra" },
               h("span", { className: "sb-field-label" }, tc("规则原文（逐行）", "Rule text, one per line")),
               h("textarea", {
@@ -3927,9 +4093,10 @@
       }
       var cands = (s.candidates || []).slice();
       var pass = cands.filter(function (c) { return c.verdict === "pass"; });
+      var wait = cands.filter(function (c) { return c.verdict === "pending"; });
       var unk = cands.filter(function (c) { return c.verdict === "unknown"; });
       var bad = cands.filter(function (c) { return c.verdict === "fail"; });
-      var best = pass.slice().sort(function (a, b) {
+      var best = pass.concat(wait).sort(function (a, b) {
         return (b.score || 0) - (a.score || 0) || (b.seeders || 0) - (a.seeders || 0);
       })[0];
       var searching = busy === "search:" + s.id;
@@ -3960,11 +4127,14 @@
 
       // 补清单时这里原本是空的（没有 pass 就没有 BEST PICK），正好把进度摆上去：
       // 下面每一条都写着「强推」，不解释一句会被当成规则坏了。
-      var pfCur = pf && pf.sid === String(s.id) ? pf : null;
+      var pjCur = pj[String(s.id)];
+      var pfCur = pjCur && pjCur.status === "running"
+        ? { done: Number(pjCur.done || 0), total: Math.max(1, Number(pjCur.total || 1)) }
+        : null;
       var pfBox = pfCur ? h("div", { className: "sb-pick sb-pick--pf" },
         h("div", { className: "sb-pick-head" },
           h("span", { className: "sb-pick-tag" }, tc("取清单中…", "Fetching lists…")),
-          // 数字是「已取回几份清单 / 一共几份」，不是轮次；每轮结束后刷新一次
+          // 数字是「已取回几份清单 / 一共几份」，不是轮次
           h("span", { className: "sb-pick-n" },
             tc(pfCur.done + "/" + pfCur.total + " 份",
               pfCur.done + "/" + pfCur.total + " lists"))),
@@ -3973,11 +4143,23 @@
             "Size and file-count rules need each torrent's file list. The best pick lands here once they are in.")),
         h("div", { className: "sb-pf-bar" },
           h("i", { style: {
-            width: Math.round((pfCur.done / Math.max(1, pfCur.total)) * 100) + "%",
+            width: Math.round((pfCur.done / pfCur.total) * 100) + "%",
           } }))) : null;
 
       // BEST PICK 条：一条最该推送的，理由写全，先给按钮再给列表
-      var pick = best ? h("div", { className: "sb-pick" },
+      var rejectBox = s.reject ? h("div", { className: "sb-pick sb-pick--rej" },
+        h("div", { className: "sb-pick-head" },
+          h("span", { className: "sb-pick-tag" }, tc("已否决", "VETOED")),
+          pill("re", tc("推送后复核不通过", "failed the post-push check"))),
+        h("div", { className: "sb-pick-name sb-lib", title: s.reject.title },
+          s.reject.title || ""),
+        h("div", { className: "sb-meta sb-err" },
+          tc("命中：", "hit: ") + ((s.reject.rules || []).join(" / ") || "—")),
+        h("div", { className: "sb-meta" },
+          tc("任务已从下载器删除，场景退回待推送并锁住；要哪一条请你手动重选。",
+            "Removed from the downloader. The scene is back in Results and locked; pick another one yourself."))) : null;
+
+      var pick = (best && !pfCur) ? h("div", { className: "sb-pick" },
         h("div", { className: "sb-pick-head" },
           h("span", { className: "sb-pick-tag" }, tc("最佳选择", "BEST PICK")),
           pill("gr", tc("通过全部规则", "passed every rule"))),
@@ -4012,7 +4194,8 @@
               h("span", { className: "sb-gh-name" }, label),
               h("span", { className: "sb-gn" }, items.length)),
           folded ? null : h("div", { className: "sb-cands" }, items.map(function (c) {
-            return candRow(s, c, { best: c === best, showVerdict: c !== best });
+            // 取清单期间不标最佳：那只代表「已知清单里的第一」，会随进度跳动
+            return candRow(s, c, { best: c === best && !pfCur, showVerdict: c !== best });
           })));
       }
 
@@ -4035,6 +4218,9 @@
                   tc("搜到 " + cands.length + " 个候选", cands.length + " candidates")) : null,
                 cands.length ? countBadge("gr", "check", pass.length,
                   "通过筛选 " + pass.length + " 个", pass.length + " passed") : null,
+                wait.length ? countBadge("cy", "magnet", wait.length,
+                  wait.length + " 个缺清单", wait.length + " without list") : null,
+                s.reject ? rejectBadge(s) : null,
                 s.hold ? lockMark() : null,
                 s.rating ? h("span", { className: "sb-meta" },
                   "★ " + (s.rating / 20).toFixed(1)) : null),
@@ -4044,8 +4230,10 @@
           h("div", { className: "sb-modal-body" },
             cands.length
               ? h("div", null,
+                rejectBox,
                 pick,
                 group(tc("通过", "Passed"), "gr", "check", pass),
+                group(tc("缺清单（磁力）", "No list (magnet)"), "cy", "magnet", wait),
                 group(tc("待确认", "Needs a call"), "ye", "alert", unk),
                 group(tc("已淘汰", "Rejected"), "tx3", "x", bad, {
                   folded: rejFolded,

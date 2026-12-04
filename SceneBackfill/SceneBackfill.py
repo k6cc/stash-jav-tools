@@ -11,6 +11,7 @@ stdout -- Stash degrades to a raw string the moment a second line appears.
 
 import base64
 import hashlib
+import io
 import json
 import os
 import posixpath
@@ -407,6 +408,7 @@ def sync_pipeline(ctx, st, cfg=None):
             st["scenes"].pop(sid, None)
             dropped += 1
     st["content"] = {}
+    clear_torrents(ctx)
     st["pipeline"] = cur
     save_state(ctx, st)
     log_warn(f"pipeline {prev} -> {cur}; dropped {dropped} record(s)")
@@ -699,6 +701,30 @@ class QB:
     def files(self, h):
         return json.loads(self.api(f"/api/v2/torrents/files?hash={h}"))
 
+    def export_torrent(self, h, timeout=20):
+        """Pull the parsed .torrent back out of qB.
+
+        Used by the magnet prefetch: qB is the only magnet parser we have, so
+        one task is created to obtain the metadata, the .torrent is exported,
+        and the task is deleted again. `_req` decodes the body as text, which
+        would corrupt a torrent, hence the separate binary read.
+        """
+        url = self.base + "/api/v2/torrents/export?hash=" + urllib.parse.quote(h)
+        headers = {"Referer": self.base}
+        if self.key:
+            headers["Authorization"] = "Bearer " + self.key
+        elif self.cookie:
+            headers["Cookie"] = self.cookie
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with self.opener.open(req, timeout=timeout) as r:
+                raw = r.read()
+        except urllib.error.HTTPError as e:
+            raise QBError(f"export -> HTTP {e.code}")
+        if not raw or raw[:1] != b"d":
+            raise QBError("export returned no torrent")
+        return raw
+
     def set_prio(self, h, indexes, priority):
         if not indexes:
             return
@@ -780,8 +806,25 @@ class QB:
         # 409 = same info hash already in the session; adopting it is the goal.
         if status not in (200, 409):
             raise QBError(f"add magnet -> HTTP {status}")
-        self.start(h)
+        self._ensure_running(h)
         return h
+
+    def _ensure_running(self, h, tries=10, delay=0.3):
+        """`/torrents/add` 是异步的：任务还没入库时发出去的 start 会被静默丢掉
+        （HTTP 200、空返回），任务从此停在 stoppedDL 再也不动——磁力推送尤其
+        容易踩到，因为 add 里紧跟着就 start。这里等它出现、仍是 stopped 就补
+        一次，最多等 3 秒。
+        """
+        state = ""
+        for _ in range(tries):
+            rows = self.info([h])
+            if rows:
+                state = str(rows[0].get("state") or "")
+                if not state.startswith("stopped"):
+                    return state
+                self.start(h)
+            time.sleep(delay)
+        return state
 
     def info(self, hashes=None):
         path = "/api/v2/torrents/info"
@@ -1523,6 +1566,15 @@ def _truthy(v, default=False):
     return str(v).strip().lower() in ("1", "true", "yes", "on")
 
 
+def _clamp_int(v, default, low, high):
+    """表单里传上来的数字：解析不了就用默认，越界钳回边界。"""
+    try:
+        n = int(float(v))
+    except (TypeError, ValueError):
+        n = int(default)
+    return max(low, min(high, n))
+
+
 def net_timeout(cfg, default=120):
     try:
         v = int(_settings_str(cfg, "netTimeout") or default)
@@ -2013,10 +2065,22 @@ def torrent_stats(raw):
 # ─── 规则 DSL ────────────────────────────────────────────────────────────
 #
 # One rule per line, all must pass. Three-valued: a rule that cannot be
-# judged (magnet candidate, no file list yet) is "unknown", not "fail" --
-# otherwise every magnet would be silently dropped before it is ever pushed.
+# judged yet (magnet candidate, no file list until it is pushed) is "unknown",
+# not "fail" -- otherwise every magnet would be silently dropped before it is
+# ever pushed. Magnets whose only unknowns are file fields are then lifted to
+# "pending" by `candidate_verdict()`: push first, check the list right after.
 
+# 整包拉黑：命中即整条落选。默认只有两家常见的「带广告全家桶」——乐鱼系的体育
+# 包，和第一会所（sis001）的片。词是纯词列表，匹配前两边都折叠，所以文件里写成
+# 「乐 鱼 体 育」也照样命中。自己加词直接在设置页的「整包拉黑关键词」里填。
+DEFAULT_BAN_LIST = ["乐鱼体育", "第一会所"]
 DEFAULT_RULE_TEXT = """seeders >= 1
+video_bytes >= 100M
+largest_video_share >= 0.2
+files !has /\\.(exe|scr|bat|lnk)$/i
+anytext !has /%s/i""" % "|".join(DEFAULT_BAN_LIST)
+# 1.2.4 的默认规则文本，用来认出「没编辑过」的存量配置。
+_OLD_DEFAULT_RULE_TEXT = """seeders >= 1
 video_bytes >= 100M
 largest_video_share >= 0.2
 files !has /\\.(exe|scr|bat|lnk)$/i"""
@@ -2034,18 +2098,40 @@ DEFAULT_FILE_MIN_SHARE = 0.3
 # 递减，用户调顺序就等于调偏好。
 DEFAULT_SUFFIX_LIST = ["UC", "LTX", "U", "C"]
 # 站址文件要看「是谁家」。`最新地址` 这种通用词别家也写（实测非本家的包里出现
-# `#第一会所sis001.com最新地址.jpg`），只有 489155 这家会带域名前缀和那两个固定
-# 文件名，所以默认词表收窄到能唯一定位它的写法。
-DEFAULT_ADFILE_LIST = ["489155.com", "最新位址獲取", "社區最新情報"]
+# `#第一会所sis001.com最新地址.jpg`），489155 那家的包固定带这两支广告片，所以
+# 默认用它们；域名词不带，因为它同一颗种子里只出现在主视频名前缀上，判「像不像
+# 这家发的」不如文件结构可靠。用户自己在设置页加 `489155.com` 也照样生效。
+DEFAULT_ADFILE_LIST = ["最新位址獲取", "社區最新情報"]
 PREF_TOKEN_MAX = 20
 PREF_TOKEN_LEN = 40
-PREF_SPLIT_RE = re.compile(r"[,，、;；|\s]+")
+PREF_SPLIT_RE = re.compile(r"[,，、;；|\s/]+")
+
+# 空格既是分隔符、又是别人文件名里的排版（「最 新 位 址 獲 取」）。用户照着清单
+# 把带空格的短语粘进词表时，按空格切会碎成一堆单字，`新` 这种词几乎命中一切。
+# 连续的单个汉字重新拼回一个词：汉字单字本来也不适合当关键词。
+_CJK_CHAR = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff]")
+
+
+def merge_cjk(tokens):
+    """把「连着的单个汉字」合并成一个词，其余 token 原样保留。"""
+    out, run = [], ""
+    for t in tokens:
+        if len(t) == 1 and _CJK_CHAR.match(t):
+            run += t
+            continue
+        if run:
+            out.append(run)
+            run = ""
+        out.append(t)
+    if run:
+        out.append(run)
+    return out
 
 
 def pref_tokens(v):
     """Turn a saved list or a typed string into clean tokens.
 
-    Accepts a list or one string separated by commas, 、 ; | or whitespace.
+    Accepts a list or one string separated by commas, 、 ; | / or whitespace.
     Deduped case-insensitively, each token capped in length and the list capped
     in size, so one paste cannot make every later match crawl.
     """
@@ -2054,8 +2140,8 @@ def pref_tokens(v):
     else:
         raw = PREF_SPLIT_RE.split(str(v or ""))
     out, seen = [], set()
-    for x in raw:
-        s = str(x).strip()[:PREF_TOKEN_LEN]
+    for x in merge_cjk([str(t).strip() for t in raw]):
+        s = x[:PREF_TOKEN_LEN]
         if not s:
             continue
         k = s.lower()
@@ -2082,11 +2168,38 @@ def fold_text(s):
     return _FOLD_PUNCT.sub("", str(s or "")).lower()
 
 
-_REGEX_META = re.compile(r"[\\^$.*+?\[\]{}()]")
+_REGEX_META = set("\\^$.*+?[]{}()|")
+# 只有这些字符跟在反斜杠后面才算「转义成字面量」；`\d`、`\w` 这类是正则语义。
+_LITERAL_ESC = set(".*+?^$()[]{}|\\/")
+
+
+def _literal_word(tok):
+    """词 -> 字面量（去掉转义用的反斜杠）；需要当正则时返回 None。
+
+    设置页生成词表时会把 `.` `(` 这些字符转义（`sis001\\.com`），以前的判断是
+    「整行出现反斜杠就退回正则」，于是一个域名词就把整条规则的折叠关掉了，
+    同一行里的中文词连「乐 鱼 体 育」都匹配不上。现在逐词判断：转义过的元字符
+    还原成字面量，未转义的元字符（用户真的在写正则）才放弃折叠。
+    """
+    out, i = [], 0
+    while i < len(tok):
+        c = tok[i]
+        if c == "\\":
+            nxt = tok[i + 1:i + 2]
+            if not nxt or nxt not in _LITERAL_ESC:
+                return None
+            out.append(nxt)
+            i += 2
+            continue
+        if c in _REGEX_META:
+            return None
+        out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def plain_words(raw):
-    """`/乐鱼|第一会所/i` 这种纯词列表 -> ['乐鱼', '第一会所']；带元字符的 -> None。
+    """`/乐鱼|第一会所/i` 这种纯词列表 -> ['乐鱼', '第一会所']；带正则的 -> None。
 
     返回非 None 表示这条规则可以按折叠文本比：词表本身也要一起折叠，否则
     `乐 鱼` 与 `乐鱼` 各认一半。
@@ -2094,10 +2207,16 @@ def plain_words(raw):
     body = str(raw or "").strip()
     if body.startswith("/") and body.rfind("/") > 0:
         body = body[1:body.rfind("/")]
-    if _REGEX_META.search(body):
-        return None
-    words = [w for w in re.split(r"[|,，、\s]+", body) if w]
-    return words or None
+    words = []
+    for tok in re.split(r"[|,，、\s]+", body):
+        if not tok:
+            continue
+        lit = _literal_word(tok)
+        if lit is None:
+            return None
+        if lit:
+            words.append(lit)
+    return merge_cjk(words) or None
 
 
 NUM_FIELDS = {"size", "seeders", "leechers", "filecount", "video_bytes",
@@ -2208,8 +2327,8 @@ def content_key(cand):
 
 
 def cand_is_magnet(cand, content=None):
-    """Only a magnet link is on offer -- no file list to read. The UI labels
-    these rows 磁力 so the reason a rule came back unknown is on screen."""
+    """Only a magnet link is on offer -- no file list until it is pushed. The UI
+    labels these rows 磁力 / 缺清单, because the file rules need a file list."""
     if content and content.get("magnet"):
         return True
     if content and content.get("files"):
@@ -2274,6 +2393,46 @@ def content_from_torrent(raw):
     }
 
 
+def file_stats(rows):
+    """[(path, size)] -> 与 `torrent_stats` 同形的统计（不含 torrent 名）。
+
+    下载器给的文件清单和种子里的清单只在来源上不同，判定字段必须一致：
+    `count` / `total` / `video_bytes` / `largest_video` / `largest_video_share`。
+    """
+    rows = [(str(p or ""), int(n or 0)) for p, n in rows]
+    total = sum(n for _, n in rows)
+    videos = [(p, n) for p, n in rows if os.path.splitext(p.lower())[1] in VIDEO_EXT]
+    video_bytes = sum(n for _, n in videos)
+    largest = max((n for _, n in videos), default=0)
+    return {
+        "files": [{"path": p, "size": n} for p, n in rows],
+        "count": len(rows),
+        "total": total,
+        "video_count": len(videos),
+        "video_bytes": video_bytes,
+        "largest_video": largest,
+    }
+
+
+def content_from_files(entries):
+    """[(path, size)] -> 与 .torrent 解出来同形的 content。
+
+    磁力推送后从下载器拿到的文件清单走这条，字段口径与 `content_from_torrent`
+    保持一致，否则同一条规则在两条路上会给出不同结论。
+    """
+    st = file_stats(entries)
+    return {
+        "files": [[f["path"], f["size"]] for f in st["files"]],
+        "count": st["count"],
+        "total": st["total"],
+        "video_bytes": st["video_bytes"],
+        "largest_video": st["largest_video"],
+        "at": int(time.time()),
+        # 这份清单来自下载器，不是索引器给的种子
+        "src": "qb",
+    }
+
+
 def _content_ok(content):
     return bool(content) and not content.get("magnet") and not content.get("error")
 
@@ -2290,9 +2449,11 @@ def _field_value(field, cand, content):
         return "\n".join(parts), True
     if field in CONTENT_FIELDS:
         if not _content_ok(content):
-            # A magnet carries no file list, so the only size on offer is the
-            # whole release. Judge the video-volume rule on that instead of
-            # refusing to judge it at all -- a pack still has to be big enough.
+            # A magnet carries no file list before it is pushed, so the only
+            # size on offer is the whole release. Judge the video-volume rule on
+            # that instead of refusing to judge it at all -- a pack still has to
+            # be big enough. The rest of the file fields land after push, when
+            # `_verify_magnet` gets the real list.
             if field == "video_bytes" and content and content.get("magnet"):
                 size = float(cand.get("size") or 0)
                 return (size, True) if size > 0 else (None, False)
@@ -2386,19 +2547,43 @@ def eval_rule(rule, cand, content):
     return "pass" if hit != neg else "fail"
 
 
-def eval_candidate(cand, content, parsed):
-    """-> (verdict, failed_rule_texts). fail wins over unknown."""
-    failed = []
-    unknown = False
+def eval_candidate_full(cand, content, parsed):
+    """-> (verdict, failed_rule_texts, unknown_fields). fail wins over unknown.
+
+    带出判不了的是哪几个字段：磁力推前没有清单，只有「文件类」规则是未知的，
+    推完种子就到手，可以在下载器里补判（见 `_verify_magnet`）。
+    """
+    failed, unknown = [], []
     for r in parsed:
         v = eval_rule(r, cand, content)
         if v == "fail":
             failed.append(r["text"])
         elif v == "unknown":
-            unknown = True
+            unknown.append(r["field"])
     if failed:
-        return "fail", failed
-    return ("unknown" if unknown else "pass"), []
+        return "fail", failed, unknown
+    return ("unknown" if unknown else "pass"), [], unknown
+
+
+def eval_candidate(cand, content, parsed):
+    """-> (verdict, failed_rule_texts). fail wins over unknown."""
+    verdict, failed, _ = eval_candidate_full(cand, content, parsed)
+    return verdict, failed
+
+
+def candidate_verdict(cand, content, parsed):
+    """判定 + 「磁力待复核」升级。筛选和自动推送必须走同一份口径。
+
+    磁力推前没有文件清单，判不了的只是文件类规则——而清单在推送后一秒就到手（qB
+    解析元数据）。所以这类候选不算「未知」，算 `pending`：可以推，推完当场判。
+    判它「未知」等于把只有磁力的索引器整条排除在自动化之外。
+    """
+    verdict, failed, unknown_fields = eval_candidate_full(cand, content, parsed)
+    if verdict == "unknown" and unknown_fields and \
+            all(f in CONTENT_FIELDS or f == "anytext" for f in unknown_fields) and \
+            cand_is_magnet(cand, content):
+        return "pending", [], unknown_fields
+    return verdict, failed, unknown_fields
 
 
 def pick_files(entries, rules):
@@ -2450,7 +2635,35 @@ def default_rules():
         "preferAdFile": False,
         "suffixList": list(DEFAULT_SUFFIX_LIST),
         "adFileList": list(DEFAULT_ADFILE_LIST),
+        # 自动化复核：取清单强度（light / normal / deep）与磁力补取
+        # 键名沿用 fallbackVerify / fallbackCount，改的是行为不是配置
+        "prefetchLevel": "normal",
+        "fallbackVerify": False,
+        "fallbackCount": 2,
     }
+
+
+def _migrate_rules_text(text):
+    """把存量规则文本里的旧默认整包拉黑顶上新的。
+
+    只在两种情况下动手：文本就是上一版默认（用户没编辑过），或者那行 `anytext
+    !has` 只写了 `乐鱼` 这一个词（早先按单家留的默认）。改过其它词的人不动。
+    """
+    lines = (text or "").splitlines()
+    if [l.strip() for l in lines if l.strip()] == \
+            [l.strip() for l in _OLD_DEFAULT_RULE_TEXT.splitlines()]:
+        return DEFAULT_RULE_TEXT
+    out = []
+    for line in lines:
+        s = line.strip()
+        m = _RULE_RE.match(s) if s and not s.startswith("#") else None
+        if m and m.group(1) == "anytext" and m.group(2).lower() == "!has":
+            words = plain_words(m.group(3)) or []
+            if words and set(words) <= {"乐鱼", "乐鱼体育"}:
+                out.append("anytext !has /%s/i" % "|".join(DEFAULT_BAN_LIST))
+                continue
+        out.append(line)
+    return "\n".join(out)
 
 
 def get_rules(st):
@@ -2468,10 +2681,13 @@ def get_rules(st):
     # 存的是旧默认，跟上；自己改过词的人不动。
     if "suffixList" in r and len(suffix) == 3 and {x.upper() for x in suffix} == {"C", "U", "UC"}:
         suffix = list(DEFAULT_SUFFIX_LIST)
-    if "adFileList" in r and {x for x in adfile} == {"最新地址", "地址发布"}:
+    if "adFileList" in r and {x.lower() for x in adfile} in (
+            {"最新地址", "地址发布"},
+            {"489155.com", "最新位址獲取", "社區最新情報"}):
         adfile = list(DEFAULT_ADFILE_LIST)
+    text = _migrate_rules_text(r["text"] if "text" in r else d["text"])
     return {
-        "text": r.get("text", d["text"]),
+        "text": text,
         "fileSelect": r.get("fileSelect", d["fileSelect"]),
         "fileExclude": r.get("fileExclude", d["fileExclude"]),
         "fileMinShare": share,
@@ -2483,6 +2699,11 @@ def get_rules(st):
         "preferAdFile": bool(r.get("preferAdFile", d["preferAdFile"])) and bool(adfile),
         "suffixList": suffix,
         "adFileList": adfile,
+        "prefetchLevel": (str(r.get("prefetchLevel") or d["prefetchLevel"]).lower()
+                          if str(r.get("prefetchLevel") or "").lower() in PREFETCH_PRESETS
+                          else d["prefetchLevel"]),
+        "fallbackVerify": bool(r.get("fallbackVerify", d["fallbackVerify"])),
+        "fallbackCount": _clamp_int(r.get("fallbackCount"), d["fallbackCount"], 1, 5),
     }
 
 
@@ -2547,7 +2768,9 @@ def adfile_hit(names, rules=None):
     if toks is None:
         toks = DEFAULT_ADFILE_LIST
     hay = fold_text(names)
-    return any(fold_text(x) in hay for x in toks if x)
+    # 折叠后为空的词（只剩标点）不能参与比较：`"" in hay` 永远为真，会把加分
+    # 打给每一个候选。
+    return any(fold_text(x) and fold_text(x) in hay for x in toks if x)
 
 
 def cand_suffix(cand, content, rules):
@@ -2566,7 +2789,11 @@ def cand_suffix(cand, content, rules):
 def rank_score(code, date, cand, content, rules, want=""):
     """Ranking only. Rules decide pass/fail; this decides which of the
     survivors the automatic push takes, so the optional preferences live here
-    and not in the rule text."""
+    and not in the rule text.
+
+    只在推送前算一次。两条偏好（后缀、站址文件）都靠清单，磁力推前没有清单，
+    所以吃不到；推完的复核不重算分数，只决定撤不撤回。
+    """
     score = title_score(code, cand.get("title") or "", date, want)
     toks = [str(x).upper() for x in (rules.get("suffixList") or [])]
     if rules.get("preferSuffix") and toks:
@@ -2576,8 +2803,8 @@ def rank_score(code, date, cand, content, rules, want=""):
             # -UC / -LTX / -U / -C 常常同时在线，只靠体积分不出来。
             n = len(toks)
             score += round(0.25 * (n - toks.index(tag)) / n, 3)
-    # Only a real file list can prove the note is inside the release, so a
-    # magnet never earns this bonus.
+    # Only a real file list can prove the note is inside the release, and a
+    # magnet has none until it is pushed -- so it simply scores without it.
     if rules.get("preferAdFile") and _content_ok(content):
         names = "\n".join(p for p, _ in (content.get("files") or []))
         if adfile_hit(names, rules):
@@ -3167,6 +3394,7 @@ def capture_scenes(ctx, st, limit=300):
                 rec = st["scenes"].get(sid) or {}
                 if sid not in have:
                     # Stash no longer knows this scene
+                    drop_scene_torrents(ctx, rec)
                     st["scenes"].pop(sid, None)
                     continue
                 if not have[sid]:
@@ -3177,6 +3405,7 @@ def capture_scenes(ctx, st, limit=300):
                     # task: keep the record so the import/merge can finish.
                     rec["chkAt"] = now
                     continue
+                drop_scene_torrents(ctx, rec)
                 st["scenes"].pop(sid, None)
 
     scenes = []
@@ -3204,13 +3433,36 @@ def capture_scenes(ctx, st, limit=300):
             "candidates": rec.get("candidates") or [],
             "chosen": rec.get("chosen") or None,
             "hold": bool(rec.get("holdAt")),
+            # 磁力推完复核不通过的那一条：hash / 命中规则 / 时间，卡片上要能说
+            # 「已否决」并解释为什么，弹窗也不再是一条空白记录
+            "reject": rec.get("rejected") or None,
             # 进入「搁置」的时间：新记录写 parkedAt，老记录退回 holdAt
             "parkedAt": int(rec.get("parkedAt") or rec.get("holdAt") or 0),
             "src": rec.get("src") or "",
             "lastChosen": rec.get("lastChosen") or None,
             "error": rec.get("error") or "",
+            # 补取进度：卡片只说「无清单」，原因放 tooltip；不新增弹窗行
+            "topup": _topup_view(rec),
         })
     return node.get("count") or 0, scenes
+
+
+def _topup_view(rec):
+    """给前端的补取摘要：只带卡片/角标要用的几个数，不发整份分类计数。"""
+    tp = rec.get("topup") or {}
+    held = rec.get("holdReason") == "no_content"
+    if not tp and not held:
+        return None
+    fails = tp.get("fails") or {}
+    return {
+        "phase": "held" if held else "idle",
+        "per": int(tp.get("per") or 0),
+        "tried": sum(int(v or 0) for v in fails.values()),
+        "runs": int(tp.get("runs") or 0),
+        # 原因码：no_peers / export_failed / indexer / error / no_meta
+        "why": tp.get("why") or "",
+        "reason": "no_content" if held else "",
+    }
 
 
 def _id_list(v):
@@ -3324,6 +3576,7 @@ def do_done(ctx):
     gone = [sid for sid, rec in st["scenes"].items()
             if rec.get("status") == "imported" and (not ids or sid in ids)]
     for sid in gone:
+        drop_scene_torrents(ctx, st["scenes"].get(sid))
         st["scenes"].pop(sid, None)
     if gone:
         save_state(ctx, st)
@@ -3419,11 +3672,17 @@ def do_search(ctx):
     st = load_state(ctx)
     sid = str(ctx.arg("sceneId"))
     status, cands, best = search_scene(ctx, st, sid)
+    # 搜索保持即时；缺清单的候选交给后台队列（K48）：结果先落 job 文件，
+    # 由 worker 的 tick 合并进 state 再重判，前端只看进度条。
+    job = enqueue_prefetch(ctx, st, sid)
     save_state(ctx, st)
+    if job.get("total"):
+        _ensure_worker(ctx)
     rec = st["scenes"][sid]
     return {"sceneId": sid, "query": rec.get("query") or "",
-            "candidates": cands, "status": status, "bestScore": best,
-            "screen": rec.get("screen") or {}}
+            "candidates": cands, "status": rec.get("status") or status,
+            "bestScore": best, "screen": rec.get("screen") or {},
+            "prefetch": job, "prefetchError": ""}
 
 
 def screen_scene(st, sid):
@@ -3438,10 +3697,10 @@ def screen_scene(st, sid):
     rules = get_rules(st)
     parsed, _ = parse_rules(rules["text"])
     cache = st.get("content") or {}
-    counts = {"pass": 0, "unknown": 0, "fail": 0}
+    counts = {"pass": 0, "pending": 0, "unknown": 0, "fail": 0}
     for c in rec.get("candidates") or []:
         content = cache.get(content_key(c))
-        verdict, failed = eval_candidate(c, content, parsed)
+        verdict, failed, _unknown = candidate_verdict(c, content, parsed)
         c["verdict"] = verdict
         # Ranking is re-derived here as well, because the "latest address"
         # preference needs the file list, which only exists after a prefetch.
@@ -3452,6 +3711,11 @@ def screen_scene(st, sid):
         # Own key: `magnet` already holds the magnet URL and the push path
         # reads it when the .torrent download fails.
         c["isMagnet"] = cand_is_magnet(c, content)
+        # 清单是「搜索后预取」拿到的（不是索引器给的种子）：候选行要能标出来
+        c["prefetched"] = bool(content and content.get("src") == "prefetch")
+        # 清单已经到手，「未筛选」这个名字就不成立了
+        if content and content.get("files"):
+            c.pop("overQuota", None)
         # Kept so the detail popup can say which rule killed a candidate
         # instead of only that it was killed.
         if failed:
@@ -3459,14 +3723,15 @@ def screen_scene(st, sid):
         else:
             c.pop("failed", None)
         counts[verdict] = counts.get(verdict, 0) + 1
-    if counts["pass"]:
+    if counts["pass"] or counts["pending"]:
         status = "matched"
     elif counts["unknown"]:
         status = "low_confidence"
     else:
         status = "no_result"
-    rec["screen"] = {"pass": counts["pass"], "unknown": counts["unknown"],
-                     "fail": counts["fail"], "at": int(time.time())}
+    rec["screen"] = {"pass": counts["pass"], "pending": counts["pending"],
+                     "unknown": counts["unknown"], "fail": counts["fail"],
+                     "at": int(time.time())}
     # Never walk a scene backwards once it is on its way into the library.
     if rec.get("status") not in ("pushed", "downloaded", "importing", "imported", "ignored"):
         rec["status"] = status
@@ -3548,6 +3813,12 @@ def search_scene(ctx, st, sid, paced=False):
         "attempts": int(prev.get("attempts") or 0) + 1,
         "error": "",
     })
+    # 新一轮搜索＝再给一次机会：上次补取不到清单留下的搁置要解开，否则新资源
+    # 永远进不了自动推送；本轮补取计数也一并清零（用户 2026-12-04 口径）。
+    if rec.get("holdReason"):
+        rec.pop("holdAt", None)
+    rec.pop("holdReason", None)
+    rec.pop("topup", None)
     screen_scene(st, sid)
     return rec["status"], rec["candidates"], best
 
@@ -3635,6 +3906,9 @@ def do_rules(ctx):
             "preferAdFile": _truthy(ctx.arg("preferAdFile", ""), False),
             "suffixList": pref_tokens(ctx.arg("suffixList", DEFAULT_SUFFIX_LIST)),
             "adFileList": pref_tokens(ctx.arg("adFileList", DEFAULT_ADFILE_LIST)),
+            "prefetchLevel": str(ctx.arg("prefetchLevel", "normal") or "normal").lower(),
+            "fallbackVerify": _truthy(ctx.arg("fallbackVerify", ""), False),
+            "fallbackCount": _clamp_int(ctx.arg("fallbackCount", 2), 2, 1, 5),
         }
         save_state(ctx, st, own=OWN_RULES)
         # Re-judge everything still in flight so the saved rules take effect on
@@ -3653,25 +3927,537 @@ def do_rules(ctx):
     return {"rules": rules, "errors": errors, "defaults": default_rules()}
 
 
-def do_prefetch(ctx):
-    st = load_state(ctx)
-    sid = str(ctx.arg("sceneId"))
-    out = prefetch_scene(ctx, st, sid, float(ctx.arg("budget") or net_timeout(ctx.config())),
-                         retry=bool(ctx.arg("force")))
+MAGNET_PREFETCH = 2        # 手动「补清单」时最多取几颗磁力（按 score 取前几颗）
+MAGNET_PREFETCH_MAX = 5
+
+# ─── 取清单队列（K48）─────────────────────────────────────────────────
+# 搜索保持即时，清单交给后台：结果只写 job 文件，由 tick 合并进 state 并重判。
+# 这样既不占 GraphQL 的几十秒预算，也不会和页面手动操作抢 state.json。
+PREFETCH_JOB = "prefetch_jobs.json"
+# 取清单强度：高级筛选里的三档预设。默认 normal 与旧常量完全一致，老配置
+# 升级后行为不变；用户 2026-12-04 定：不给 5 个输入框，只给这一档下拉。
+PREFETCH_PRESETS = {
+    "light":  {"items": 12, "magnets": 4,  "itemTimeout": 6.0,  "budget": 90},
+    "normal": {"items": 24, "magnets": 8,  "itemTimeout": 8.0,  "budget": 180},
+    "deep":   {"items": 40, "magnets": 10, "itemTimeout": 10.0, "budget": 240},
+}
+PREFETCH_INTERVAL = 12        # 有任务时 worker 的轮询间隔（秒），不随档位变
+HASH_LOCK_PREFETCH_WAIT = 1   # 预取等同一 hash 的锁：等不到就跳过这一颗（下轮再试）
+HASH_LOCK_PUSH_WAIT = 20      # 手动推送等锁：用户愿意等，别把「在取清单」变成报错
+
+
+def torrent_file(ctx, infohash):
+    h = (infohash or "").strip().lower()
+    if not h or not re.match(r"^[0-9a-f]{40}$", h):
+        return ""
+    return os.path.join(data_dir(ctx), "torrents", h + ".torrent")
+
+
+def load_torrent(ctx, infohash):
+    p = torrent_file(ctx, infohash)
+    if not p:
+        return None
+    try:
+        with open(p, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return None
+    return raw if raw[:1] == b"d" else None
+
+
+def save_torrent(ctx, infohash, raw):
+    p = torrent_file(ctx, infohash)
+    if not p or not raw:
+        return ""
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(raw)
+    os.replace(tmp, p)
+    return p
+
+
+def drop_torrent(ctx, infohash):
+    p = torrent_file(ctx, infohash)
+    if not p:
+        return
+    try:
+        os.remove(p)
+    except OSError:
+        pass
+
+
+def drop_scene_torrents(ctx, rec):
+    """卡片离开插件（下载完成 / 清空 / 场景被删）时，预取的种子文件就没用了。
+    只删插件自己写的 `plugin-data/.../torrents/`，不碰下载目录与库目录。"""
+    for c in (rec or {}).get("candidates") or []:
+        drop_torrent(ctx, c.get("infohash") or magnet_hash(c.get("magnet") or ""))
+
+
+def clear_torrents(ctx):
+    """整份 content 缓存被清掉时（切换管线等），种子文件跟着清。"""
+    d = os.path.join(data_dir(ctx), "torrents")
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return
+    for n in names:
+        try:
+            os.remove(os.path.join(d, n))
+        except OSError:
+            pass
+
+
+def prune_torrents(ctx, now=None):
+    """种子文件跟着 content 缓存一起过期，否则目录只增不减。顺带扫一遍 hash
+    锁文件：正被别的进程锁着的删不掉（Windows 会报占用），跳过就是。"""
+    now = int(now or time.time())
+    for sub in ("torrents", "locks"):
+        d = os.path.join(data_dir(ctx), sub)
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for n in names:
+            p = os.path.join(d, n)
+            try:
+                if now - int(os.path.getmtime(p)) > CONTENT_TTL:
+                    os.remove(p)
+            except OSError:
+                pass
+
+
+def magnet_only(cand):
+    """索引器只给了磁力链接（没有可下载的 http 地址）。"""
+    return bool(cand.get("magnet")) and not (cand.get("link") or "").startswith("http")
+
+
+# ─── 同一 info-hash 的 qB 互斥 ───────────────────────────────────────────
+# 预取的一条磁力会在 qB 上短暂存在（add → export → delete）；这期间若手动推
+# 同一颗，两个流程会互相删对方的任务。锁按 hash 分文件，跨进程有效，进程被
+# 杀由操作系统自动释放，不需要超时清理。
+
+class HashBusy(RuntimeError):
+    """同一 info-hash 正被另一条链路（预取 / 推送）占着。"""
+
+
+def hash_lock_path(ctx, h):
+    return os.path.join(data_dir(ctx), "locks", "h_" + str(h or "").lower() + ".lock")
+
+
+def acquire_hash_lock(ctx, h, wait=HASH_LOCK_PREFETCH_WAIT):
+    """拿不到返回 None，由调用方决定「跳过这一轮」还是「告诉用户稍后再试」。"""
+    if not h:
+        return None
+    lk = RunLock(hash_lock_path(ctx, h))
+    deadline = time.time() + max(0.0, float(wait))
+    while True:
+        if lk.acquire():
+            try:
+                os.utime(lk.path)       # 锁文件按 mtime 清理，持锁期间要让它是新的
+            except OSError:
+                pass
+            return lk
+        if time.time() >= deadline:
+            return None
+        time.sleep(0.1)
+
+
+def release_hash_lock(lk):
+    if lk:
+        lk.release()
+
+
+def fetch_magnet_content(ctx, cand, budget=8.0, lock_wait=None, meta=None):
+    """把磁力解析成清单，返回 content；不碰 state。
+
+    后面的取清单队列是后台任务，结果先落在 job 文件里，由 tick 统一合并；
+    这里如果顺手写 state，就会和页面上的手动操作互相覆盖。
+
+    `meta["reason"]` 回带失败原因（no_peers / export_failed / no_meta），上层
+    写进 content 缓存，前端才能说清「为什么没清单」，而不是一句 prefetch failed。
+    """
+    meta = meta if meta is not None else {}
+    h = (cand.get("infohash") or magnet_hash(cand.get("magnet") or "") or "").lower()
+    magnet = cand.get("magnet") or ""
+    if not h or not magnet:
+        return None
+    cached = load_torrent(ctx, h)
+    if cached:
+        content = content_from_torrent(cached)
+        content["src"] = "prefetch"
+        return content
+    qb = make_downloader(ctx.config())
+    if not hasattr(qb, "export_torrent"):
+        return None                       # Motrix 没有磁力解析能力
+    # 同一颗磁力在 qB 上的「临时任务」生命周期要独占：这期间手动推同一颗，
+    # 会在 delete 那一步把用户刚建的任务删掉。
+    lock = acquire_hash_lock(
+        ctx, h, wait=HASH_LOCK_PREFETCH_WAIT if lock_wait is None else lock_wait)
+    if not lock:
+        raise HashBusy(h)
+    try:
+        qb.login()
+        # 同 hash 已经在下载器里 = 用户自己的任务（或别的链路推的），删不得；
+        # 但清单可以只读拿：直接导出种子，不建任务、不删任务，零副作用。
+        try:
+            if qb.info([h]):
+                raw = None
+                try:
+                    raw = qb.export_torrent(h)
+                except Exception:
+                    raw = None
+                if not raw:
+                    meta["reason"] = "export_failed"
+                    return None
+                save_torrent(ctx, h, raw)
+                content = content_from_torrent(raw)
+                content["src"] = "prefetch"
+                return content
+        except Exception:
+            pass
+        cfg = ctx.config()
+        s = settings_view(cfg, load_settings(ctx))
+        savepath = s["savePath"] or "/downloads"
+        tags = ",".join(push_tags(s["pushTags"])) if s.get("pushTagsOn") else ""
+        category = (s.get("pushCategory") or "").strip() or DEFAULT_CATEGORY
+        if hasattr(qb, "ensure_category"):
+            qb.ensure_category(category)
+        hh = qb.add_magnet(magnet, savepath, tags, category=category)
+        raw = None
+        try:
+            if _wait_files(qb, hh, timeout=budget):
+                try:
+                    raw = qb.export_torrent(hh)
+                except Exception:
+                    raw = None
+                if not raw:
+                    meta["reason"] = "export_failed"
+            else:
+                # 预算内没等到元数据：死种 / 冷种 / 没有 peers，先归一类
+                meta["reason"] = "no_peers"
+        finally:
+            # 这次任务只为拿清单：元数据到手（或等不到）就删，连已下字节一起
+            try:
+                qb.delete(hh, delete_files=True)
+            except Exception:
+                pass
+    finally:
+        release_hash_lock(lock)
+    if not raw:
+        meta.setdefault("reason", "no_meta")
+        return None
+    save_torrent(ctx, h, raw)
+    content = content_from_torrent(raw)
+    content["src"] = "prefetch"
+    return content
+
+
+def prefetch_magnet(ctx, st, cand, budget=8.0):
+    """同步版本：拿清单并直接写进 state（手动补清单的旧路径仍在用）。"""
+    try:
+        content = fetch_magnet_content(ctx, cand, budget=budget)
+    except HashBusy:
+        return False
+    if not content:
+        return False
+    st.setdefault("content", {})[content_key(cand)] = content
+    cand["prefetched"] = True
+    return True
+
+
+# ─── 取清单队列：搜索后由后台逐颗补清单 ────────────────────────────────
+
+def prefetch_jobs_path(ctx):
+    return os.path.join(data_dir(ctx), PREFETCH_JOB)
+
+
+def load_jobs(ctx):
+    try:
+        with io.open(prefetch_jobs_path(ctx), "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_jobs(ctx, jobs):
+    p = prefetch_jobs_path(ctx)
+    tmp = p + ".tmp"
+    try:
+        with io.open(tmp, "w", encoding="utf-8") as f:
+            json.dump(jobs, f, ensure_ascii=False)
+            f.flush()
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def prefetch_pending(ctx):
+    """队列里还有没跑完的场景 —— worker 与 tick 的「不算空闲」依据。"""
+    for j in load_jobs(ctx).values():
+        if j.get("status") == "running":
+            return True
+    return False
+
+
+def job_running(ctx, sid):
+    return (load_jobs(ctx).get(str(sid)) or {}).get("status") == "running"
+
+
+def prefetch_limits(rules):
+    """当前「取清单强度」对应的四个数：队列上限 / 磁力上限 / 单颗时限 / 场景预算。"""
+    name = str((rules or {}).get("prefetchLevel") or "normal").lower()
+    return PREFETCH_PRESETS.get(name) or PREFETCH_PRESETS["normal"]
+
+
+def enqueue_prefetch(ctx, st, sid, retry=False):
+    """把还缺清单的候选排进队列。只写 job 文件，不改 state。"""
     rec = st["scenes"].get(sid) or {}
-    # Freshly fetched file lists are only useful once the scene is re-judged.
-    if rec.get("candidates") and rec.get("status") not in (
+    cands = rec.get("candidates") or []
+    cache = st.get("content") or {}
+    rows = []
+    for c in cands:
+        # 名额每轮重算：先把上一轮的「未筛选」擦掉，否则清单到手了还挂着
+        c.pop("overQuota", None)
+        k = content_key(c)
+        if not k:
+            continue
+        cached = cache.get(k)
+        if cached is not None:
+            if not cached.get("error"):
+                continue
+            # 失败过的：同一轮搜索里不再试（死种、档位都一样）；换了一轮
+            # 搜索（searchedAt 变新）才允许再试一次，资源复活也能自己回来。
+            if not retry and int(cached.get("at") or 0) >= int(rec.get("searchedAt") or 0):
+                continue
+        if magnet_only(c):
+            if not (c.get("magnet") or ""):
+                continue
+            rows.append(("magnet", c))
+        elif (c.get("link") or "").startswith("http"):
+            rows.append(("http", c))
+    # 分数高的先取：预算先花在最可能入选的那几颗上
+    rows.sort(key=lambda r: (-(float(r[1].get("score") or 0)),
+                             -(int(r[1].get("seeders") or 0))))
+    picked, nm = [], 0
+    lim = prefetch_limits(get_rules(st))
+    for kind, c in rows:
+        if len(picked) >= lim["items"] or (kind == "magnet" and nm >= lim["magnets"]):
+            # 名额之外：不排队，但要标出来。以前这里静默跳过，候选就永远停在
+            # 「待确认」里装死，用户也看不出是「没轮到」还是「取不到」。
+            c["overQuota"] = True
+            continue
+        if kind == "magnet":
+            nm += 1
+        picked.append((kind, c))
+    jobs = load_jobs(ctx)
+    now = int(time.time())
+    # 收掉旧账：完成超过 10 分钟的直接丢，队列只留活的和刚跑完的
+    for k in [k for k, v in jobs.items()
+              if v.get("status") != "running"
+              and now - int(v.get("finishedAt") or v.get("createdAt") or 0) > 600]:
+        jobs.pop(k, None)
+    if not picked:
+        jobs.pop(sid, None)
+        save_jobs(ctx, jobs)
+        return {"sid": sid, "total": 0, "done": 0, "status": "done"}
+    items = []
+    for kind, c in picked:
+        items.append({
+            "key": content_key(c),
+            "kind": kind,
+            "link": (c.get("link") or "") if kind == "http" else "",
+            "magnet": (c.get("magnet") or "") if kind == "magnet" else "",
+            "infohash": (c.get("infohash") or magnet_hash(c.get("magnet") or "")
+                         or "").lower(),
+            "title": c.get("title") or "",
+            "status": "pending",
+        })
+    jobs[sid] = {"sid": sid, "createdAt": now, "startedAt": 0,
+                 "total": len(items), "done": 0, "failed": 0,
+                 "status": "running", "mergedAt": 0, "items": items}
+    save_jobs(ctx, jobs)
+    return {"sid": sid, "total": len(items), "done": 0, "status": "running"}
+
+
+def _job_fetch(ctx, it, timeout=8.0, meta=None):
+    """取一颗清单。http 直接下 .torrent；纯磁力交给 qB 解析再导出。"""
+    if it.get("kind") == "magnet":
+        cand = {"magnet": it.get("magnet") or "", "infohash": it.get("infohash") or "",
+                "title": it.get("title") or ""}
+        return fetch_magnet_content(ctx, cand, budget=timeout, meta=meta)
+    raw, _magnet = fetch_torrent(it.get("link") or "", timeout=max(2, int(timeout)))
+    if not raw:
+        if meta is not None:
+            meta["reason"] = "indexer"
+        return None
+    content = content_from_torrent(raw)
+    content["src"] = "prefetch"
+    return content
+
+
+def merge_job(ctx, st, sid, job, jobs):
+    """把 job 里已取到的清单合并进 state，并重判这个场景一次。
+
+    合并是幂等的：只有合并成功、state 落盘之后才写 `merged` 标记，
+    进程在中间被杀掉也只是下一轮再合并一遍同样的内容。
+    """
+    todo = [it for it in job.get("items") or []
+            if it.get("status") == "ok" and not it.get("merged") and it.get("content")]
+    fails = [it for it in job.get("items") or []
+             if it.get("status") == "fail" and not it.get("merged")]
+    if not todo and not fails:
+        return 0
+    cache = st.setdefault("content", {})
+    for it in todo:
+        cache[it["key"]] = it["content"]
+    for it in fails:
+        # 失败也记一笔：同一轮搜索里不再对同一颗死种重复排队；理由留着给前端
+        cache[it["key"]] = {"error": it.get("error") or "prefetch failed",
+                            "reason": it.get("reason") or "no_meta",
+                            "at": int(it.get("at") or time.time()),
+                            "prefetch": "failed"}
+    rec = st["scenes"].get(sid)
+    if rec and rec.get("candidates") and rec.get("status") not in (
             "pushed", "downloaded", "importing", "imported", "ignored"):
         screen_scene(st, sid)
-        out["status"] = rec.get("status")
-        out["screen"] = rec.get("screen")
     save_state(ctx, st)
-    return out
+    for it in todo + fails:
+        it["merged"] = True
+    job["mergedAt"] = int(time.time())
+    save_jobs(ctx, jobs)
+    return len(todo)
 
 
-def prefetch_scene(ctx, st, sid, budget=20, retry=False):
+def run_prefetch_jobs(ctx, st, left=None):
+    """一个 tick 能取多少取多少；每颗都先落 job 文件，不写 state。"""
+    left = left or (lambda: 1.0)
+    jobs = load_jobs(ctx)
+    if not jobs:
+        return []
+    acts = []
+    lim = prefetch_limits(get_rules(st))
+    for sid in [s for s, j in jobs.items() if j.get("status") == "running"]:
+        job = jobs[sid]
+        rec = st["scenes"].get(sid)
+        if not rec:
+            job["status"] = "done"
+            job["finishedAt"] = int(time.time())
+            save_jobs(ctx, jobs)
+            continue
+        if not job.get("startedAt"):
+            job["startedAt"] = int(time.time())
+        over = time.time() - int(job["startedAt"]) > lim["budget"]
+        for it in job.get("items") or []:
+            if it.get("status") != "pending":
+                continue
+            if over or left() < lim["itemTimeout"] + 2:
+                break
+            err, meta = "", {}
+            try:
+                content = _job_fetch(ctx, it, timeout=lim["itemTimeout"], meta=meta)
+            except HashBusy:
+                # 同一颗正在被推送占着：不算失败、不记 6 小时，下一轮再试
+                job["waiting"] = it.get("infohash") or ""
+                save_jobs(ctx, jobs)
+                break
+            except Exception as e:
+                content, err = None, _safe_text(str(e))[:120]
+            it.pop("waiting", None)
+            it["at"] = int(time.time())
+            if content:
+                it["status"], it["content"] = "ok", content
+                job["done"] = int(job.get("done") or 0) + 1
+            else:
+                it["status"] = "fail"
+                it["reason"] = meta.get("reason") or ("error" if err else "no_meta")
+                it["error"] = err or it["reason"]
+                job["failed"] = int(job.get("failed") or 0) + 1
+            save_jobs(ctx, jobs)
+        if over:
+            # 单场景预算用完：剩下的收尾成 defer（不记失败、不进 6 小时缓存），
+            # 下一轮搜索会重新入队，否则 job 永远停在 running 挡着推送门禁。
+            deferred = 0
+            for it in job.get("items") or []:
+                if it.get("status") == "pending":
+                    it["status"], it["error"] = "defer", "budget"
+                    deferred += 1
+            if deferred:
+                save_jobs(ctx, jobs)
+        if all(i.get("status") != "pending" for i in (job.get("items") or [])):
+            job["status"] = "done"
+            job.pop("waiting", None)
+            job["finishedAt"] = int(time.time())
+            save_jobs(ctx, jobs)
+        merged = merge_job(ctx, st, sid, job, jobs)
+        if merged:
+            acts.append("lists:%s:%d" % (sid, merged))
+        if job.get("status") == "done":
+            acts.append("lists-done:%s" % sid)
+        if left() < 10:
+            break
+    return acts
+
+
+def _ensure_worker(ctx):
+    """手动操作需要后台帮忙时，临时把守护拉起来；已经活着就复用。"""
+    st = load_state(ctx)
+    if daemon_status(st)["alive"]:
+        return int((st.get("daemon") or {}).get("pid") or 0)
+    try:
+        return start_worker(ctx, st, want=False)
+    except Exception:
+        return 0
+
+
+def do_prefetch_status(ctx):
+    sid = str(ctx.arg("sceneId") or "")
+    jobs = load_jobs(ctx)
+    if sid:
+        return {"ok": True, "job": jobs.get(sid),
+                "pending": prefetch_pending(ctx)}
+    return {"ok": True, "jobs": jobs, "pending": prefetch_pending(ctx)}
+
+
+def do_prefetch(ctx):
+    """「补清单」按钮：排进队列并拉起后台，结果由 tick 合并。
+
+    以前这里同步取，一圈 10 秒、要前端反复调；现在队列化后页面只轮询进度，
+    关掉页面也不影响取清单。
+    """
+    st = load_state(ctx)
+    sid = str(ctx.arg("sceneId"))
+    if str(ctx.arg("sync") or "").strip().lower() in ("1", "true", "yes"):
+        # 试运行（规则预检）要立刻拿清单，不能等队列：走老的同步路径
+        out = prefetch_scene(ctx, st, sid,
+                             float(ctx.arg("budget") or 20),
+                             retry=bool(ctx.arg("force")), magnets=MAGNET_PREFETCH)
+        rec = st["scenes"].get(sid) or {}
+        if rec.get("candidates") and rec.get("status") not in (
+                "pushed", "downloaded", "importing", "imported", "ignored"):
+            screen_scene(st, sid)
+            out["status"] = rec.get("status")
+        save_state(ctx, st)
+        return out
+    job = enqueue_prefetch(ctx, st, sid, retry=bool(ctx.arg("force")))
+    save_state(ctx, st)
+    if job.get("total"):
+        _ensure_worker(ctx)
+    rec = st["scenes"].get(sid) or {}
+    return {"ok": True, "pending": job.get("total") or 0, "fetched": 0,
+            "job": job, "status": rec.get("status") or ""}
+
+
+def prefetch_scene(ctx, st, sid, budget=20, retry=False, magnets=0):
     """Pull .torrent files and cache their file lists. Bounded by a time budget
-    so one slow indexer cannot push the operation past the proxy timeout."""
+    so one slow indexer cannot push the operation past the proxy timeout.
+
+    `magnets` > 0 also resolves magnet-only candidates: qB parses the magnet,
+    the .torrent is exported and kept, the task is deleted. Those candidates
+    get a file list *before* the push, so the content rules and the two ranking
+    preferences apply to them like any torrent.
+    """
     rec = st["scenes"].get(sid) or {}
     cands = rec.get("candidates") or []
     cache = st.setdefault("content", {})
@@ -3680,17 +4466,18 @@ def prefetch_scene(ctx, st, sid, budget=20, retry=False):
               if now - int(v.get("at") or 0)
               > (ERROR_TTL if v.get("error") else CONTENT_TTL)]:
         cache.pop(k, None)
+    prune_torrents(ctx, now)
     deadline = time.time() + budget
     fetched = 0
     for c in cands:
         k = content_key(c)
-        if not k:
+        if not k or magnet_only(c):
+            # 磁力走下面那条；也不要在这里写占位，否则以后永远读不到清单
             continue
         cached = cache.get(k)
         if cached is not None and not (retry and cached.get("error")):
             continue
         if not c.get("link"):
-            cache[k] = {"magnet": True, "at": now}
             continue
         left = deadline - time.time()
         if left < 3:
@@ -3707,6 +4494,31 @@ def prefetch_scene(ctx, st, sid, budget=20, retry=False):
         # everything fetched so far would be thrown away.
         save_state(ctx, st)
         fetched += 1
+    if magnets:
+        todo = sorted([c for c in cands
+                       if magnet_only(c) and content_key(c)
+                       and content_key(c) not in cache],
+                      key=lambda c: -(c.get("score") or 0))[:max(1, min(int(magnets), MAGNET_PREFETCH_MAX))]
+        for c in todo:
+            left = deadline - time.time()
+            if left < 4:
+                break
+            k = content_key(c)
+            try:
+                ok = prefetch_magnet(ctx, st, c, budget=min(8.0, left - 1))
+            except Exception as e:
+                ok = False
+                cache[k] = {"error": _safe_text(str(e))[:200], "at": now,
+                            "prefetch": "failed"}
+            if ok:
+                fetched += 1
+            elif k not in cache:
+                # 失败也要记一笔，否则每次搜索都重试同一颗死种
+                cache[k] = {"error": "prefetch failed", "at": now,
+                            "prefetch": "failed"}
+            save_state(ctx, st)
+            if not ok:
+                continue
     pending = sum(1 for c in cands if content_key(c) and content_key(c) not in cache)
     return {"sceneId": sid, "fetched": fetched, "cached": len(cache), "pending": pending}
 
@@ -3731,10 +4543,13 @@ def do_eval_rules(ctx):
             pending += 1
         for i, r in enumerate(parsed):
             counter[i][eval_rule(r, c, content)] += 1
-        verdict, failed = eval_candidate(c, content, parsed)
+        verdict, failed, _unknown = candidate_verdict(c, content, parsed)
         c["verdict"] = verdict
         if verdict == "fail":
             outcome = "reject"
+        elif verdict == "pending":
+            # 磁力：推完当场复核，试算按「会推」算
+            outcome = "verify"
         elif verdict == "unknown":
             outcome = {"allow": "pass", "reject": "reject"}.get(policy, "ask")
         else:
@@ -3774,7 +4589,7 @@ def do_push(ctx):
     return out
 
 
-def push_scene(ctx, st, sid, idx, file_index=""):
+def push_scene(ctx, st, sid, idx, file_index="", lock_wait=None):
     if pipeline_kind(ctx.config()) == "whisparr":
         return whisparr_push_scene(ctx, st, sid)
     cfg = ctx.config()
@@ -3792,17 +4607,23 @@ def push_scene(ctx, st, sid, idx, file_index=""):
     # magnet 的 http 代理地址（Prowlarr 3 对纯磁力索引器就是这样）。按
     # 种子 → 链接 → 磁力的顺序试，任何一步拿到结果就停。
     torrent_bytes, magnet = None, None
+    # 预取留下的 .torrent：这颗磁力已经解析过，直接上传，不用第二次等元数据
+    cached_raw = load_torrent(ctx, (cand.get("infohash")
+                                   or magnet_hash(cand.get("magnet") or "") or "").lower())
+    if cached_raw:
+        torrent_bytes = cached_raw
     fallback_magnet = cand.get("magnet") or ""
     if fallback_magnet and not magnet_hash(fallback_magnet):
         fallback_magnet = ""          # 拿不到 hash 的「磁力」qB 也加不进去
-    pending = [u for u in (cand.get("link") or "", cand.get("magnet") or "")
-               if u and not is_magnet(u)]
+    pending = [] if torrent_bytes else [
+        u for u in (cand.get("link") or "", cand.get("magnet") or "")
+        if u and not is_magnet(u)]
     for url in pending:
         try:
             torrent_bytes, magnet = fetch_torrent(url)
         except RuntimeError:
             if fallback_magnet:
-                break                 # 有真磁力兜底，别为了一个 500 直接失败
+                break                 # 手里有磁力了，别为了一个 500 直接失败
             raise
         if torrent_bytes or magnet:
             break
@@ -3821,32 +4642,53 @@ def push_scene(ctx, st, sid, idx, file_index=""):
         qb.ensure_category(category)
     rules = get_rules(st)
     kept = []
-    if torrent_bytes:
-        # The .torrent carries its own file list, so the pick is decided before
-        # the task exists and handed to the downloader in one go.
-        info = torrent_stats(torrent_bytes)
-        entries = [(f["path"], int(f["size"])) for f in info["files"]]
-        if not entries:
-            raise RuntimeError(t_(ctx, "种子没有文件列表", "Torrent has no file list"))
-        kept, note = [], ""
-        manual = (next((e for i, e in enumerate(entries) if str(i) == file_index), None)
-                  if file_index.isdigit() else None)
-        if manual:
-            kept, note = [manual], "manual"
+    lock_hash = (cand.get("infohash") or magnet_hash(cand.get("magnet") or "")
+                 or (torrent_infohash(torrent_bytes) if torrent_bytes else ""))
+    lock = acquire_hash_lock(
+        ctx, lock_hash, wait=HASH_LOCK_PUSH_WAIT if lock_wait is None else lock_wait)
+    if lock_hash and not lock:
+        raise RuntimeError(t_(ctx, "这颗资源还在取清单，稍后再推",
+                              "This torrent is still being prefetched; retry in a moment"))
+    # 这个 hash 在下载器里本来就有任务 = 用户自己的（或别的插件推的）。复核失败
+    # 时只能删自己建的那一条，否则会把用户正在下的东西连文件一起删掉。
+    owned = True
+    if lock_hash:
+        try:
+            owned = not bool(qb.info([lock_hash]))
+        except Exception:
+            owned = True
+    try:
+        if torrent_bytes:
+            # The .torrent carries its own file list, so the pick is decided before
+            # the task exists and handed to the downloader in one go.
+            info = torrent_stats(torrent_bytes)
+            entries = [(f["path"], int(f["size"])) for f in info["files"]]
+            if not entries:
+                raise RuntimeError(t_(ctx, "种子没有文件列表", "Torrent has no file list"))
+            kept, note = [], ""
+            manual = (next((e for i, e in enumerate(entries) if str(i) == file_index), None)
+                      if file_index.isdigit() else None)
+            if manual:
+                kept, note = [manual], "manual"
+            else:
+                kept, meta = pick_files(entries, rules)
+                note = meta["note"]
+            names = {n for n, _ in kept}
+            selected = [i for i, (p, _) in enumerate(entries) if p in names]
+            h = qb.add_torrent(torrent_bytes, cand["title"], savepath, category,
+                               tags, stopped=True, selected=selected)
+            picked = (kept[0][0] if len(kept) == 1 else
+                      ("all" if not kept else f"{len(kept)} files"))
+            picked_size = sum(n for _, n in kept)
+            if hasattr(qb, "_ensure_running"):
+                qb._ensure_running(h)
+            else:
+                qb.start(h)
         else:
-            kept, meta = pick_files(entries, rules)
-            note = meta["note"]
-        names = {n for n, _ in kept}
-        selected = [i for i, (p, _) in enumerate(entries) if p in names]
-        h = qb.add_torrent(torrent_bytes, cand["title"], savepath, category,
-                           tags, stopped=True, selected=selected)
-        picked = (kept[0][0] if len(kept) == 1 else
-                  ("all" if not kept else f"{len(kept)} files"))
-        picked_size = sum(n for _, n in kept)
-        qb.start(h)
-    else:
-        h = qb.add_magnet(magnet, savepath, tags, category=category)
-        picked, picked_size, note = "magnet", 0, ""
+            h = qb.add_magnet(magnet, savepath, tags, category=category)
+            picked, picked_size, note = "magnet", 0, ""
+    finally:
+        release_hash_lock(lock)
 
     rec["chosen"] = {
         "hash": h,
@@ -3857,6 +4699,8 @@ def push_scene(ctx, st, sid, idx, file_index=""):
         # 列表，取更保守的一档）并记进 chosen，下载页直接沿用，不再重判
         "resolution": torrent_resolution(cand, [n for n, _ in kept] or None),
         "magnet": bool(magnet and not torrent_bytes),
+        # 这条任务是不是本次推送建的：false = 下载器里本来就有，删不得
+        "owned": bool(owned),
         "picked": picked,
         "pickedNote": note,
         "savePath": savepath,
@@ -3866,7 +4710,23 @@ def push_scene(ctx, st, sid, idx, file_index=""):
     # A manual push resumes automation for this scene.
     rec.pop("holdAt", None)
     rec.pop("error", None)
-    return {"ok": True, "hash": h, "picked": picked, "sceneId": sid}
+    rec.pop("rejected", None)
+    # 这一轮补取到此为止，下次重新计
+    rec.pop("topup", None)
+    rec.pop("holdReason", None)
+    out = {"ok": True, "hash": h, "picked": picked, "sceneId": sid}
+    if rec["chosen"]["magnet"]:
+        # 磁力的清单只有推完才有：就地取一次再判，命中落选规则就当场撤回。
+        # 这时种子还没开始写盘（实测清单 1-2 秒到手，downloaded 仍是 0）。
+        parsed, _ = parse_rules(get_rules(st)["text"])
+        verdict = _verify_magnet(ctx, st, sid, rec, cand, qb, get_rules(st), parsed)
+        out["verify"] = verdict
+        if verdict == "fail":
+            out["ok"] = False
+            out["rejected"] = rec.get("rejected") or {}
+        else:
+            out["picked"] = (rec.get("chosen") or {}).get("picked") or picked
+    return out
 
 
 def _wait_files(qb, h, timeout=15):
@@ -3882,6 +4742,97 @@ def _wait_files(qb, h, timeout=15):
             return fs
         time.sleep(0.4)
     return []
+
+
+def _verify_magnet(ctx, st, sid, rec, cand, qb, rules, parsed, timeout=8):
+    """磁力推完就地取清单，把「推前判不了」的文件类规则补判一次。
+
+    返回 `pass` / `fail` / `pending`：
+
+    - `pass`：清单到手且全过。顺手把「只下正片」的文件优先级也下发一次——
+      磁力推送前没有清单，这一步以前只能整包全下。
+    - `fail`：命中落选规则。删掉下载器里这一颗（只删下载目录，库目录不归这里
+      管），退回「待推送」并锁住场景：用户要的是「他自己重选」，不是自动化换
+      下一个候选接着推。
+    - `pending`：元数据还没到（刚发布的冷种）。留给进度轮询补判，见
+      `collect_progress`。
+    """
+    chosen = rec.get("chosen") or {}
+    h = (chosen.get("hash") or "").lower()
+    if not h or not cand:
+        return "pending"
+    fs = _wait_files(qb, h, timeout=timeout)
+    if not fs:
+        chosen["verify"] = "pending"
+        return "pending"
+    rows = [(str(f.get("name") or ""), int(f.get("size") or 0)) for f in fs]
+    content = content_from_files(rows)
+    # 存进缓存：这颗种子以后不用再去索引器取一遍，详情页也能画出清单
+    st.setdefault("content", {})[content_key(cand)] = content
+    now = int(time.time())
+    failed = []
+    for r in parsed:
+        # 标题 / 索引器 / 分辨率推前已经判过，重判不会改变结论本身，只补判依赖
+        # 文件清单的那几条（含 anytext：拉黑词往往就藏在文件名里）。
+        if r["field"] not in CONTENT_FIELDS and r["field"] != "anytext":
+            continue
+        if eval_rule(r, cand, content) == "fail":
+            failed.append(r["text"])
+    cand["hasContent"] = True
+    # 排序（后缀 / 站址文件两条偏好）只在推送前算一次，这里不重算：磁力推前
+    # 没有清单，本来就吃不到这两档加分，复核阶段也不补救（用户 2026-12-04 口径：
+    # 偏好只服务「推哪一条」，复核只服务「要不要撤回」）。
+    cand["tag"] = cand_suffix(cand, content, rules)   # 只用于徽章，跟加分无关
+    cand["isMagnet"] = cand_is_magnet(cand, content)
+    if failed:
+        cand["verdict"] = "fail"
+        cand["failed"] = failed
+        rec["rejected"] = {
+            "hash": h,
+            "rules": list(failed),
+            "at": now,
+            "title": chosen.get("title") or cand.get("title") or "",
+            "indexer": chosen.get("indexer") or cand.get("indexer") or "",
+        }
+        # 只删自己建的那一条：同 hash 本来就在下载器里的，是用户自己的任务
+        # （或别的插件推的），撤回候选就够了，不能连文件一起删（K51）。
+        owned = chosen.get("owned")
+        if owned is None:
+            owned = True
+        if owned:
+            try:
+                qb.delete(h, delete_files=True)
+            except Exception as e:
+                rec["rejected"]["deleteError"] = _safe_text(str(e))[:120]
+        else:
+            rec["rejected"]["kept"] = True
+        rec.pop("chosen", None)
+        rec.pop("pushedAt", None)
+        rec["status"] = "matched"
+        # 落选就搁置这一场：等新资源或用户手动处理，别让自动化反复推同一颗。
+        rec["holdAt"] = now
+        rec.pop("error", None)
+        return "fail"
+    cand["verdict"] = "pass"
+    cand.pop("failed", None)
+    kept, meta = pick_files(rows, rules)
+    keep = {p for p, _ in kept}
+    skip = [int(f.get("index") or 0) for f in fs if str(f.get("name") or "") not in keep]
+    try:
+        qb.set_prio(h, skip, 0)
+    except Exception as e:
+        chosen["prioError"] = _safe_text(str(e))[:120]
+    chosen.update({
+        "verify": "pass",
+        "verifiedAt": now,
+        "magnet": True,
+        "picked": (kept[0][0] if len(kept) == 1
+                   else ("all" if not kept else f"{len(kept)} files")),
+        "pickedNote": meta.get("note") or "",
+        "size": sum(n for _, n in kept) or chosen.get("size") or 0,
+        "resolution": torrent_resolution(cand, [p for p, _ in kept] or None),
+    })
+    return "pass"
 
 
 # ─── 进度 ────────────────────────────────────────────────────────────────
@@ -3995,6 +4946,7 @@ def collect_progress(ctx, st):
     rows_all = _pushed_rows(st)
     hashes = [h for _, h, rec in rows_all if rec.get("status") != "imported"]
     live, err, ver = {}, "", ""
+    qb = None
     try:
         qb = make_downloader(ctx.config())
         ver = qb.login()
@@ -4005,12 +4957,32 @@ def collect_progress(ctx, st):
         err = _safe_text(str(e))[:200]
     changed = 0
     rows = []
+    verify_rules = None
     for sid, rec in st["scenes"].items():
         chosen = rec.get("chosen") or {}
         h = (chosen.get("hash") or "").lower()
         if not h or rec.get("status") == "ignored":
             continue
         status = rec.get("status")
+        # 磁力推送时元数据没赶上（冷种），到这里补判：清单到手就按规则再筛一遍，
+        # 命中就撤回待推送。放在进度轮询里而不是只靠守护进程，是因为这个函数
+        # 前端每次刷新都会调，没有守护进程也能收敛。
+        if status == "pushed" and chosen.get("magnet") \
+                and chosen.get("verify") != "pass" and qb is not None:
+            if verify_rules is None:
+                verify_rules = get_rules(st)
+            cand_v = next((c for c in (rec.get("candidates") or [])
+                           if (c.get("title") or "") == (chosen.get("title") or "")), None)
+            had = chosen.get("verify")
+            verdict = _verify_magnet(ctx, st, sid, rec, cand_v, qb, verify_rules,
+                                     parse_rules(verify_rules["text"])[0], timeout=4)
+            # 仍pending 就不写盘：这里每次刷新都会跑，确保状态没变时别制造噪音。
+            # pass / fail 都改了场景，必须落盘，否则下一轮又从磁盘读到 pending。
+            if verdict != "pending" or had != "pending":
+                changed += 1
+            if verdict == "fail":
+                continue
+            chosen = rec.get("chosen") or {}
         if status == "imported":
             rows.append({
                 "sceneId": sid, "code": rec.get("code") or "", "hash": h,
@@ -4041,6 +5013,8 @@ def collect_progress(ctx, st):
         # `moving` is busy: the file is still being relocated by qB itself.
         if ready and status == "pushed":
             rec["status"] = "downloaded"
+            # 已经下载完，预取的 .torrent 不再有用途（用户口径：下载完成即删）
+            drop_scene_torrents(ctx, rec)
             # 进入「待入库」的时间：只记第一次检测到完成的那一刻，之后不再改
             rec["readyAt"] = int(time.time())
             rec.pop("importFails", None)
@@ -4061,6 +5035,8 @@ def collect_progress(ctx, st):
             "seeders": t.get("num_complete") or 0,
             "ready": ready,
             "status": rec.get("status"),
+            # 磁力推送后还在等清单：下载页要能说「复核中」而不是「正在下」
+            "verify": chosen.get("verify") or "",
             # 失败标记也要带上：种子还在下载器里就是一个活的 ready 行，缺了这三个
             # 字段前端只能把它当「待入库」，「入库失败」整组和「移除入库失败」永远
             # 点不亮（Whisparr 那条分支一直带着，qB 这条漏了）
@@ -4634,7 +5610,10 @@ def do_tick(ctx):
     sync_pipeline(ctx, st)
     ctrl = get_control(st)
     src = str(ctx.arg("source", "page") or "page").strip().lower()
-    idle = not any((ctrl["autoSearch"], ctrl["autoPush"], ctrl["autoImport"]))
+    # 取清单队列也算「有事做」：手动搜索临时拉起的 worker 不能因为三个自动化
+    # 开关全关就立刻空转退出（K48）。
+    busy_prefetch = prefetch_pending(ctx)
+    idle = not any((ctrl["autoSearch"], ctrl["autoPush"], ctrl["autoImport"])) and not busy_prefetch
     if idle:
         return {"ok": True, "idle": True, "actions": [],
                 "daemon": daemon_status(st), "control": ctrl}
@@ -4677,6 +5656,15 @@ def run_tick(ctx, st, ctrl, src):
     except Exception as e:
         actions.append("qb!:" + _safe_text(str(e))[:80])
 
+    # 2.5 取清单队列（K48）。放在 import / push 之前：推送不能对着半份清单
+    #     做决定。每颗结果先落 job 文件，合并时才写 state 并重判一次。
+    try:
+        acts = run_prefetch_jobs(ctx, st, left)
+        if acts:
+            actions.extend(acts)
+    except Exception as e:
+        actions.append("lists!:" + _safe_text(str(e))[:80])
+
     # 3. import
     if ctrl["autoImport"]:
         for sid in [s for s, r in st["scenes"].items()
@@ -4709,6 +5697,9 @@ def run_tick(ctx, st, ctrl, src):
     for sid, rec in list(st["scenes"].items()):
         if rec.get("status") != "low_confidence":
             continue
+        if job_running(ctx, sid):
+            # 已经排进取清单队列：别再同步取一遍，两边会抢 qB 和 state
+            continue
         if not needs_content(rec, parsed, cache):
             continue
         if left() < 22:
@@ -4732,11 +5723,32 @@ def run_tick(ctx, st, ctrl, src):
                 # The user removed this torrent by hand; do not put it back.
                 continue
             if not _scene_exists(ctx, sid):
+                drop_scene_torrents(ctx, rec)
                 st["scenes"].pop(sid, None)
+                continue
+            # 清单还在取：现在选出来的「最佳」只是半份清单的结果，等队列跑完
+            if job_running(ctx, sid):
                 continue
             idx = auto_push_pick(rec.get("candidates") or [], cache, parsed, rules["unknown"])
             if idx is None:
-                continue
+                # 没有「有清单且全过」的候选：开了补取就先补一批，补到清单当场
+                # 重选一次，不必等下一个 tick；补不到由 topup 自己搁置。
+                if not topup_on(rules):
+                    continue
+                try:
+                    act = topup_step(ctx, st, sid, rules, left=left)
+                except Exception as e:
+                    rec["error"] = t_(ctx, "补取清单失败：", "topup failed: ") + _safe_text(str(e))[:180]
+                    act = "topup!:" + sid
+                if act:
+                    actions.append(act)
+                save_state(ctx, st)
+                if act.startswith("topup:hold:"):
+                    continue
+                idx = auto_push_pick(rec.get("candidates") or [], cache, parsed,
+                                     rules["unknown"])
+                if idx is None:
+                    continue
             cand = rec["candidates"][idx]
             ok, reason = gate(st, int(cand.get("size") or 0))
             if not ok:
@@ -4772,11 +5784,14 @@ def run_tick(ctx, st, ctrl, src):
             rec = st["scenes"][sid]
             if not _scene_exists(ctx, sid):
                 # Deleted between captures: stop searching a scene that is gone.
+                drop_scene_torrents(ctx, rec)
                 st["scenes"].pop(sid, None)
                 save_state(ctx, st)
                 continue
             try:
                 search_scene(ctx, st, sid, paced=True)
+                # 自动搜索也一样走队列：清单在后台取，搜索本身保持即时
+                enqueue_prefetch(ctx, st, sid)
                 actions.append("search:%s:%s" % (sid, rec.get("status")))
             except Exception as e:
                 rec["error"] = t_(ctx, "搜索失败：", "search failed: ") + _safe_text(str(e))[:180]
@@ -4804,20 +5819,139 @@ def run_tick(ctx, st, ctrl, src):
 def auto_push_pick(cands, cache, parsed, policy):
     """Index of the best candidate the rules let through without asking.
 
-    Unknown stays unpushable unless the policy is `allow`: an automatic push of
-    something nobody could judge is exactly what the ask policy exists to stop.
+    K51 起只收 `pass`：没清单（pending）和判不了（unknown）的一律不自动推。
+    推一颗判不了的，等于拿「推了再删」去补信息缺口；这类候选交给 topup_step
+    先补清单，补不到就搁置留手动。
     """
     best_i, best_key = None, None
     for i, c in enumerate(cands):
-        verdict, _ = eval_candidate(c, cache.get(content_key(c)), parsed)
-        if verdict == "fail":
-            continue
-        if verdict == "unknown" and policy != "allow":
+        verdict, _failed, _ = candidate_verdict(c, cache.get(content_key(c)), parsed)
+        if verdict != "pass":
             continue
         key = (c.get("score") or 0, c.get("seeders") or 0)
         if best_key is None or key > best_key:
             best_i, best_key = i, key
     return best_i
+
+
+# ─── 磁力补取（K51）─────────────────────────────────────────────────────
+# 推之前的最后一道：还没清单的候选（磁力推前没有、名额外、预算耗尽、死种
+# 重试）按名次补取 N 颗。只读 export，不建任务、不删任务，零副作用；
+# 补到就重判并当场推送，补不到就搁置场景、留手动（推了必然要二次删除）。
+
+TOPUP_TRIES = 2                 # 同一颗最多补两轮，之后不再花预算
+
+
+def topup_on(rules):
+    return bool((rules or {}).get("fallbackVerify"))
+
+
+def topup_round(rec, rules):
+    """本轮补取状态：换搜索轮次清零；每轮颗数受「取清单强度」的天花板限制。"""
+    lim = prefetch_limits(rules)
+    per = min(_clamp_int((rules or {}).get("fallbackCount"), 2, 1, 5),
+              max(1, int(lim.get("magnets") or 1)))
+    tp = rec.get("topup") or {}
+    rid = str(int(rec.get("searchedAt") or 0))
+    if tp.get("round") != rid:
+        tp = {"round": rid, "fails": {}, "runs": 0, "at": 0, "why": ""}
+        rec["topup"] = tp
+    tp["per"] = per
+    tp["timeout"] = float(lim.get("itemTimeout") or 8)
+    return tp
+
+
+def topup_rank(rec, cache, parsed, fails):
+    """按「最佳」口径排好、还没清单的候选；补过两轮的排到最后不再取。"""
+    out = []
+    for i, c in enumerate(rec.get("candidates") or []):
+        k = content_key(c)
+        if not k or cache.get(k):
+            continue
+        if not (c.get("magnet") or (c.get("link") or "").startswith("http")):
+            continue
+        h = (c.get("infohash") or magnet_hash(c.get("magnet") or "") or "").lower()
+        if int(fails.get(h) or 0) >= TOPUP_TRIES:
+            continue
+        verdict = candidate_verdict(c, None, parsed)[0]
+        if verdict in ("pass", "fail"):
+            continue
+        out.append((float(c.get("score") or 0), int(c.get("seeders") or 0),
+                    str(c.get("indexer") or ""), i))
+    out.sort(key=lambda r: (-r[0], -r[1], r[2]))
+    return [r[3] for r in out]
+
+
+def _topup_hold(rec, tp, why=""):
+    """补不到清单：搁置等手动。不锁死——换搜索结果会自动解除，手动随时能推。"""
+    now = int(time.time())
+    tp["at"] = now
+    tp["why"] = why or tp.get("why") or "no_meta"
+    rec["status"] = "matched"
+    rec.pop("chosen", None)
+    rec.pop("pushedAt", None)
+    rec.pop("error", None)
+    rec["holdAt"] = now
+    rec["holdReason"] = "no_content"
+
+
+def topup_step(ctx, st, sid, rules, left=None):
+    """给一个场景补取一批清单。返回动作码给守护日志。"""
+    rec = st["scenes"].get(sid) or {}
+    tp = topup_round(rec, rules)
+    cache = st.setdefault("content", {})
+    parsed, _ = parse_rules(rules["text"])
+    fails = tp.setdefault("fails", {})
+    todo = topup_rank(rec, cache, parsed, fails)[:max(1, int(tp.get("per") or 1))]
+    if not todo:
+        # 能试的都试过了（两次）：别装作还在跑，交给手动
+        _topup_hold(rec, tp)
+        return "topup:hold:" + sid
+    got, why = 0, ""
+    for idx in todo:
+        cand = (rec.get("candidates") or [])[idx]
+        h = (cand.get("infohash") or magnet_hash(cand.get("magnet") or "") or "").lower()
+        if left is not None and left() < float(tp.get("timeout") or 8) + 6:
+            break
+        meta, content = {}, None
+        try:
+            if magnet_only(cand):
+                content = fetch_magnet_content(ctx, cand, budget=tp["timeout"], meta=meta)
+            else:
+                raw, _m = fetch_torrent(cand.get("link") or "",
+                                        timeout=max(2, int(tp.get("timeout") or 8)))
+                if raw:
+                    content = content_from_torrent(raw)
+                    content["src"] = "prefetch"
+                else:
+                    meta["reason"] = "indexer"
+        except HashBusy:
+            # 这颗正被推送占着：不算失败，下一轮再看
+            continue
+        except Exception as e:
+            meta["reason"] = meta.get("reason") or "error"
+            cand["prefetchError"] = _safe_text(str(e))[:120]
+        tp["at"] = int(time.time())
+        if content:
+            cache[content_key(cand)] = content
+            cand["prefetched"] = True
+            cand.pop("overQuota", None)
+            fails.pop(h, None)
+            got += 1
+        else:
+            why = meta.get("reason") or "no_meta"
+            fails[h] = int(fails.get(h) or 0) + 1
+        save_state(ctx, st)
+    tp["runs"] = int(tp.get("runs") or 0) + 1
+    if got:
+        screen_scene(st, sid)
+        save_state(ctx, st)
+        return "topup:ok:%s:%d" % (sid, got)
+    tp["why"] = why or tp.get("why") or "no_meta"
+    if not topup_rank(rec, cache, parsed, fails):
+        _topup_hold(rec, tp, tp["why"])
+        return "topup:hold:" + sid
+    return "topup:miss:" + sid
 
 
 def needs_content(rec, parsed, cache):
@@ -4846,8 +5980,9 @@ def next_search_target(st):
             # release that shows up a month later is still caught.
             at = next_search_at(rec)
         elif status == "low_confidence":
-            # Candidates exist but nothing could be judged (magnet-only, or no
-            # file list). Re-check once a day: new releases do keep appearing.
+            # Candidates exist but none passed on what we can judge yet (some
+            # field is still unknown). Re-check once a day: new releases do keep
+            # appearing. Magnets do not land here -- they go out and get checked.
             at = int(rec.get("searchedAt") or 0) + BACKOFF[-1] + scene_jitter(rec)
         else:
             continue
@@ -4892,7 +6027,9 @@ def resolve_apikey(ctx):
     return ""
 
 
-def start_worker(ctx, st):
+def start_worker(ctx, st, want=True):
+    """`want` False = 只为这一批任务临时拉起：队列跑完、空闲 30 分钟后自己退，
+    不会因为「想要守护」标记在下次开页面时又复活。"""
     conn = {"scheme": ctx.scheme, "host": ctx.host, "port": ctx.port,
             "apikey": resolve_apikey(ctx)}
     script = os.path.join(ctx.plugin_dir, WORKER_SCRIPT)
@@ -4915,13 +6052,14 @@ def start_worker(ctx, st):
     d = st.setdefault("daemon", {})
     d["pid"] = proc.pid
     d["startedAt"] = started
-    set_want(ctx, True)
     # `stopping` is deliberately left alone: the outgoing worker only sees it
     # while its own pid is still in state, and it clears the block on exit.
     # Backdated so only a heartbeat written by the worker itself can pass the
     # check below.
     d["lastTick"] = started - 5
     d["lastAction"] = "starting"
+    if want:
+        set_want(ctx, True)
     save_state(ctx, st)
 
     # A detached child that dies at once (missing module, dead API key) would
@@ -5102,6 +6240,8 @@ def collect_progress_whisparr(ctx, st):
         ready = progress >= 0.999 and state not in QB_BUSY_STATES
         if ready and status == "pushed":
             rec["status"] = "downloaded"
+            # 已经下载完，预取的 .torrent 不再有用途（用户口径：下载完成即删）
+            drop_scene_torrents(ctx, rec)
             # 进入「待入库」的时间：只记第一次检测到完成的那一刻，之后不再改
             rec["readyAt"] = int(time.time())
             rec.pop("importFails", None)
@@ -5335,6 +6475,7 @@ def run_tick_whisparr(ctx, st, ctrl, src):
             if rec.get("holdAt"):
                 continue
             if not _scene_exists(ctx, sid):
+                drop_scene_torrents(ctx, rec)
                 st["scenes"].pop(sid, None)
                 continue
             if not whisparr_stash_id(rec):
@@ -5508,6 +6649,7 @@ OPS = {
     "done": do_done,
     "rules": do_rules,
     "prefetch": do_prefetch,
+    "prefetch_status": do_prefetch_status,
     "eval_rules": do_eval_rules,
     "control": do_control,
     "tick": do_tick,

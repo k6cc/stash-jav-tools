@@ -1037,6 +1037,25 @@ select.sb-input option {
    否则会和「标题必须包含」那些输入框差出一截（用户 2026-12-01 指出）。 */
 .sb-pref-input { width: 100%; box-sizing: border-box; }
 .sb-pref-input:disabled { opacity: .55; cursor: default; }
+/* 补取那一行：勾选框在左，每轮颗数贴右；窄屏也不折行（用户 2026-12-04 口径） */
+/* 这两张卡内容行数不一样（左边多一个下拉），拉齐高度，别一大一小 */
+.sb-prefs--even { align-items: stretch; }
+.sb-fb-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; flex-wrap: nowrap; min-width: 0;
+}
+.sb-fb-count {
+  display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
+  font-size: 11px; color: var(--sb-tx3); white-space: nowrap;
+}
+.sb-fb-count.is-off { opacity: .5; }
+.sb-fb-num {
+  width: 46px; padding: 2px 6px; text-align: center;
+  font-size: 12px; -moz-appearance: textfield;
+}
+.sb-fb-num::-webkit-outer-spin-button,
+.sb-fb-num::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.sb-fb-num:disabled { opacity: .55; cursor: default; }
 /* 规则原文单独一块；上下间隔交给 .sb-adv 的 gap 统一。 */
 .sb-extra { display: flex; flex-direction: column; gap: 6px; }
 .sb-extra .sb-field-label { color: var(--sb-tx2); }
@@ -1351,6 +1370,13 @@ select.sb-input option {
   background: rgba(var(--sb-cy-rgb), .08);
 }
 .sb-pick--pf .sb-pick-tag { color: var(--sb-cy); }
+/* 已否决：磁力推完复核没通过、任务已被撤回的那一条。和「最佳选择」同一个壳，
+   换成拒绝色——它占的是 BEST PICK 的位置，但结论相反。 */
+.sb-pick--rej {
+  border-color: rgba(var(--sb-re-rgb), .42);
+  background: rgba(var(--sb-re-rgb), .08);
+}
+.sb-pick--rej .sb-pick-tag { color: var(--sb-re); }
 .sb-pick-n {
   font-size: 12px; font-weight: 700; color: var(--sb-cy);
   font-variant-numeric: tabular-nums; margin-left: auto;

@@ -72,7 +72,10 @@ def main(argv):
                 ctrl = core.get_control(st)
                 busy = any(r.get("status") in ("pushed", "downloaded", "importing")
                            for r in (st.get("scenes") or {}).values())
-                idle = not any((ctrl["autoSearch"], ctrl["autoPush"], ctrl["autoImport"])) and not busy
+                # 取清单队列（K48）也算在飞：手动搜索临时拉起的 worker 不能
+                # 因为三个自动化开关全关就当成空闲退出。
+                idle = (not any((ctrl["autoSearch"], ctrl["autoPush"], ctrl["autoImport"]))
+                        and not busy and not core.prefetch_pending(ctx))
 
                 # Heartbeat before the work: a tick that takes 45s must not make
                 # the page think the worker died.
@@ -106,8 +109,11 @@ def main(argv):
                 idle_since = 0.0
 
             # Sleep in slices: a stop request should land in seconds instead of
-            # waiting out a full 90 s interval.
-            until = time.time() + core.DAEMON_INTERVAL
+            # waiting out a full 90 s interval. With a list queue pending the
+            # gap shrinks, otherwise a 3-minute job would spend most of its
+            # time asleep between ticks.
+            gap = core.PREFETCH_INTERVAL if core.prefetch_pending(ctx) else core.DAEMON_INTERVAL
+            until = time.time() + gap
             while time.time() < until:
                 time.sleep(2)
                 try:

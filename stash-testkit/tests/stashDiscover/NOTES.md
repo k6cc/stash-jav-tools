@@ -26,6 +26,7 @@
 | 改弹窗按钮 / 搜索结果按钮 | `FEATURES.md`「按钮同源」两节 |
 | 改入库流程 | `FEATURES.md`「入库弹窗 + 演员建档四步」+ `verify_add_to_library.py` |
 | 排查「样式不生效 / 被盖住」 | `PITFALLS.md`「CSS 特异性与源码顺序」「布局与尺寸基线」（先搜 `特异性`、`盖住`、`z-index`） |
+| 换主题后令牌不跟 / 弹窗发灰 | 根 `README.md`「主题令牌（跨插件）」→ `page_theme.py` → `theme_tokens.py` → `theme_snapshot.py`；插件侧坑见 `PITFALLS.md`「主题」 |
 | 排查「Stash 那边行为怪」 | `PITFALLS.md`「Stash 宿主机制」「数据与标识」 |
 | 改总览加载态 / 骨架占位 / 模块刷新 | `PITFALLS.md`「布局与尺寸基线」末两条 + `scripts/probe_overview_placeholder.js` |
 | 改分页 / 「到底了」判定 | `PITFALLS.md`「业务逻辑」`count` 两条 + `scripts/probe_tab_paging.js` |

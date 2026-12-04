@@ -176,6 +176,10 @@ python stash_dev.py gql "$(cat /e/Temp/stash-jav-tools/stash-testkit/tests/stash
 # → probe_after_restore.js 对照；改完配置记得 mutation{reloadPlugins}
 ```
 
+## 主题令牌（跨插件）
+
+主题令牌回归不放 `scripts/`：走根目录 `page_theme.py` → `theme_tokens.py` → `theme_snapshot.py`。静态兜底、二次回退、`light-dark()` 与五主题基线见根 `README.md`「主题令牌（跨插件）」，插件侧坑见 `PITFALLS.md`「主题」。
+
 ## 移动端
 
 | 脚本 | 验什么 | 会写数据吗 |

@@ -21,6 +21,7 @@ stash-testkit/
 ├── page_eval.py            # 在已开的 9222 里跑任意 JS 探针（stash_dev.py eval 挂住时的替代）
 ├── page_theme.py           # 打印当前生效主题（名字/变体/底色变量）—— 测主题适配前先跑
 ├── theme_snapshot.py       # 主题令牌 + 角标几何快照/基线 diff（切一次主题存一份）
+├── theme_tokens.py         # 主题令牌契约检查（静态兜底 + 运行时层级）
 ├── shot_clip.py            # 按选择器 clip 截图（只截目标控件，不整页）
 ├── scan_dead_refs.py       # 发版前死引用体检（CSS 类 / CSS 变量 / JS 函数，只报候选）
 ├── bulk_edit.py            # JSON 驱动精确批量替换（每处断言命中次数，命不中整文件不写）
@@ -117,6 +118,18 @@ stash-testkit/
 - **注入到导航栏的元素在页面容器之外**：页面根容器上定义的 CSS 变量在那里取不到（角标会没颜色，只能用固定值或把令牌提到 `:root`）。导航与页面组件树也彼此分离，跨树更新要走自定义事件；数字没变时 `setState` 同值会被 React 跳过，开关类改动需要单独发一次“强制重绘”事件。
 - **Stash 移动端底部导航是页面内的 `fixed` 条，不减视口高度**：`nav.navbar`（z-index 1030、高约 49）压在视口底部，但 `innerHeight` 与 `visualViewport.height` 都不扣它，浮层按视口算出的底边会正好落在它背后（表现为底部按钮只剩上半截、还能点）。做法：遍历 `nav/.navbar`，`position:fixed` 且 `rect.bottom >= innerHeight - 2` 的取最大高度，从可用高度里扣掉；别指望 `env(safe-area-inset-bottom)`，`getComputedStyle` 读到的是原始 token（`parseFloat` 得 NaN）。
 
+### 主题令牌（跨插件）
+
+- **只从 `:root` 生产令牌**：导航角标在页面容器外，设置页自检弹窗与场景/入库弹窗挂在 `body` 下，子树里声明的变量在那里取不到；元素上也不要重声明主题令牌，否则换主题后那一块停在旧值。
+- **采样页面实际渲染出来的颜色**，不读主题变量名、不按主题名写分支。`--fx-bg` 是 Flexoki 的数据快通道（按值识别，不是样式分支）；其余主题一律看计算样式。
+- **`sheet` 是弹窗壳**：采样原生多文字面板后 `over()` 到页底。壳比页底亮且对比度 >1.1 时退回页底，抬升玻璃/半透明专题也走这一条，不再按主题名判断。
+- **层级**：`panel` 必须落在 `sheet` 与 `ui` 之间（按亮度，不假设明暗方向）；`bar` 对 `bg` 对比 <1.05 就退到 `ui`；`ui` 对 `bg` 应在 1.04–3，超出说明表面色采错或派生越界。
+- **主色**：主按钮是亮底深字时从按钮底色反推；`acc` 亮度 <0.09 退橙，`acc-d` 必须存在，`acc-tx` 按白字对比 ≥3 选白/主题文字色，不能拿 `on` 当深色候选。
+- **不要用 `light-dark()` 做 `:root` 兜底**：自定义属性里的 `light-dark()` 按「消费元素」的 `color-scheme` 求值，在导航栏、body 弹窗等跨子树位置会取到另一套。明暗两套由 JS 下写字面值，`color-scheme` 只负责滚动条/checkbox/select 等原生控件。已知债务：`SceneBackfill` 的 `:root` 首帧兜底仍是 `light-dark()`，默认只报 warning，`--strict` 会失败；这是首帧保底，不是新漂移。
+- **`EMIT` 是白名单**：CSS 新增令牌先加进 `EMIT` 和文件头 `:root` 兜底，否则静默透明；`--sx-bg` 是保留基色，`scan_dead_refs.py` 报「未消费」属预期。不要写 `var(--sx-x, fallback)` 第二参数——令牌总会注入，第二参数只会遮住拼错的令牌名。
+- **验证链**：`page_theme.py` 先确认主题身份 → `theme_tokens.py --plugin <name>` 查静态兜底与运行时层级 → `theme_snapshot.py` 存基线/切主题 diff → `scan_dead_refs.py` 查死引用。视觉抽查至少覆盖关注页、总览、最新、场景详情、外部演员、入库预览、入库默认字段、设置页。
+- **五主题基线**（2026-12-04 重构后；`bg / sheet / panel / ui / bar / acc`）：默认 `#202B33 / #192127 / #283640 / #30404D / #283640 / #3991C8`；Refract `#111111 / #111111 / #181818 / #1F1F1F / #1F1F1F / #22C55E`；Flexoki `#100F0F / #100F0F / #282726 / #282726 / #1C1B1A / #879A39`；StashUI `#230F1F / #230F1F / #2C1327 / #34172E / #34172E / #FF3E8A`；Sticky `#0D1520 / #0D1520 / #121A25 / #171E29 / #171E29 / #ECEDEE`。Sticky 的 `acc` 是近白，主按钮白底深字，不是 `--accent` 的占位色。
+
 ### 插件后端
 
 - **op 参数里的布尔 `false` 不能写 `str(args.get(k,"") or "")`**：`False or ""` 得空串，开关变成只能开不能关；按 `is None` 判断参数是否传了。
@@ -154,6 +167,7 @@ stash-testkit/
 | `shot_clip.py` | 导航 → 跑一段 JS 摆状态 → **按选择器 clip 截图**（只截目标控件，不整页；整页截图含封面会被安全审核拦）。自动处理 `position:fixed` 元素的坐标偏移；`--vsize 390x420` 带手机模拟。用法见脚本头 |
 | `page_theme.py` | 只读打印当前生效主题：名字（Flexoki / Sticky / Refract / 默认）、Sticky 的 `sticky-theme-*` 变体、页面与卡片底色、`--accent` / `--primary` / `--fx-bg`、html 与 body 的 class、主题 CSS 地址。**任何主题适配实测前先跑**；`--json` 出机器可读版 |
 | `theme_snapshot.py` | 记忆化主题回归：抓「当前主题 → 令牌（`--sb-*` / `--sx-*`）+ body 下越界探针 + 导航角标几何」写成 JSON，可 `--baseline` 与上一套主题逐项 diff（删令牌/改值才判漂移，新增放行）。切主题本身只能手动，脚本负责把每轮缩成一条命令。**角标默认分支与主题接管分支必须各存一份基线** |
+| `theme_tokens.py` | 主题令牌契约检查：静态查 CSS 引用令牌是否有 `:root` 兜底、是否用 `var(令牌, fallback)` 二次回退、`:root` 是否含 `light-dark()`；运行时查令牌非空，并验 stashDiscover 的 `bg / sheet / panel / ui / bar / acc / acc-tx` 层级与对比度。`--static-only` 不启浏览器，`--strict` 把 warning 当失败；换主题后重跑，五主题每套都过 |
 | `scan_dead_refs.py` | 发版前「死代码」体检，一张表一类：CSS 类有没有 JS 里完全不出现的、CSS 自定义属性有没有零 `var()` 引用的、JS 函数有没有只在定义处出现一次的。**只报候选**：拼接生成的类名（`"ssd-chip--" + kind`）和 IIFE 命名（`(function name(){})()`）必然误报，删前搜前缀确认 |
 | `bulk_edit.py` | 一次改多处文案 / 口径：把「文件 + 旧串 + 新串 + 次数」写进 JSON，脚本按「每处恰好命中 N 次」校验后落盘（UTF-8 无 BOM、保留原换行）。命不中该文件整体不写并报行号；`--dry-run` 先看 |
 | `screenshots/` | 论坛帖配图：起调试 Chrome → 自动登录 → 注入占位符 → 全页截图落 `docs/forum/img/`；场景脚本按 `<插件名>-<视图>.mjs` 命名，用法与占位符规则见 `screenshots/NOTES.md` |

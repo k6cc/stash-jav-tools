@@ -32,6 +32,7 @@
 | 多视口 UI 回归（对齐/列数/换行/横向溢出） | `ui_probe.py` | `python ui_probe.py --path /plugins/SceneBackfill --selector ".sb-check-name" --sizes 345,390,768,860,1024` |
 | **测主题适配前确认当前主题**（名字/变体/底色变量） | `page_theme.py` | `python page_theme.py`（先起 9222；`--path` / `--vsize` 可选，`--json` 出机读版）。主题会在两次实测之间被换掉，别据「取色不对」直接下结论 |
 | **主题回归存基线**（令牌 + 越界探针 + 角标几何，可 diff） | `theme_snapshot.py` | `python theme_snapshot.py --plugin SceneBackfill --out snap-default.json`；换到下一套主题再跑 `--baseline snap-default.json`。判据：令牌被删或值变才算漂移，新增放行 |
+| **主题令牌契约检查**（静态兜底 + 运行时层级/对比度） | `theme_tokens.py` | `python theme_tokens.py --plugin stashDiscover`；`--static-only` 不启浏览器，`--strict` 把 warning 当失败。先 `page_theme.py` 确认主题，每套主题都跑一遍 |
 | 给某个控件/弹窗截图（只截目标，不整页，避封面审核） | `shot_clip.py` | `python shot_clip.py --js prep.js --sel ".ssd-dp-fields-modal" --out E:/Temp/x.png --path /plugins/stashDiscover --vsize 1400x900`（先起 9222） |
 | 发版前查死代码（CSS 类 / CSS 变量 / JS 函数，只报候选） | `scan_dead_refs.py` | `python scan_dead_refs.py --plugin stashDiscover`（拼接类名与 IIFE 命名会误报，删前搜前缀确认） |
 | **多处文案 / 口径批量替换**（含中文，命不中不写） | `bulk_edit.py` | edits.json 写 `[{"file":"SceneBackfill/README.md","old":"旧串","new":"新串","count":1}]` → `python stash-testkit/bulk_edit.py edits.json --dry-run` 看过再真跑 |

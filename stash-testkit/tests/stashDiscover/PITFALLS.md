@@ -261,6 +261,10 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
   跑 `stash-testkit/page_theme.py` 拿到主题名 / `sticky-theme-*` 变体 / 页面与卡片底色，
   写进结论里再判断。主题特征：Flexoki 有 `--fx-bg`；Sticky 有 `--card-bg` 且 html 带
   `sticky-*`；Refract 的 body 带 `stash-liquid-glass`。
+- **主题令牌按契约验，不靠肉眼**：先 `page_theme.py` 确认身份，再跑
+  `python stash-testkit/theme_tokens.py --plugin stashDiscover` 查静态兜底与
+  `sheet / panel / ui / bar / acc` 层级；切主题前后用 `theme_snapshot.py` 存基线 diff。
+  规则与五主题基线见根 `README.md`「主题令牌（跨插件）」。
 - **Sticky 的手写选择器会劫持 `.btn` 里的任何尾随元素**：`> * .btn > span ~ *` 把角标钉到
   `right:0 / top:0`，手机底栏那条 `> .sticky-tab .btn span` 更是直接 `clip:rect(0 0 0 0)`
   压成 1px —— 角标若用 `<span>` 在手机上会整个消失（实测 15×1）。要做角标：元素用 `<b>`，

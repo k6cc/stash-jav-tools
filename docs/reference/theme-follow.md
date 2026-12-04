@@ -180,10 +180,11 @@ re re-d re-tx gr gr-tx
 ## 怎么验证
 
 1. 先确认当前主题：`python stash-testkit/page_theme.py`。主题会在两次实测之间被用户换掉，「取色不对」有一半是主题本来就不是你以为的那个。
-2. 量计算样式，不要靠肉眼：CDP `Runtime.evaluate` 读 `getComputedStyle(document.documentElement).getPropertyValue('--sx-*')`，与 CSS 实际消费的 `getComputedStyle(el)` 对照。
-3. 改前后各跑一次快照：35 个核心令牌 + `k/sh/float/scheme`，逐项 diff；只该动到目标那几条。
-4. 跑 `python stash-testkit/scan_dead_refs.py --plugin stashDiscover` 查死引用；拼接类名（`ssd-chip--` + kind）和 IIFE 命名会误报，逐条搜前缀确认再删。
-5. 视觉抽查至少覆盖：关注页 / 总览 / 最新、场景详情弹窗、外部演员弹窗、入库预览、入库默认字段弹窗、设置页。重点看「弹窗壳是否和页底同色」「框是否比壳亮但不超过卡片」「复选框是否跟随强调色」。
+2. 跑 `python stash-testkit/theme_tokens.py --plugin stashDiscover`：静态查 CSS 引用令牌是否有 `:root` 兜底、是否二次回退、`:root` 是否用 `light-dark()`；运行时查必需令牌与 `sheet / panel / ui / bar / acc` 层级、对比度。`--static-only` 不启浏览器，`--strict` 把 warning 当失败。
+3. 量计算样式，不要靠肉眼：CDP `Runtime.evaluate` 读 `getComputedStyle(document.documentElement).getPropertyValue('--sx-*')`，与 CSS 实际消费的 `getComputedStyle(el)` 对照。
+4. 改前后各跑一次快照：35 个核心令牌 + `k/sh/float/scheme`，逐项 diff；只该动到目标那几条。
+5. 跑 `python stash-testkit/scan_dead_refs.py --plugin stashDiscover` 查死引用；拼接类名（`ssd-chip--` + kind）和 IIFE 命名会误报，逐条搜前缀确认再删。
+6. 视觉抽查至少覆盖：关注页 / 总览 / 最新、场景详情弹窗、外部演员弹窗、入库预览、入库默认字段弹窗、设置页。重点看「弹窗壳是否和页底同色」「框是否比壳亮但不超过卡片」「复选框是否跟随强调色」。
 
 ## 移植到 SceneBackfill
 
@@ -220,5 +221,7 @@ re re-d re-tx gr gr-tx
 - 消费者：`stashDiscover/stashDiscover.css`、`stashDiscover/discover.js`。
 - 静态兜底：`stashDiscover/stashDiscover.css` 文件头 `:root`。
 - 主题识别：`stash-testkit/page_theme.py`。
+- 令牌契约检查：`stash-testkit/theme_tokens.py`。
+- 主题基线快照：`stash-testkit/theme_snapshot.py`。
 - 死引用扫描：`stash-testkit/scan_dead_refs.py`。
 - 具体坑：`stash-testkit/tests/stashDiscover/PITFALLS.md`。

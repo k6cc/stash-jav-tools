@@ -23,9 +23,13 @@ import urllib.request
 sys.path.insert(0, r"E:\stashAPP\devtools")
 import stash_dev as sd  # noqa: E402
 
-BASE = "http://127.0.0.1:9999"
-KEY = ("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1aWQiOiJrNmNjIiwic3ViIjoiQVBJS2V5IiwiaWF0Ijox"
-       "Nzg2MTE1NzU2fQ.JALOHFf9JnK5AiIdunJq_KlSG0Bqv5TcNLa3vDL4p64")
+TESTKIT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+sys.path.insert(0, TESTKIT)
+from stash_client import load_config  # noqa: E402
+
+_CFG = load_config()
+BASE = _CFG["api_url"].rsplit("/graphql", 1)[0]
+KEY = _CFG["api_key"]
 META_FILE = r"E:\stashAPP\plugin-data\stashDiscover\meta-ignore.json"
 
 

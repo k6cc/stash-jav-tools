@@ -1764,6 +1764,8 @@
   // 只在展开的组内再按未读优先排场景。
   function unreadSortAvailable(view) {
     view = view || _dp.view;
+    // 最新-预告始终按档期展示：即使「预告也计入统计」开启，也不提供未读排序。
+    if (view === "latest" && latestSub() === "preview") return false;
     return view === "overview" || view === "latest" || view === "studios" ||
       view === "follow" || view === "perfFilter" || view === "studioFilter";
   }
@@ -1807,7 +1809,9 @@
       refs.sortUnread.disabled = !unreadOk;
       refs.sortUnread.title = unreadOk
         ? tc("未读场景优先", "Unread scenes first")
-        : tc("只在有未读场景的列表页可用", "Only on list pages with unread scenes");
+        : (previewActive()
+          ? tc("最新-预告子 tab 不支持未读场景排序", "Not available on the previews tab")
+          : tc("只在有未读场景的列表页可用", "Only on list pages with unread scenes"));
     }
     sel.title = locked
       ? tc("累计热度按原榜顺序排列，不能换排序", "Popular is a ranking — its order can't be changed")

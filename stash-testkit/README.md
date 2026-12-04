@@ -23,6 +23,7 @@ stash-testkit/
 ├── theme_snapshot.py       # 主题令牌 + 角标几何快照/基线 diff（切一次主题存一份）
 ├── shot_clip.py            # 按选择器 clip 截图（只截目标控件，不整页）
 ├── scan_dead_refs.py       # 发版前死引用体检（CSS 类 / CSS 变量 / JS 函数，只报候选）
+├── bulk_edit.py            # JSON 驱动精确批量替换（每处断言命中次数，命不中整文件不写）
 ├── screenshots/            # Stash UI 截图链路（CDP + 登录 + 占位符匿名化，产出论坛帖配图）
 ├── tests/
 │   ├── sceneTranslateAuto/  # 翻译/守卫/scan_all 单测 + worker/全链路（scripts/ + SCRIPTS.md，入口 NOTES.md）
@@ -124,6 +125,9 @@ stash-testkit/
 
 - **Node 的 fetch 默认不读 `HTTPS_PROXY`**：脚本要过代理得自己起 CONNECT 隧道（`tests/stashDiscover/scripts/node_tpdb_harness.js` 已内置这套做法）。
 - **GraphQL 查询写 `.py` 脚本文件**，别在 PowerShell 命令行内联（`$id`/`!` 被插值导致 422）。
+- **含中文的多处替换写 JSON 喂 `bulk_edit.py`**：PowerShell 命令行 / here-string 里的中文、引号、`$` 会被解析坏，`Edit` 工具偶发「File has not been read yet」；脚本对每处断言「恰好命中 N 次」，命不中该文件整体不写。
+- **改语义 / 删功能后旧口径会留在五处**：代码注释、字符串与常量、CSS 注释、docstring、README 与测试文档。`git grep` 按英文标识符常漏中文口径词（「推后复核」「兜底 N」），中文词必须再按词单独扫一遍；删「兼容旧值」分支前先 `state_snapshot.py stats <插件> --field <键>` 确认实机命中 0。
+- **`reloadPlugins` 只认代码与 `version`**：改完 README / docs 这类文件不会因为重载就同步到部署副本，`deploy_plugin.py <src> --check` 逐文件比 md5，别拿版本号当同步凭据。
 - **`logs` 响应可能夹带历史非 UTF-8 字节**（GBK 输出混在 UTF-8 流里）：严格解码会让整条轮询崩，一律用 `errors="replace"`（`stash_client.py` 已内置）。
 - **破坏性测试前备份**：实例数据目录或 `stash-go.sqlite`。
 - **测流媒体/播放别用 `--virtual-time-budget`**：headless Chrome 加该参数时媒体时钟不推进、`currentTime` 恒为 0，验证播放与 seek 恢复必须跑真实时间。
@@ -142,8 +146,8 @@ stash-testkit/
 | `gen_test_video.py` | 生成内容唯一测试视频 |
 | `db_cleanup.py` | 测试收尾 DB 孤儿清理（`--prefix` 白名单，`--dry-run` 预览） |
 | `plugin_op.py` | 任意插件跑 `runPluginOperation`，参数走 JSON 文件/串（多行规则与正则在 shell 里必被吃引号） |
-| `state_snapshot.py` | 插件 `plugin-data/<id>/state.json` 快照 / 还原 / 查看 |
-| `deploy_plugin.py` | 同步插件源码到实例 → `reloadPlugins` → 轮询校验 `version`；同 id 旧副本报警 |
+| `state_snapshot.py` | 插件 `plugin-data/<id>/state.json` 快照 / 还原 / 查看；`stats [--field k] [--top]` 看每层键的填充数或某字段取值分布（删「兼容旧值」分支前先确认命中 0） |
+| `deploy_plugin.py` | 同步插件源码到实例 → `reloadPlugins` → 轮询校验 `version`；同 id 旧副本报警。`--check` 只逐文件比 md5（源改过文档但没再同步会立刻报出来；Stash 生成的 `manifest` 已排除） |
 | `set_plugin_config.py` | 安全改插件配置：`configuration{plugins}` 读整份 → 合并 `key=value` / `--unset key` → 整份 `configurePlugin` → 回读校验。默认拒绝键数变少的写入（防整份替换丢配置）；`--dump` 看现状、`--dry-run` 只看差异。**切模式/改任何插件配置都用它** |
 | `ui_probe.py` | 多视口布局回归：同一选择器在多个宽度下量对齐、列数、行数、行高与横向溢出（底层调 `stash_dev.py eval --vsize`） |
 | `page_eval.py` | 在已开的 9222 调试 Chrome 里跑一个 JS 文件（导航 + 设视口 + `Runtime.evaluate(awaitPromise)`）。**`stash_dev.py eval` 本机会整条挂住**（无输出、CPU≈0）时用它；不启停浏览器，用完自己 `stop_chrome.py` |
@@ -151,6 +155,7 @@ stash-testkit/
 | `page_theme.py` | 只读打印当前生效主题：名字（Flexoki / Sticky / Refract / 默认）、Sticky 的 `sticky-theme-*` 变体、页面与卡片底色、`--accent` / `--primary` / `--fx-bg`、html 与 body 的 class、主题 CSS 地址。**任何主题适配实测前先跑**；`--json` 出机器可读版 |
 | `theme_snapshot.py` | 记忆化主题回归：抓「当前主题 → 令牌（`--sb-*` / `--sx-*`）+ body 下越界探针 + 导航角标几何」写成 JSON，可 `--baseline` 与上一套主题逐项 diff（删令牌/改值才判漂移，新增放行）。切主题本身只能手动，脚本负责把每轮缩成一条命令。**角标默认分支与主题接管分支必须各存一份基线** |
 | `scan_dead_refs.py` | 发版前「死代码」体检，一张表一类：CSS 类有没有 JS 里完全不出现的、CSS 自定义属性有没有零 `var()` 引用的、JS 函数有没有只在定义处出现一次的。**只报候选**：拼接生成的类名（`"ssd-chip--" + kind`）和 IIFE 命名（`(function name(){})()`）必然误报，删前搜前缀确认 |
+| `bulk_edit.py` | 一次改多处文案 / 口径：把「文件 + 旧串 + 新串 + 次数」写进 JSON，脚本按「每处恰好命中 N 次」校验后落盘（UTF-8 无 BOM、保留原换行）。命不中该文件整体不写并报行号；`--dry-run` 先看 |
 | `screenshots/` | 论坛帖配图：起调试 Chrome → 自动登录 → 注入占位符 → 全页截图落 `docs/forum/img/`；场景脚本按 `<插件名>-<视图>.mjs` 命名，用法与占位符规则见 `screenshots/NOTES.md` |
 | `tests/sceneTranslateAuto/` | 守卫语言判据 / 竞态 / worker 延迟 / scan_all 批量任务（分页聚合/dry-run 审计/单场景异常隔离/统计拆细）单测与 E2E；脚本统一放 `scripts/`，逐个用途与副作用见 `SCRIPTS.md`，从 `NOTES.md` 进入 |
 | `tests/javstashAutofill/` | 封面竞态 / 演员解析 / BD 剥离 / 刮削重试 / tag 预查单测 + E2E + javstash 探测；脚本统一放 `scripts/`，逐个用途与副作用见 `SCRIPTS.md`，从 `NOTES.md` 进入 |

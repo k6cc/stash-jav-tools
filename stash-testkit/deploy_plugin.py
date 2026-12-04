@@ -10,6 +10,7 @@
   python deploy_plugin.py <src> --dest E:/stashAPP/plugins/k6cc
   python deploy_plugin.py <src> --no-reload        # 只同步不重载
   python deploy_plugin.py <src> --in-place         # 覆盖文件，不删目录
+  python deploy_plugin.py <src> --check            # 只比源与部署副本（逐文件 md5）
 
 约定：
   - 插件 id 默认取源码目录名；yml 必须是 `<id>.yml`
@@ -49,6 +50,53 @@ def duplicate_ymls(plugins_root, plugin_id, keep_dir):
     return out
 
 
+SKIP_PARTS = ("__pycache__", ".git")
+SKIP_SUFFIX = (".pyc", ".snap")
+SKIP_NAMES = ("manifest",)      # Stash 给「从插件源安装」的插件生成，不属于源码
+
+
+def _walk_files(base):
+    out = {}
+    for p in base.rglob("*"):
+        rel = p.relative_to(base)
+        if any(x in SKIP_PARTS for x in rel.parts):
+            continue
+        if p.suffix in SKIP_SUFFIX or not p.is_file():
+            continue
+        if rel.name in SKIP_NAMES and len(rel.parts) == 1:
+            continue
+        out[str(rel).replace("\\", "/")] = p
+    return out
+
+
+def compare_dirs(src, dest):
+    """逐文件比 md5：有没有「源码改了但部署副本还是旧的」。
+
+    reloadPlugins 只认代码文件与 version，README / docs 这类文件不会因为
+    重载就同步；改完它们必须再同步一次，否则部署副本会停在旧内容。
+    """
+    import hashlib
+
+    def md5(p):
+        h = hashlib.md5()
+        with open(p, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    a = _walk_files(src)
+    b = _walk_files(dest) if dest.is_dir() else {}
+    diffs = []
+    for rel in sorted(set(a) | set(b)):
+        if rel not in b:
+            diffs.append(f"仅源码有：{rel}")
+        elif rel not in a:
+            diffs.append(f"仅部署有：{rel}")
+        elif md5(a[rel]) != md5(b[rel]):
+            diffs.append(f"内容不同：{rel}")
+    return diffs
+
+
 def main(argv):
     argv = argv[1:]
     if not argv:
@@ -69,6 +117,8 @@ def main(argv):
     if "--in-place" in argv:
         argv.remove("--in-place")
         in_place = True
+    check = "--check" in argv
+    argv = [a for a in argv if a != "--check"]
     if "--timeout" in argv:
         i = argv.index("--timeout")
         timeout = float(argv[i + 1])
@@ -86,6 +136,19 @@ def main(argv):
     if dest_root is None:
         dest_root = Path(load_config().get("plugin_dir") or "E:/stashAPP/plugins/k6cc")
     dest = dest_root / plugin_id
+
+    if check:
+        diffs = compare_dirs(src, dest)
+        if not diffs:
+            print(f"[ok] 源与部署副本一致（{src.name} v{want}）：{dest}")
+            return 0
+        print(f"[x] 源与部署副本不一致（{len(diffs)} 项）：{dest}")
+        for d in diffs[:40]:
+            print("    " + d)
+        if len(diffs) > 40:
+            print(f"    …… 其余 {len(diffs) - 40} 项")
+        return 2
+
     dest_root.mkdir(parents=True, exist_ok=True)
 
     if dest.exists() and in_place:

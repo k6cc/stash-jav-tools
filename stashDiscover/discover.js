@@ -2542,9 +2542,10 @@
     try { localStorage.setItem(READ_SEEDED_KEY, "1"); } catch (_) {}
   }
 
-  // 关注侧未读场景的 key 集合（2026-12-03）：总览 / 最新列表也要画同一批红框，
-  // 但不能把「未关注演员的新片」全标红。按关注演员的 notifyItems 建集合，
-  // 判定口径与 computeUnread() 完全一致；视图重绘时只建一次，卡片逐张查。
+  // 关注侧未读场景的 key 集合（2026-12-03）：关注页 / 最新-预告 / 总览默认视图
+  // 用它画「关注演员未读」红框；总览最新与最新-已发布切到「未读场景」排序时，
+  // 改用场景级未读口径把未关注演员的未读也标出来。按关注演员的 notifyItems
+  // 建集合，判定口径与 computeUnread() 完全一致；视图重绘时只建一次，卡片逐张查。
   function followUnreadKeys() {
     var out = Object.create(null), d = _dp.d.latest;
     if (!d) return out;
@@ -2972,13 +2973,23 @@
       });
     } else if (sort === "unread") {
       // 未读优先；同一档内仍按发布日期倒序，避免选择「未读场景」后其余卡片乱序。
-      // 总览 / 最新列表用关注侧未读集合（和红框同一口径）；详情 / 工作室列表
-      // 用场景已读口径（unreadMode 未指定时按 all 处理）。
-      var unreadSet = unreadMode === "follow" ? followUnreadKeys() : null;
+      // follow3：总览「最新发布」/ 最新-已发布用三档（关注未读 → 未关注未读 → 已读）；
+      // follow：关注页、预告等仍按旧的「关注未读 → 其他」两档，避免改变既有口径；
+      // all：工作室列表等按场景是否未读两档。
+      var followSet = (unreadMode === "follow" || unreadMode === "follow3") ? followUnreadKeys() : null;
       out.sort(function (a, b) {
-        var ua = unreadSet ? !!unreadSet[sceneKey(a.endpoint, a.scene.id)] : sceneUnreadNow(a);
-        var ub = unreadSet ? !!unreadSet[sceneKey(b.endpoint, b.scene.id)] : sceneUnreadNow(b);
-        if (ua !== ub) return ua ? -1 : 1;
+        var ka = sceneKey(a.endpoint, a.scene.id), kb = sceneKey(b.endpoint, b.scene.id);
+        var ra, rb;
+        if (unreadMode === "follow3") {
+          ra = !sceneUnreadNow(a) ? 2 : (followSet[ka] ? 0 : 1);
+          rb = !sceneUnreadNow(b) ? 2 : (followSet[kb] ? 0 : 1);
+        } else {
+          var ua = followSet ? !!followSet[ka] : sceneUnreadNow(a);
+          var ub = followSet ? !!followSet[kb] : sceneUnreadNow(b);
+          ra = ua ? 0 : 1;
+          rb = ub ? 0 : 1;
+        }
+        if (ra !== rb) return ra - rb;
         return String(b.scene.release_date || "").localeCompare(String(a.scene.release_date || ""));
       });
     } else if (sort === "hot") {
@@ -3740,17 +3751,17 @@
       }
     }
     if (opts.unread) {
-      // opts.unread 既可以是 true（整片按「未读」处理），也可以是函数
-      // （总览 / 最新列表按关注侧未读集合逐条判定，别把未关注演员的新片标红）。
+      // opts.unread 既可以是 true（所有未读都画），也可以是函数
+      //（总览默认视图 / 最新-预告按关注侧未读集合逐条判定，别把未关注演员的新片标红）。
       var markUnread = typeof opts.unread === "function" ? !!opts.unread(item) : true;
       // 红框只在"计入统计"时才画：默认预告不进未读（用户 2026-10-27）。
       // 关闭统计时点预告也不写已读 —— 发布后应该按已发布未读重新出现。
       if (markUnread && !readIs(item.endpoint, sc.id) && (notifyPreviewScenes() || !isPreviewScene(sc))) {
         card.classList.add("ssd-card-new");
       }
-      // 点开即已读：不再只限「画了红框」的卡。总览 / 最新里未关注演员的卡
-      // 按浏览口径不标红，但用户查看后仍要写入同一份已读记录，切到关注 /
-      // 演员详情 / 工作室时才会同步消失（用户 2026-12-03）。
+      // 点开即已读：不再只限「画了红框」的卡。总览 / 最新里按关注口径没标红的
+      // 未关注演员卡，用户查看后仍要写入同一份已读记录，切到关注 / 演员详情 /
+      // 工作室时才会同步消失（用户 2026-12-03）。
       card.addEventListener("click", function () {
         if (!notifyPreviewScenes() && isPreviewScene(sc)) return;
         if (readIs(item.endpoint, sc.id)) return;
@@ -3800,8 +3811,10 @@
   }
   function sceneGrid(items, opts) {
     opts = opts || {};
-    // unread: "follow" —— 只标关注演员名下的未读场景（总览 / 最新列表）。
-    // 其余视图仍传 true，保持「这个列表本身就是未读列表」的旧口径。
+    // unread: "follow" —— 只标关注演员名下的未读场景（关注页、最新-预告等）。
+    // true —— 标出所有未读场景（总览「最新发布」与最新-已发布选「未读场景」时）。
+    // 不传 —— 热门/预告模块只做展示，不标红也不写已读；readable:false 同时拦住
+    // 弹窗内翻页触发的 ssd:scene-viewed 写已读。
     var unread = opts.unread;
     if (unread === "follow") {
       var unreadKeys = followUnreadKeys();
@@ -3812,7 +3825,10 @@
       // 多选态靠 host.__ssdItem 找回条目：卡片与表格行都挂一份，选择逻辑
       // 就不用再猜「这一行对应哪个 item」（表格行没有 dataset 可依赖）
       var rows = tbl.querySelectorAll("tbody tr");
-      for (var ri = 0; ri < rows.length && ri < items.length; ri++) rows[ri].__ssdItem = items[ri];
+      for (var ri = 0; ri < rows.length && ri < items.length; ri++) {
+        rows[ri].__ssdItem = items[ri];
+        if (opts.readable === false) rows[ri].setAttribute("data-no-read", "1");
+      }
       if (unread) decorateUnreadRows(tbl, items, unread);
       return tbl;
     }
@@ -3821,6 +3837,7 @@
     var ctx = cardCtx();
     items.forEach(function (it, i) {
       var card = decorateCard(SSD.buildSceneCard(it, i, ctx), it, Object.assign({}, opts, { unread: unread }));
+      if (opts.readable === false) card.setAttribute("data-no-read", "1");
       card.__ssdItem = it;
       grid.appendChild(card);
     });
@@ -4543,12 +4560,28 @@
     list = list || [];
     var sort = _dp.sort;
     if (!sort || sort === "hot") return list;
-    if (mod === "latest") return sortItems(list, sort, "follow");
+    // 「未读场景」的三档排序与全未读红框只作用于总览「最新发布」；
+    // 热门/预告模块不参与关注未读（预告仍按档期排，不能跟着未读重排）。
+    if (mod === "latest") return sortItems(list, sort, sort === "unread" ? "follow3" : "follow");
     if (mod === "studios") return sortItems(list, sort, "all");
     if (mod === "preview") {
-      return sortItems(list, sort === "date-desc" || sort === "date-asc" ? "date-asc" : sort, "follow");
+      var ps = sort === "unread" ? "date-asc" : sort;
+      return sortItems(list, ps === "date-desc" || ps === "date-asc" ? "date-asc" : ps, "follow");
     }
     return list;
+  }
+
+  // 总览「工作室新发布」按工作室硬截断。选「未读场景」时先把全量场景按未读
+  // 排序，再截断，否则数据管线预截的最新的 2 部会把更早的未读场景挡在门外。
+  function capStudioOverview(list, cap) {
+    var n = {};
+    return (list || []).filter(function (it) {
+      var stId = it.scene && it.scene.studio ? String(it.scene.studio.id) : "";
+      if (!stId) return true;
+      if ((n[stId] || 0) >= cap) return false;
+      n[stId] = (n[stId] || 0) + 1;
+      return true;
+    });
   }
 
   function renderModule(id, parent, rows) {
@@ -4627,7 +4660,9 @@
       }
       else if (!(d.latest || []).length) secBody(s2, null).appendChild(stateBox("empty", tc("暂无未拥有新场景", "No unowned new scenes")));
       else {
-        var g2 = sceneGrid(orderModuleItems("latest", d.latest).slice(0, prefetchLimit(rows.latest)), { unread: "follow" });
+        var g2 = sceneGrid(orderModuleItems("latest", d.latest).slice(0, prefetchLimit(rows.latest)), {
+          unread: _dp.sort === "unread" ? true : "follow",
+        });
         g2.classList.add("ssd-dp-grid");
         s2.appendChild(g2);
         trimRows(g2, rows.latest);
@@ -4648,7 +4683,8 @@
       if (!t) modPlaceholder(s3, "scene", rows.trending, _dp.err.trending, function () { retryDataset("trending"); });
       else if (!(t.items || []).length) secBody(s3, null).appendChild(stateBox("empty", tc("榜单暂无内容", "Empty list")));
       else {
-        var g3 = sceneGrid(t.items.slice(0, prefetchLimit(rows.trending)), { inlib: true, owned: true, unread: "follow" });
+        // 热门模块是榜单，不参与关注未读：不标红、点开也不写已读。
+        var g3 = sceneGrid(t.items.slice(0, prefetchLimit(rows.trending)), { inlib: true, owned: true, readable: false });
         g3.classList.add("ssd-dp-grid");
         s3.appendChild(g3);
         trimRows(g3, rows.trending);
@@ -4675,7 +4711,8 @@
       }
       else if (!(d.preview || []).length) secBody(s4, null).appendChild(stateBox("empty", tc("近期没有待发布场景", "No upcoming scenes")));
       else {
-        var g4 = sceneGrid(orderModuleItems("preview", d.preview).slice(0, prefetchLimit(rows.preview)), { days: true, unread: "follow" });
+        // 预告模块只做档期展示，不参与关注未读：不标红、点开也不写已读。
+        var g4 = sceneGrid(orderModuleItems("preview", d.preview).slice(0, prefetchLimit(rows.preview)), { days: true, readable: false });
         g4.classList.add("ssd-dp-grid");
         s4.appendChild(g4);
         trimRows(g4, rows.preview);
@@ -4687,20 +4724,33 @@
       // 跟随统计开关：关闭时只算已发布，开启用全量
       var stItems = st ? (notifyPreviewScenes() ? (st.items || []) :
         (st.publishedItems || (st.items || []).filter(function (it) { return !isPreviewScene(it.scene); }))) : [];
+      var stModuleItems = orderModuleItems("studios", stItems);
+      // 「未读场景」：只显示未读场景，先从未截断的全量里筛未读并排序，再按
+      // 工作室截断；每个工作室的显示数仍由 overviewCapPerStudio 控制，未读不足
+      // 上限就显示实际数量，不用已读补位。
+      if (st && _dp.sort === "unread") {
+        var fullStudioItems = notifyPreviewScenes()
+          ? (st.allItems || st.items || [])
+          : (st.allPublishedItems || st.publishedItems || []);
+        stModuleItems = capStudioOverview(orderModuleItems("studios",
+          (fullStudioItems || []).filter(function (it) { return sceneUnreadNow(it); })), overviewCapPerStudio());
+      }
       var s5 = sec(parent, {
         icon: I.studios, title: tc("工作室新发布", "Studio releases"), mod: "studios",
         count: st ? tc((st.studioCount || 0) + " 个工作室", (st.studioCount || 0) + " studios") : "",
         more: function () { switchView("studios"); },
       });
       if (!st) modPlaceholder(s5, "scene", rows.studios, _dp.err.studios, function () { retryDataset("studios"); });
-      else if (!(stItems || []).length) {
+      else if (!(stModuleItems || []).length) {
         // 区分「还没有收藏工作室」与「收藏的工作室窗口内无新片」（用户 2026-10-26）
         secBody(s5, null).appendChild(stateBox("empty", !st.studioCount
           ? tc("还没有收藏工作室，先在本地库里收藏工作室", "No favorite studios yet — favorite some in your library")
-          : tc("收藏的工作室暂无新作品", "No new releases from favorite studios")));
+          : (_dp.sort === "unread"
+            ? tc("收藏的工作室暂无未读新作品", "No unread new releases from favorite studios")
+            : tc("收藏的工作室暂无新作品", "No new releases from favorite studios"))));
       }
       else {
-        var g5 = sceneGrid(orderModuleItems("studios", stItems).slice(0, prefetchLimit(rows.studios)), { unread: true });
+        var g5 = sceneGrid(stModuleItems.slice(0, prefetchLimit(rows.studios)), { unread: true });
         g5.classList.add("ssd-dp-grid");
         s5.appendChild(g5);
         trimRows(g5, rows.studios);
@@ -5170,7 +5220,11 @@
     // 累计热度锁定「原榜顺序」：榜单位次就是语义（syncPopSort 会分别记住/还原）
     var sort = effectiveSort();
     var perPage = toNum(prefs.perPage, 24);
-    var all = sortItems(filterItems(cfg.items(ds)), sort, view === "studios" ? "all" : "follow");
+    // 三档「未读场景」只用于最新-已发布；最新-预告保留原有 follow 口径，
+    // 由「预告也计入统计」开关决定是否标红/写已读。
+    var unreadMode = view === "studios" ? "all"
+      : (view === "latest" && latestSub() === "new" && sort === "unread" ? "follow3" : "follow");
+    var all = sortItems(filterItems(cfg.items(ds)), sort, unreadMode);
     // 搜索时不分页（用户 2026-11-29）：命中散落在各页，翻页只会让人以为
     // 「只有这一屏」；一次铺完，上限与多选一致，超出时在末尾说明。
     var searching = !!_dp.search.trim();
@@ -5261,7 +5315,8 @@
       }
       c.appendChild(sceneGrid(pageItems, {
         days: cfg.days, allowList: true, inlib: cfg.inlib, owned: cfg.owned,
-        unread: view === "studios" ? true : (view === "latest" ? "follow" : false),
+        unread: view === "studios" ? true
+          : (view === "latest" ? (latestSub() === "new" && sort === "unread" ? true : "follow") : false),
       }));
       // 命中超过上限：说清「不是只有这些」，让用户细化关键词（用户 2026-11-29）
       if (searchCapped) {
@@ -8124,16 +8179,24 @@
     });
     wrap.appendChild(secM);
 
-    // 恢复默认（清 prefs：order/modules/rows/source/perPage/sort/mode 全回默认；
-    // notify 是独立 key，保留用户选择）
+    // 恢复默认布局（用户 2026-12-04）：只回滚这三个模块，其他选择保留 ——
+    //   场景卡角标 / 总览与列表上限 / 总览模块（顺序、开关、行数、并排）
+    // 排序、每页条数、数据源、筛选、通知等都不动；旧版 capPerActor/capPerStudio
+    // 也一并删掉，否则新键删了仍会从这个兜底键读出旧值。
     var reset = el("button", "ssd-dp-btn ghost sm", tc("恢复默认布局", "Reset to defaults"));
     reset.type = "button";
     reset.addEventListener("click", function () {
-      try { localStorage.removeItem(LS_PREFIX + "prefs"); } catch (_) {}
-      _dp.sort = "date-desc"; _dp.previewSort = "date-asc"; _dp.page = 1;
+      var p = dpPrefs();
+      [
+        "studioBadge", "durBadge", "badgePos",
+        "overviewCapPerActor", "overviewCoStarPerSource", "overviewCapPerStudio",
+        "latestCapPerActor", "studioListCapPerStudio",
+        "capPerActor", "capPerStudio",
+        "order", "modules", "rows", "mergeTrendPreview"
+      ].forEach(function (k) { delete p[k]; });
+      try { localStorage.setItem(LS_PREFIX + "prefs", JSON.stringify(p)); } catch (_) {}
       resetDataState();
-      if (_dp.refs.sort) _dp.refs.sort.value = "date-desc";
-      if (_dp.refs.perPage) _dp.refs.perPage.value = "24";
+      applyBadgePrefs();
       ensureData(viewDataKeysWithHeader(_dp.view));
       render();
     });
@@ -9194,6 +9257,8 @@
     if (!item || !item.endpoint || !item.scene) return;
     // 关闭统计时预告不写已读：从卡片点开也会走到这里，卡片那条 guard 不够
     if (!notifyPreviewScenes() && isPreviewScene(item.scene)) return;
+    // 热门 / 总览预告模块只是展示，不在未读链路里；弹窗里翻页也不要写已读。
+    if (d.el && d.el.getAttribute && d.el.getAttribute("data-no-read") === "1") return;
     readMark(item.endpoint, item.scene.id);
     var el = d.el;
     if (el && el.classList) {

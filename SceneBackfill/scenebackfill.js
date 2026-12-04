@@ -456,8 +456,9 @@
     };
     // 三种形态都要：本色、rgb 三元组（rgba(var(--sb-re-rgb), .16) 这类半透明底）、
     // 铺在实底上的字（角标里的白或墨）。against 为空时不做 fit（首帧兜底）。
-    // 只给真铺实底的那三档（青 / 蓝 / 黄，角标在用）出 `-on`：红紫品红没有实底
-    // 用法，多产一个就是没人消费的死令牌（theme-follow.md 的 EMIT 纪律）。
+    // 只给真铺实底的四档（青 / 蓝 / 黄，绿在主表里单独出；角标在用）出 `-on`：
+    // 红紫品红没有实底用法，多产一个就是没人消费的死令牌（theme-follow.md 的
+    // EMIT 纪律）。
     var ON_TONES = { ye: 1, cy: 1, bl: 1 };
     function hueTokens(dark, against) {
       var out = {};
@@ -673,7 +674,7 @@
       setTimeout(apply, 800);
       setTimeout(apply, 2000);
     }
-    return { start: start, apply: apply };
+    return { start: start };
   })();
 
   // ─── helpers ────────────────────────────────────────────────────────────
@@ -3659,13 +3660,13 @@
             field(tc("标题必须包含", "Title must contain"),
               h("input", {
                 className: "sb-input", value: f.must, spellCheck: false,
-                placeholder: tc("可不填，多个用空格分隔", "Optional, space separated"),
+                placeholder: tc("空格分隔，可不填", "Space separated"),
                 onChange: function (e) { setF("must", e.target.value); },
               })),
             field(tc("标题排除", "Title must not contain"),
               h("input", {
                 className: "sb-input", value: f.ban, spellCheck: false,
-                placeholder: tc("可不填，多个用空格分隔", "Optional, space separated"),
+                placeholder: tc("空格分隔，可不填", "Space separated"),
                 onChange: function (e) { setF("ban", e.target.value); },
               }))),
           h("div", { className: "sb-form-row" },
@@ -3678,8 +3679,8 @@
                 onChange: function (e) { setF("banPack", e.target.value); },
               }),
               h("span", { className: "sb-field-hint" },
-                tc("标题或包内任一文件名命中就整包不要，空格分隔多个，留空 = 不启用",
-                  "Matched in the title or any file name; space separated, empty = off")))),
+                tc("标题或任一文件名命中就不要；空格分隔",
+                  "Hit in the title or any file name drops it; space separated")))),
           h("div", { className: "sb-form-row" },
             field(tc("下载哪些文件", "Which files"),
               h("select", {
@@ -3735,9 +3736,9 @@
                 h("code", null, "≤ +0.2")),
               h("div", { className: "sb-rank-row" },
                 h("span", null, sufLabel
-                  ? tc("带 " + sufLabel + " 后缀（需勾选）", "Tagged " + sufLabel + " (if ticked)")
+                  ? tc("带 " + sufLabel + " 后缀（需勾选，靠前加分多）", "Tagged " + sufLabel + " (if ticked, earlier scores higher)")
                   : tc("补档后缀（需勾选）", "Re-upload suffix (if ticked)")),
-                h("code", null, "+0.25")),
+                h("code", null, "≤ +0.25")),
               h("div", { className: "sb-rank-row" },
                 h("span", null, adLabel
                   ? tc("包内有 " + adLabel + " 文件（需勾选）", "Ships a " + adLabel + " note (if ticked)")
@@ -3761,7 +3762,7 @@
                 h("input", {
                   className: "sb-input sb-pref-input", value: suffixText, spellCheck: false,
                   disabled: !draft.preferSuffix,
-                  placeholder: tc("例如 C, U, UC", "e.g. C, U, UC"),
+                  placeholder: tc("例如 UC, LTX, U, C", "e.g. UC, LTX, U, C"),
                   onChange: function (e) {
                     setSuffixText(e.target.value);
                     prefEdit("suffixList", e.target.value);
@@ -3769,8 +3770,8 @@
                   onBlur: function () { prefBlur("preferSuffix", suffixText); },
                 }),
                 h("span", { className: "sb-field-hint" },
-                  tc("只认跟在番号后、前面是 - / _ / 空格的；逗号或空格分隔",
-                    "Only after the code, behind - / _ / space; comma or space separated"))),
+                  tc("靠前的加分多；只认番号后的 - / _ / 空格",
+                    "Earlier scores higher; only after the code, behind - / _ / space"))),
               h("div", { className: "sb-pref" },
                 h("label", { className: "sb-check-inline" },
                   h("input", {
@@ -3785,7 +3786,7 @@
                 h("input", {
                   className: "sb-input sb-pref-input", value: adText, spellCheck: false,
                   disabled: !draft.preferAdFile,
-                  placeholder: tc("例如 最新地址, 地址发布", "e.g. 最新地址, 地址发布"),
+                  placeholder: tc("例如 489155.com, 最新位址獲取", "e.g. 489155.com, 最新位址獲取"),
                   onChange: function (e) {
                     setAdText(e.target.value);
                     prefEdit("adFileList", e.target.value);
@@ -3793,8 +3794,8 @@
                   onBlur: function () { prefBlur("preferAdFile", adText); },
                 }),
                 h("span", { className: "sb-field-hint" },
-                  tc("按包内文件名包含匹配，磁力看不到清单所以不加分；逗号或空格分隔",
-                    "Substring match on file names; magnets hide their list, so they never earn it. Comma or space separated")))),
+                  tc("按文件名包含匹配；磁力看不到清单，不加分",
+                    "Substring match on file names; magnets hide their list, so no bonus")))),
             h("div", { className: "sb-extra" },
               h("span", { className: "sb-field-label" }, tc("规则原文（逐行）", "Rule text, one per line")),
               h("textarea", {

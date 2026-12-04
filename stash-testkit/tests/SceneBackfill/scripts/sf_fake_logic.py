@@ -596,7 +596,8 @@ def case_pref_lists(sf):
     # 缺键 = 从未编辑过，回内置默认（不是「零匹配」）
     r = sf.get_rules({})
     check("词表缺键走内置默认",
-          r["suffixList"] == ["C", "U", "UC"] and r["adFileList"] == ["最新地址", "地址发布"],
+          r["suffixList"] == ["UC", "LTX", "U", "C"]
+          and r["adFileList"] == ["489155.com", "最新位址獲取", "社區最新情報"],
           json.dumps([r["suffixList"], r["adFileList"]], ensure_ascii=False))
 
     got = sf.pref_tokens("C、U, uc; UC  4K")
@@ -614,13 +615,18 @@ def case_pref_lists(sf):
     check("长词优先（UC 不被 U 抢）", sf.suffix_tag("ABC-123-UC", rules) == "UC", sf.suffix_tag("ABC-123-UC", rules))
     check("右侧边界：UHD 不算 U", sf.suffix_tag("ABC-123-UHD", rules) == "", sf.suffix_tag("ABC-123-UHD", rules))
 
-    # 徽章是信息，加分是偏好：不勾时 tag 仍在，分数不加
+    # 徽章是信息，加分是偏好：不勾时 tag 仍在，分数不加；勾上按词表名次递减，
+    # 同一个后缀在不同次序的列表里分值不同（3 个词时 末位 = 0.25 × 1/3）
     cand = {"title": "ABC-123-CH"}
     off = dict(rules, preferSuffix=False, preferAdFile=False)
     on = dict(rules, preferSuffix=True, preferAdFile=False)
     s_off = sf.rank_score("ABC-123", "", cand, None, off)
     s_on = sf.rank_score("ABC-123", "", cand, None, on)
-    check("不勾不加分、勾上 +0.25", round(s_on - s_off, 3) == 0.25, "%s → %s" % (s_off, s_on))
+    check("勾上按名次加分（末位 0.083）", round(s_on - s_off, 3) == 0.083,
+          "%s → %s" % (s_off, s_on))
+    first = dict(rules, preferSuffix=True, suffixList=["CH", "UC", "U"])
+    s_first = sf.rank_score("ABC-123", "", cand, None, first)
+    check("首位拿满 0.25", round(s_first - s_off, 3) == 0.25, "%s → %s" % (s_off, s_first))
 
     # 地址关键词同样吃用户列表；磁力（无清单）永远不加
     content = {"files": [["最新地址.txt", 10], ["ABC-123.mp4", 10 ** 9]]}
@@ -673,6 +679,26 @@ def case_pref_lists(sf):
         shutil.rmtree(sb2.root, ignore_errors=True)
 
 
+def case_fold_match(sf):
+    """拉黑/站址词的折叠匹配：字间空格认，繁简不转换（同一行写两遍才两种都认）。"""
+    check("折叠只去空白标点",
+          sf.fold_text("最 新 位 址 獲 取：489155.com") == "最新位址獲取489155com",
+          sf.fold_text("最 新 位 址 獲 取：489155.com"))
+    check("折叠不动繁简", sf.fold_text("樂魚") == "樂魚", sf.fold_text("樂魚"))
+
+    rules, errs = sf.parse_rules("anytext !has /乐鱼/i")
+    content = {"files": [["乐 鱼 传媒.mp4", 1]]}
+    check("字间空格命中拉黑", not errs and sf.eval_rule(rules[0], {"title": "ABC-123"}, content) == "fail",
+          json.dumps(errs, ensure_ascii=False))
+    trad = {"files": [["樂魚.mp4", 1]]}
+    check("繁体不命中（不做转换）", sf.eval_rule(rules[0], {"title": "ABC-123"}, trad) == "pass", "")
+    both, _ = sf.parse_rules("anytext !has /乐鱼|樂魚/i")
+    check("两种写法都填就都命中", sf.eval_rule(both[0], {"title": "ABC-123"}, trad) == "fail", "")
+
+    check("站址标记带空格也命中", sf.adfile_hit("最 新 位 址 獲 取：489155.com 收藏不迷路.txt"), True)
+    check("站址词不误伤别家", sf.adfile_hit("#第一会所sis001.com最新地址.jpg") is False, "")
+
+
 CASES = [
     ("clearfail", case_clearfail),
     ("clearfail-ids", case_clearfail_ids),
@@ -685,6 +711,7 @@ CASES = [
     ("push-settings", case_push_settings),
     ("checks-state", case_checks_state),
     ("pref-lists", case_pref_lists),
+    ("fold-match", case_fold_match),
 ]
 
 

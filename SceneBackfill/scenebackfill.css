@@ -7,7 +7,9 @@
       否则换主题后那一块停在旧值；
    3) 文字与描边的明暗两套值在 :root 用 light-dark() 兜底，跟着根元素
       color-scheme 走。
-   组件只引用令牌，不再出现字面色值。
+   35 个颜色令牌全在 :root；`--sb-stick-top` 是布局量，由 JS 写在 html 上。
+   组件只引用令牌，唯一的字面色值是压在封面图上的两处字色（见 .sb-shot-code），
+   那是看图不是看主题，跟着主题变反而会糊。
 
    为什么全挂 :root 而不是 .sb-page：导航栏角标在页面容器之外，设置页的自检
    弹窗挂在 body 下，两处都继承不到 .sb-page 子树里的变量（曾经因此取空 → 弹窗
@@ -35,9 +37,10 @@
   --sb-gr-rgb: 169, 186, 90;
   --sb-gr-on: light-dark(#fffcf0, #16150f);
 
-  /* ── 语义色：Flexoki 双值；rgb 三元组给 rgba(var(--sb-x-rgb), .16) 这类
+  /* ── 语义色：Flexoki 双值；rgb 三元组给 rgba(var(--sb-re-rgb), .16) 这类
         半透明底用，只能有一套（脚本跑起来后立刻换成当前主题的实测值）。
-        `-on` 只给真铺实底的三档（角标在用），红紫品红没有实底用法 ── */
+        `-on` 只给真铺实底的四档（绿 / 青 / 蓝 / 黄，角标在用），红紫品红没有
+        实底用法 ── */
   --sb-re: light-dark(#af3029, #e8705f);
   --sb-re-rgb: 232, 112, 95;
   --sb-ye: light-dark(#ad8301, #dfb431);
@@ -462,6 +465,8 @@
   display: flex; align-items: center; justify-content: center;
   font-size: 19px; font-weight: 700; letter-spacing: 1px; color: var(--sb-tx3);
 }
+/* 封面图上的两处字色（番号块、下载百分比）用同一档暖白：压在画面上，与主题
+   无关，跟着主题变会和底下的图撞色。 */
 .sb-shot-code {
   position: absolute; left: 4px; bottom: 2px;
   font-family: inherit;
@@ -490,7 +495,7 @@
 .sb-shot-pct {
   position: absolute; right: 4px; bottom: 4px;
   font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums;
-  color: #f7f5ea;
+  color: #f2f0e5;
   /* 极细描边压住封面亮部，再叠一层加深的渐变阴影把字从画面里托起来 */
   -webkit-text-stroke: .4px rgba(0, 0, 0, .55);
   paint-order: stroke fill;
@@ -849,6 +854,8 @@
   font-size: 13px; color: var(--sb-tx3);
   border: 1px dashed var(--sb-line); border-radius: 11px;
 }
+/* 竖排容器：设置页的模块列（全宽单列，模块各占一行 —— 半宽会留一大片空白，
+   标签选择又需要横向空间）与几个设置弹窗的正文都用它。 */
 .sb-stack { display: flex; flex-direction: column; gap: 10px; }
 /* qB 连接 + 守护心跳：一行字，进列表条左侧，不自己占一条带框的栏 */
 .sb-conn {
@@ -903,8 +910,8 @@
   background: linear-gradient(90deg, var(--sb-accent), transparent 78%);
   opacity: .75;
 }
-/* 面板强调色统一跟主题：图标块、状态胶囊、开关、顶边渐变都吃 --sb-accent */
-.sb-panel--auto { --sb-accent: var(--sb-or); --sb-accent-rgb: var(--sb-or-rgb); }
+/* 面板强调色统一跟主题：图标块、状态胶囊、开关、顶边渐变都吃 --sb-accent。
+   --auto 就用 .sb-panel 的默认橙，不再重复声明一套。 */
 .sb-panel--ui { --sb-accent: var(--sb-cy); --sb-accent-rgb: var(--sb-cy-rgb); }
 .sb-panel--rules { --sb-accent: var(--sb-bl); --sb-accent-rgb: var(--sb-bl-rgb); }
 .sb-panel--eval { --sb-accent: var(--sb-pu); --sb-accent-rgb: var(--sb-pu-rgb); }
@@ -1655,9 +1662,7 @@ select.sb-input option {
   padding: 7px 0 2px;
 }
 
-/* 设置页里的模块列：全宽单列，模块各占一行（半宽会留一大片空白，
-   标签选择又需要横向空间）。 */
-.sb-stack { display: grid; gap: 10px; grid-template-columns: 1fr; }
+/* 设置页里的模块列见上面的 .sb-stack */
 
 /* 推送标签：开关 + 搜索框 + 悬浮下拉。
    列表不进卡片——几十个标签会把设置页整块撑长、还得滚回去找输入框；

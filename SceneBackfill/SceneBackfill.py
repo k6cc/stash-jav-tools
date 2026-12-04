@@ -2030,8 +2030,13 @@ DEFAULT_FILE_MIN_SHARE = 0.3
 # Ranking preferences are user-editable, so they are literal word lists and
 # never patterns: nobody should have to escape a bracket to add a tag, and a
 # pasted list cannot turn into a regex that backtracks forever.
-DEFAULT_SUFFIX_LIST = ["C", "U", "UC"]
-DEFAULT_ADFILE_LIST = ["最新地址", "地址发布"]
+# 顺序就是优先级：同一个番号常常几版同时发（-UC / -LTX / -U / -C），加分按名次
+# 递减，用户调顺序就等于调偏好。
+DEFAULT_SUFFIX_LIST = ["UC", "LTX", "U", "C"]
+# 站址文件要看「是谁家」。`最新地址` 这种通用词别家也写（实测非本家的包里出现
+# `#第一会所sis001.com最新地址.jpg`），只有 489155 这家会带域名前缀和那两个固定
+# 文件名，所以默认词表收窄到能唯一定位它的写法。
+DEFAULT_ADFILE_LIST = ["489155.com", "最新位址獲取", "社區最新情報"]
 PREF_TOKEN_MAX = 20
 PREF_TOKEN_LEN = 40
 PREF_SPLIT_RE = re.compile(r"[,，、;；|\s]+")
@@ -2061,6 +2066,39 @@ def pref_tokens(v):
         if len(out) >= PREF_TOKEN_MAX:
             break
     return out
+
+
+# 水印/站址文件常写成「最 新 位 址 獲 取：489155.com 收藏不迷路.txt」——字间空格、
+# 中间夹标点，裸子串一条都命中不了（实测 `最新地址` 对这批文件名 0 命中）。
+# 比较前把两边都折叠成「去空白去标点、小写」的串。繁简不转换：用户是照着清单里
+# 的名字填，繁简真对不上就两写都填进来。只折叠纯词列表，规则里写了正则元字符的
+# 仍然按原样交给正则引擎。
+_FOLD_PUNCT = re.compile(
+    r"[\s\-_.,，。、·・|:：;；!！?？'\"“”‘’()（）\[\]【】{}<>《》/@#+*&^%$~`]+")
+
+
+def fold_text(s):
+    """折叠成可比的形态：去空白与标点、小写。繁简原样保留。"""
+    return _FOLD_PUNCT.sub("", str(s or "")).lower()
+
+
+_REGEX_META = re.compile(r"[\\^$.*+?\[\]{}()]")
+
+
+def plain_words(raw):
+    """`/乐鱼|第一会所/i` 这种纯词列表 -> ['乐鱼', '第一会所']；带元字符的 -> None。
+
+    返回非 None 表示这条规则可以按折叠文本比：词表本身也要一起折叠，否则
+    `乐 鱼` 与 `乐鱼` 各认一半。
+    """
+    body = str(raw or "").strip()
+    if body.startswith("/") and body.rfind("/") > 0:
+        body = body[1:body.rfind("/")]
+    if _REGEX_META.search(body):
+        return None
+    words = [w for w in re.split(r"[|,，、\s]+", body) if w]
+    return words or None
+
 
 NUM_FIELDS = {"size", "seeders", "leechers", "filecount", "video_bytes",
               "largest_video", "largest_video_share"}
@@ -2138,7 +2176,15 @@ def parse_rules(text):
                 rule["value"] = [x.strip().strip('"').strip("'")
                                  for x in raw[1:-1].split(",") if x.strip()]
             elif base in ("has", "~"):
-                rule["value"] = parse_regex(raw)
+                words = plain_words(raw) if field in ("anytext", "title") else None
+                # 折叠后可能变空（词本身就是一串标点），空词不能拼进正则——
+                # `|` 会命中一切，`!has` 就会把整库都拒了。
+                folded = [w for w in (fold_text(x) for x in (words or [])) if w]
+                if folded:
+                    rule["value"] = re.compile("|".join(re.escape(w) for w in folded), re.I)
+                    rule["fold"] = True
+                else:
+                    rule["value"] = parse_regex(raw)
             elif field in NUM_FIELDS:
                 rule["value"] = parse_number(raw)
             else:
@@ -2314,7 +2360,8 @@ def eval_rule(rule, cand, content):
         else:
             hit = str(val).lower() in [str(x).lower() for x in rule["value"]]
     elif base in ("has", "~"):
-        hit = bool(rule["value"].search(str(val)))
+        # 折叠过的规则（纯词列表）连 haystack 一起折叠，否则字间空格一挡就漏
+        hit = bool(rule["value"].search(fold_text(val) if rule.get("fold") else str(val)))
     elif base in (">=", "<=", ">", "<"):
         a, b = float(val), float(rule["value"])
         if base == ">=":
@@ -2417,6 +2464,12 @@ def get_rules(st):
     # empty list means the user cleared it, which must stay empty.
     suffix = pref_tokens(r["suffixList"] if "suffixList" in r else d["suffixList"])
     adfile = pref_tokens(r["adFileList"] if "adFileList" in r else d["adFileList"])
+    # 默认值换过一次（补了 LTX 并改成有顺序，站址词收窄到 489155 那家）。老配置里
+    # 存的是旧默认，跟上；自己改过词的人不动。
+    if "suffixList" in r and len(suffix) == 3 and {x.upper() for x in suffix} == {"C", "U", "UC"}:
+        suffix = list(DEFAULT_SUFFIX_LIST)
+    if "adFileList" in r and {x for x in adfile} == {"最新地址", "地址发布"}:
+        adfile = list(DEFAULT_ADFILE_LIST)
     return {
         "text": r.get("text", d["text"]),
         "fileSelect": r.get("fileSelect", d["fileSelect"]),
@@ -2467,8 +2520,9 @@ def title_score(code, title, date="", want=""):
 def suffix_tag(title, rules=None):
     """Which suffix the title carries, if any -- badge data, not the preference.
 
-    The preference decides the +0.25; this decides whether the badge is drawn,
-    so it runs even when the preference is off. Longest token first, otherwise a
+    The preference decides the bonus (up to +0.25, less further down the list);
+    this decides whether the badge is drawn, so it runs even when the preference
+    is off. Longest token first, otherwise a
     list holding both UC and U would report U. The right edge must not continue
     into another word, so `U` does not match inside `UHD`.
     """
@@ -2486,13 +2540,27 @@ def suffix_tag(title, rules=None):
     return (m.group(1).upper() if m else "")
 
 
-# A "latest address" text file means the uploader kept the pack current.
+# A pack from the known uploader: its own domain + the two fixed ad-file names.
+# A bare "latest address" does not count -- other uploaders ship that too.
 def adfile_hit(names, rules=None):
     toks = (rules or {}).get("adFileList")
     if toks is None:
         toks = DEFAULT_ADFILE_LIST
-    low = (names or "").lower()
-    return any(x.lower() in low for x in toks if x)
+    hay = fold_text(names)
+    return any(fold_text(x) in hay for x in toks if x)
+
+
+def cand_suffix(cand, content, rules):
+    """Which suffix the candidate carries, if any.
+
+    Indexer titles are usually bare codes -- `START-663 逆NTR…` -- while the tag
+    only shows up in the video file name (`489155.com@START-663-LTX.mp4`). So the
+    title is tried first, then the released video names.
+    """
+    tag = suffix_tag(cand.get("title"), rules)
+    if tag or not _content_ok(content):
+        return tag
+    return suffix_tag(_field_value("video_name", cand, content)[0], rules)
 
 
 def rank_score(code, date, cand, content, rules, want=""):
@@ -2500,8 +2568,14 @@ def rank_score(code, date, cand, content, rules, want=""):
     survivors the automatic push takes, so the optional preferences live here
     and not in the rule text."""
     score = title_score(code, cand.get("title") or "", date, want)
-    if rules.get("preferSuffix") and suffix_tag(cand.get("title"), rules):
-        score += 0.25
+    toks = [str(x).upper() for x in (rules.get("suffixList") or [])]
+    if rules.get("preferSuffix") and toks:
+        tag = cand_suffix(cand, content, rules)
+        if tag and tag in toks:
+            # 列表顺序即优先级：第一名拿满 0.25，最后一个只拿残值。同一番号的
+            # -UC / -LTX / -U / -C 常常同时在线，只靠体积分不出来。
+            n = len(toks)
+            score += round(0.25 * (n - toks.index(tag)) / n, 3)
     # Only a real file list can prove the note is inside the release, so a
     # magnet never earns this bonus.
     if rules.get("preferAdFile") and _content_ok(content):
@@ -3374,7 +3448,7 @@ def screen_scene(st, sid):
         c["score"] = rank_score(rec.get("code") or "", rec.get("date") or "",
                                 c, content, rules,
                                 rec.get("query") or rec.get("title") or "")
-        c["tag"] = suffix_tag(c.get("title") or "", rules)
+        c["tag"] = cand_suffix(c, content, rules)
         # Own key: `magnet` already holds the magnet URL and the push path
         # reads it when the .torrent download fails.
         c["isMagnet"] = cand_is_magnet(c, content)

@@ -6,8 +6,8 @@
   · 除「重试」按钮外，关弹窗 / pagehide / 重开页面都不再发这一批
   · 服务端是唯一真相：本机多出来的标记不合并、不上传
 
-做法：把 `SSD.dpMeta.put` 换成固定失败的桩，标一条已读再 flush，读 toast 与本地；
-恢复真 put 后 dispatch pagehide + flush，确认服务端仍没有这条；最后走「重试」按钮
+做法：把 `SSD.dpMeta.patch` 换成固定失败的桩，标一条已读再 flush，读 toast 与本地；
+恢复真 patch 后 dispatch pagehide + flush，确认服务端仍没有这条；最后走「重试」按钮
 （从 toast 的 onAction 抓）确认能写进去。
 
 会写数据：`meta-read.json`（结束清空回 `{marks:{}}`）与 `SSD:dp:read.v1`（结束删除）。
@@ -23,7 +23,7 @@ import stash_dev as sd  # noqa: E402
 PRELUDE = r"""
 window.__cap = {toasts: [], action: null};
 if (!window.__realToast) window.__realToast = SSD.toast;
-if (!window.__realPut) window.__realPut = SSD.dpMeta.put;
+if (!window.__realPatch) window.__realPatch = SSD.dpMeta.patch;
 SSD.toast = function (msg, opt) {
   window.__cap.toasts.push(String(msg));
   if (opt && opt.onAction) window.__cap.action = opt.onAction;
@@ -37,7 +37,7 @@ function lsHas(key) {
 
 FAIL = PRELUDE + r"""
 window.__t = null;
-SSD.dpMeta.put = function () { return Promise.resolve({ok: false, error: "timeout"}); };
+SSD.dpMeta.patch = function () { return Promise.resolve({ok: false, error: "timeout"}); };
 SSD.dp.readMark("probe", "FAIL1");
 SSD.dpReadFlush().then(function () {
   window.__t = {toasts: window.__cap.toasts, actionText: window.__cap.actionText,
@@ -49,7 +49,7 @@ SSD.dpReadFlush().then(function () {
 
 NOPEAT = PRELUDE + r"""
 window.__t = null;
-SSD.dpMeta.put = window.__realPut;
+SSD.dpMeta.patch = window.__realPatch;
 try { window.dispatchEvent(new Event("pagehide")); } catch (_) {}
 SSD.dpReadFlush().then(function () {
   return SSD.dpMeta.get("read").then(function (r) {
@@ -64,12 +64,12 @@ SSD.dpReadFlush().then(function () {
 
 RETRY = PRELUDE + r"""
 window.__t = null;
-SSD.dpMeta.put = function () { return Promise.resolve({ok: false, error: "WinError 32"}); };
+SSD.dpMeta.patch = function () { return Promise.resolve({ok: false, error: "WinError 32"}); };
 SSD.dp.readMark("probe", "FAIL2");
 SSD.dpReadFlush().then(function () {
   var captured = {toasts: window.__cap.toasts.slice(), msg: window.__cap.toasts[window.__cap.toasts.length - 1] || "",
                   isRead: SSD.dp.readIs("probe", "FAIL2"), hasAction: !!window.__cap.action};
-  SSD.dpMeta.put = window.__realPut;
+  SSD.dpMeta.patch = window.__realPatch;
   if (window.__cap.action) window.__cap.action();
   setTimeout(function () {
     SSD.dpMeta.get("read").then(function (r) {
@@ -84,7 +84,7 @@ SSD.dpReadFlush().then(function () {
 
 CLEAN = r"""
 window.__t = null;
-try { if (window.__realPut) SSD.dpMeta.put = window.__realPut; } catch (_) {}
+try { if (window.__realPatch) SSD.dpMeta.patch = window.__realPatch; } catch (_) {}
 try { if (window.__realToast) SSD.toast = window.__realToast; } catch (_) {}
 localStorage.removeItem("SSD:dp:read.v1");
 localStorage.setItem("SSD:dp:read.seeded.v1", "1");

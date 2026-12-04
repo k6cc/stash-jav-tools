@@ -2,7 +2,7 @@
 
 > **读这文件的时机**：给带 UI 的 Stash 插件做「换主题不掉色」、排查「这个色为什么不跟主题」，或者把这套机制移植到 `SceneBackfill` 等另一个插件之前。
 >
-> **当前状态（2026-12-04）**：`stashDiscover` v2.9.13。默认主题、Refract、Flexoki、StashUI、Sticky 五套主题的 35 个核心令牌已回归，与重构前基线逐项一致；默认 / Refract / Flexoki / Sticky 已逐页视觉定版，StashUI 只做了令牌基线，尚未逐页验收。
+> **当前状态（2026-12-04）**：`stashDiscover` v2.9.14。默认主题、Refract、Flexoki、StashUI、Sticky 五套主题的 35 个核心令牌已回归，与重构前基线逐项一致；默认 / Refract / Flexoki / Sticky 已逐页视觉定版，StashUI 只做了令牌基线，尚未逐页验收。
 >
 > 本文讲机制与移植约定；具体插件的坑在 `stash-testkit/tests/stashDiscover/PITFALLS.md`「主题」几节。
 

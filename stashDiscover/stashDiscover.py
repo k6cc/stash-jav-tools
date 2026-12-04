@@ -14,6 +14,7 @@ Modes:
                     args: magnet / link (Torznab download URL), (optional) savepath
   meta_get        — read the shared metadata file (follow / ignore / gender / read)
   meta_put        — replace it, args: rev (int), data (object)
+  meta_patch      — merge read marks, args: rev (int), add (object), cut (int ms)
   meta_reset      — delete all shared metadata files (plugin reset)
 """
 
@@ -301,6 +302,88 @@ def do_meta_put(stash, zh=True):
         return
     emit_result({"mode": "meta_put", "name": name, "ok": True, "rev": doc["rev"],
                  "updatedAt": doc["updatedAt"]})
+
+
+def do_meta_patch(stash, zh=True):
+    """增量合并已读标记：浏览器只传本批新增，服务端读旧文件合并后写回。
+
+    只给 read 用。其他元数据（关注 / 忽略 / 设置）的结构不适合按 key 合并，
+    继续走 meta_put 的整份替换。rev 校验和 meta_put 一致：落后就返回 stale，
+    前端更新 rev 后重发本批；已经合进去的 key 按最大时间戳幂等，重发安全。
+    """
+    name = meta_name_arg(stash, zh)
+    if not name:
+        return
+    if name != "read":
+        emit_error(_t(zh, "meta_patch 只支持 read", "meta_patch only supports read"))
+        return
+    try:
+        rev = int(stash.get_arg_raw("rev", 0))
+    except (TypeError, ValueError):
+        emit_error(_t(zh, "meta_patch 缺少 rev", "meta_patch requires rev"))
+        return
+    add = stash.get_arg_raw("add", None)
+    if not isinstance(add, dict):
+        emit_error(_t(zh, "meta_patch 的 add 必须是对象", "meta_patch add must be an object"))
+        return
+    try:
+        cut = int(stash.get_arg_raw("cut", 0) or 0)
+    except (TypeError, ValueError):
+        cut = 0
+
+    # 单批上限：正常一次 flush 只有几十条；这个上限只防调用方把整份 marks 当
+    # patch 塞进来，又回到全量上传。
+    if len(add) > 5000:
+        emit_error(_t(zh, "meta_patch 单批超过 5000 条", "meta_patch batch exceeds 5000 marks"))
+        return
+    merged_add = {}
+    for k, ts in add.items():
+        try:
+            merged_add[str(k)] = int(ts)
+        except (TypeError, ValueError):
+            emit_error(_t(zh, "meta_patch 的时间戳必须是整数", "meta_patch timestamps must be integers"))
+            return
+
+    cur = meta_load(name)
+    cur_rev = int(cur.get("rev") or 0)
+    if rev != cur_rev:
+        emit_result({"mode": "meta_patch", "name": name, "ok": False, "stale": True,
+                     "rev": cur_rev, "data": cur.get("data")})
+        return
+
+    cur_data = cur.get("data")
+    if not isinstance(cur_data, dict):
+        cur_data = {}
+    raw_marks = cur_data.get("marks")
+    marks = dict(raw_marks) if isinstance(raw_marks, dict) else {}
+    for k, ts in merged_add.items():
+        if ts > int(marks.get(k, 0) or 0):
+            marks[k] = ts
+
+    pruned = 0
+    if cut > 0:
+        for k in list(marks.keys()):
+            if int(marks[k]) < cut:
+                del marks[k]
+                pruned += 1
+
+    payload = {"marks": marks}
+    blob = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    if len(blob.encode("utf-8")) > META_MAX_BYTES:
+        emit_error(_t(zh,
+                      f"已读记录超过 {META_MAX_BYTES // 1048576} MB，拒绝写入",
+                      f"Read marks exceed {META_MAX_BYTES // 1048576} MB — write rejected"))
+        return
+    try:
+        doc = meta_save(name, cur_rev + 1, payload)
+    except OSError as e:
+        log_warn(f"meta_patch {name} failed: {e}")
+        emit_error(_t(zh,
+                      f"共享数据写入失败：{_oserror_reason(e)}",
+                      f"Could not write the shared metadata: {e}"))
+        return
+    emit_result({"mode": "meta_patch", "name": name, "ok": True, "rev": doc["rev"],
+                 "added": len(merged_add), "pruned": pruned})
 
 
 def do_meta_reset(stash, zh=True):
@@ -1596,6 +1679,8 @@ def main():
             do_meta_get(stash, zh)
         elif mode == "meta_put":
             do_meta_put(stash, zh)
+        elif mode == "meta_patch":
+            do_meta_patch(stash, zh)
         elif mode == "meta_reset":
             do_meta_reset(stash, zh)
         else:

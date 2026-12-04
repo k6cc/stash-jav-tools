@@ -2235,6 +2235,7 @@
   // 已读/设置这类小请求 15 秒就够；关注与说明类写入仍沿用主模块默认的 30 秒。
   var META_SHORT_TIMEOUT = 15000;
   function metaPut(name, data, timeoutMs) { return SSD.dpMeta.put(name, data, timeoutMs); }
+  function metaPatch(name, patch, timeoutMs) { return SSD.dpMeta.patch(name, patch, timeoutMs); }
   function metaReload(name) { return SSD.dpMeta.reload(name); }
   function metaSetRev(name, rev) { SSD.dpMeta.setRev(name, rev); }
   function metaFailToast(name, r) {
@@ -2379,6 +2380,8 @@
   // 这是全插件最热的一条写路径：快速翻场景时一秒能标十几条，逐条写服务器
   // 既慢又会自己撞 rev。所以内存先记、攒起来提交：
   //   · 触发点 —— 弹窗关闭、切视图、pagehide，外加 1.5 秒静默兜底
+  //   · 传输 —— 只发这一批新增（meta_patch），服务端与旧 marks 合并；不再每次
+  //     重传整份已读表（2026-12-04）
   //   · 失败 —— 整批当场作废（内存与本地镜像都撤掉），只弹一次提示带「重试」；
   //     除此之外任何触发点都不会再发这一批，页面重开也不补传（用户 2026-12-01 定：
   //     失败就是失败，让用户自己判断要不要点重试，不做「过一会儿偷偷写进去」）
@@ -2432,7 +2435,10 @@
   // allowStale：stale 只重来一次，避免服务端一直被别人抢先时死循环
   function submitRead(batch, allowStale) {
     var st = readStore();
-    return metaPut("read", { marks: st.marks }, META_SHORT_TIMEOUT).then(function (w) {
+    return metaPatch("read", {
+      add: batch,
+      cut: Date.now() - readTtlMs(),
+    }, META_SHORT_TIMEOUT).then(function (w) {
       if (w && w.ok) {
         _readFailed = null;
         _readDirty = Object.keys(_readBatch).length > 0;   // 提交期间又标了新的
@@ -2441,6 +2447,7 @@
         return true;
       }
       if (w && w.stale && allowStale) {
+        // 别的设备先写过：把它那份并进来，再带新 rev 重发本批（只重来一次）
         var sm = (w.data && w.data.marks) || {};
         var merged = Object.assign({}, sm);
         Object.keys(st.marks).forEach(function (k) {
@@ -2473,7 +2480,7 @@
       if (!Object.keys(batch).length) return;
       return submitRead(batch, true);
     }).catch(function (e) {
-      // 走到这里是提交前的同步异常（metaPut 自己的失败已经在 submitRead 里处理）
+      // 走到这里是提交前的同步异常（metaPatch 自己的失败已经在 submitRead 里处理）
       _readFailed = null;
       SSD.toast(tc("已读记录没能保存：" + ((e && e.message) || e),
                    "Read marks were not saved: " + ((e && e.message) || e)),
@@ -2521,9 +2528,16 @@
       if (!Object.keys(sm).length && localKeys.length && !readSeeded()) {
         markReadSeeded();
         _readBatch = {};
-        localKeys.forEach(function (k) { _readBatch[k] = local.marks[k]; });
-        _readDirty = true;
-        readFlush();
+        _readDirty = false;
+        // 一次性迁移仍走整份 meta_put：老 localStorage 可能超过 patch 单批上限，
+        // 而且这是唯一一次上传，不必为省流量拆批。
+        metaPut("read", { marks: local.marks }, META_SHORT_TIMEOUT).then(function (w) {
+          if (!w || !w.ok) {
+            SSD.toast(tc("已读记录没能保存：" + readFailReason(w),
+                         "Read marks were not saved: " + readFailReason(w)),
+              { duration: 8000 });
+          }
+        });
         return;
       }
       if (localKeys.length && Object.keys(sm).length) {
@@ -6488,10 +6502,11 @@
       if (g && expanded) {
         var body = el("div", "ssd-dp-fgrp-body");
         // 搜索时组内也过滤；截断按过滤后的长度算（先 filter 再 slice）。
-        // 标签筛选同一口径：filterItems 里一并算，没搜索词时也要走
+        // 标签筛选同一口径：filterItems 里一并算，没搜索词时也要走。
+        // 统计口径与分组头一致：关闭预告统计时不把预告算进这组列表。
         // 关注页是多组纵向堆叠，组内再嵌一整套翻页会出现多套分页条、且共用
         // _dp.page 会互相串号 → 只显示前「每页」条，要看全部走分组头「详情」
-        var list = filterItems(g.items);
+        var list = filterItems(statItems(g));
         // 组顺序仍由 followSeq 冻住（有未读的演员组优先）；选中「未读场景」时
         // 只叠加组内排序，不动分组顺序，避免正在看的分组被整页重排。
         if (effectiveSort() === "unread") list = sortItems(list, "unread", "follow");
@@ -6500,6 +6515,23 @@
           body.appendChild(el("div", "ssd-dp-mini-sub", tc("这个分组里的新作品都不符合标签筛选", "No new scenes in this group match the tag filter")));
         } else {
           body.appendChild(sceneGrid(list.slice(0, lim), { unread: true, allowList: true }));
+          // 组内只截断、不翻页：明确告知还有多少部，并给一个去详情看全量的入口。
+          if (list.length > lim) {
+            var rest = list.length - lim;
+            var more = el("button", "ssd-dp-fgrp-more");
+            more.type = "button";
+            more.title = tc("查看全部 " + list.length + " 部", "View all " + list.length);
+            var moreLine = el("span", "ssd-dp-fgrp-more-text");
+            moreLine.appendChild(document.createTextNode(
+              tc("仅显示前 " + lim + " 部，还有 " + rest + " 部・", "Showing " + lim + " of " + list.length + " · ")));
+            moreLine.appendChild(el("span", "ssd-dp-fgrp-more-link", tc("查看全部 →", "View all →")));
+            more.appendChild(moreLine);
+            more.addEventListener("click", function (e) {
+              e.stopPropagation();
+              openPerfFilter(g);
+            });
+            body.appendChild(more);
+          }
         }
         grp.appendChild(body);
       }
@@ -9306,7 +9338,7 @@
     followBootstrap();    // 共享关注名单：服务端优先，空则上传本机这份（论坛 #63）
     genderBootstrap();    // 性别偏好同理（跨设备一致，不再跟着浏览器走）
     ignoreBootstrap();    // 忽略名单同理
-    readBootstrap();      // 已读记录：并集合并，空则上传本机这份
+    readBootstrap();      // 已读记录：服务端优先；服务器为空才把本机旧记录迁一次
     sweepBadDpKeys();     // 坏键兜底清理（用户 2026-11-27 回归 F6）
     purgeOldCacheVersions(); // 升 v4 后旧的 .v1/.v2/.v3 缓存（只占配额、不再被读）
     migrateSmallCaches();    // 小对象缓存（owned/linked/trendingPerf/coAvatar）统一进 IDB

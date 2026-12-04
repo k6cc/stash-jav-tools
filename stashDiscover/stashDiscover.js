@@ -22,7 +22,7 @@
   window.__ssdLoaded = true;
 
   var PLUGIN_ID = "stashDiscover";
-  var PLUGIN_VERSION = "2.9.13";
+  var PLUGIN_VERSION = "2.9.14";
   // DOM event fired after a discover-page scene is saved to the library;
   // discover.js listens and drops the card from its results
   var SCENE_SAVED_EVENT = "ssd:scene-saved";
@@ -11952,6 +11952,20 @@
         return { ok: false, error: (e && e.message) || String(e) };
       });
   }
+  // 已读增量：只传本批 add 和过期裁剪线 cut，服务端合并。成功响应不回整份
+  // marks；只有 stale（别的设备先写过）才带回服务器那份，供前端并集后重发。
+  function dpMetaPatch(name, patch, timeoutMs) {
+    return dpMetaCall({
+      mode: "meta_patch", name: name, rev: _dpMetaRev[name] || 0,
+      add: (patch && patch.add) || {}, cut: (patch && patch.cut) || 0,
+    }, timeoutMs).then(function (r) {
+      if (r && r.ok) { _dpMetaRev[name] = r.rev; return { ok: true }; }
+      if (r && r.stale) { _dpMetaRev[name] = r.rev; return { ok: false, stale: true, data: r.data, rev: r.rev }; }
+      return { ok: false, error: (r && r.error) || "" };
+    }, function (e) {
+      return { ok: false, error: (e && e.message) || String(e) };
+    });
+  }
   function dpMetaReload(name) {
     return dpMetaGet(name).then(function (r) {
       if (r) _dpMetaRev[name] = r.rev || 0;
@@ -12871,7 +12885,8 @@
     banButton: ssdBanButton,
     // 共享元数据通道（关注/忽略/性别偏好/已读）：四份数据、一张 rev 表
     dpMeta: {
-      rev: _dpMetaRev, get: dpMetaGet, put: dpMetaPut, reload: dpMetaReload,
+      rev: _dpMetaRev, get: dpMetaGet, put: dpMetaPut, patch: dpMetaPatch,
+      reload: dpMetaReload,
       resetAll: dpMetaReset,
       setRev: function (name, rev) { _dpMetaRev[name] = rev || 0; },
     },

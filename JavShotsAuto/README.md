@@ -1,6 +1,6 @@
 # JavShotsAuto
 
-> v1.0.0：补剧照 + 横竖两版封面 + 合集关联，纯后台
+> v1.0.1：钩子日志改队列静默 10 秒汇总，异常一律留痕；补剧照 + 横竖两版封面 + 合集关联，纯后台
 
 Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给**有文件但缺剧照、缺图库、缺封面/合集**的 JAV 场景补齐三样东西 —— 番号 → r18.dev 详情 → 剧照下载到场景同目录 `extrafanart/`、竖版封面落到 `<场景文件>-poster.jpg`、横版封面落到 `<场景文件>-fanart.jpg` → 增量扫描入库 → 建库并关联场景（剧照 + 两版封面都进库，封面用竖版）→ 按 Series 建/复用合集 Group 并关联场景（front 竖版、back 横版）。图库由本插件自建，图片元数据交给 [ImageMetaSync](../ImageMetaSync/README.md) 接管。
 
@@ -16,7 +16,7 @@ Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给
 ## 安装
 
 1. 将整个 `JavShotsAuto` 文件夹复制到 Stash 插件目录（通常是数据目录下的 `plugins/`）
-2. 重启 Stash，在「设置 → 插件」确认 Scene Shots Auto 已启用
+2. 重启 Stash，在「设置 → 插件」确认 JavShotsAuto 已启用
 3. 任务列表页出现「Backfill Scene Shots」即安装成功
 
 ## 设置

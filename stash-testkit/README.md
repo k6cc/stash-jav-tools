@@ -34,6 +34,7 @@ stash-testkit/
 │   ├── stashDiscover/       # 发现页/弹窗/Jackett/TPDB 链路验证（文档分层 + scripts/ 放全部脚本，入口 NOTES.md）
 │   ├── ImageMetaSync/       # 图库图片元数据回填：E2E/兜底/锁队列/全库审计（入口 NOTES.md）
 │   ├── tagMerge/            # tagMerge 映射维护：业务语义 + scripts/ 工具（入口 NOTES.md）
+│   ├── JavShotsAuto/        # 剧照/封面/合集补全：日志页实测口径与误判清单（入口 NOTES.md）
 │   └── SceneBackfill/         # 补档：状态机/规则语义/入库路径语义/实测坑 + scripts/ 一键验收（入口 NOTES.md）
 └── _archive/               # 历史排查结论/一次性验证报告（深查时再翻）
 ```
@@ -142,6 +143,8 @@ stash-testkit/
 - **改语义 / 删功能后旧口径会留在五处**：代码注释、字符串与常量、CSS 注释、docstring、README 与测试文档。`git grep` 按英文标识符常漏中文口径词（「推后复核」「兜底 N」），中文词必须再按词单独扫一遍；删「兼容旧值」分支前先 `state_snapshot.py stats <插件> --field <键>` 确认实机命中 0。
 - **`reloadPlugins` 只认代码与 `version`**：改完 README / docs 这类文件不会因为重载就同步到部署副本，`deploy_plugin.py <src> --check` 逐文件比 md5，别拿版本号当同步凭据。
 - **`logs` 响应可能夹带历史非 UTF-8 字节**（GBK 输出混在 UTF-8 流里）：严格解码会让整条轮询崩，一律用 `errors="replace"`（`stash_client.py` 已内置）。
+- **手工 `python <插件>.py` 跑的 stderr 不进 Stash 日志页**：日志页只收 Stash 自己拉起的插件进程（`[Plugin / <名>]` 前缀）。要验证「钩子写进日志页」必须让 Stash 触发（改场景字段 / 任务页 / `runPluginOperation`），再用 `log_tail.py --wait` 等行；本地直跑的 stderr 只在你自己的控制台。
+- **插件日志行不要自带时间戳和 `[插件名]` 前缀**：Stash 已加 `时间 + [Plugin / 名]`，再自带一遍就是 `[Plugin / X] 2026-… [X] …` 双重前缀（`log_tail.py` 输出可直接看出）。
 - **破坏性测试前备份**：实例数据目录或 `stash-go.sqlite`。
 - **测流媒体/播放别用 `--virtual-time-budget`**：headless Chrome 加该参数时媒体时钟不推进、`currentTime` 恒为 0，验证播放与 seek 恢复必须跑真实时间。
 - **用 CDP 驱动 Chrome 必须带 `--remote-allow-origins=*`**，否则 WebSocket 握手 403；`browser-automation-cdp` 技能的 `start_chrome.py` 已内建该参数，手动启动浏览器时别漏。额外 flag 用它的 `--extra` 透传。
@@ -159,6 +162,7 @@ stash-testkit/
 | `gen_test_video.py` | 生成内容唯一测试视频 |
 | `db_cleanup.py` | 测试收尾 DB 孤儿清理（`--prefix` 白名单，`--dry-run` 预览） |
 | `plugin_op.py` | 任意插件跑 `runPluginOperation`，参数走 JSON 文件/串（多行规则与正则在 shell 里必被吃引号） |
+| `log_tail.py` | 读 Stash 服务器日志页（GraphQL `{ logs { time level message } }`）：按插件名/关键词过滤、`--since` 限时、`--wait <正则>` 轮询等新行。验证纯后台插件的日志页输出用它，不用登录 UI |
 | `state_snapshot.py` | 插件 `plugin-data/<id>/state.json` 快照 / 还原 / 查看；`stats [--field k] [--top]` 看每层键的填充数或某字段取值分布（删「兼容旧值」分支前先确认命中 0） |
 | `deploy_plugin.py` | 同步插件源码到实例 → `reloadPlugins` → 轮询校验 `version`；同 id 旧副本报警。`--check` 只逐文件比 md5（源改过文档但没再同步会立刻报出来；Stash 生成的 `manifest` 已排除） |
 | `set_plugin_config.py` | 安全改插件配置：`configuration{plugins}` 读整份 → 合并 `key=value` / `--unset key` → 整份 `configurePlugin` → 回读校验。默认拒绝键数变少的写入（防整份替换丢配置）；`--dump` 看现状、`--dry-run` 只看差异。**切模式/改任何插件配置都用它** |

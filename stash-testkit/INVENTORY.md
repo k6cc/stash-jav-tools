@@ -27,6 +27,7 @@
 | 测 tagCreate 兜底真库端到端 | `tests/nfoSceneParser/scripts/test_tag_create_fallback_live.py` | 自动挑候选源名，测完自清理 |
 | **部署/更新插件并校验版本** | `deploy_plugin.py` | `python deploy_plugin.py E:/Temp/stash-jav-tools/SceneBackfill --in-place`（覆盖文件 → reloadPlugins → 轮询 version；同 id 旧副本会报警）。从插件源安装的插件必须加 `--in-place`，删目录会被 Stash 当成卸载，检查更新失效。改完 README 等非代码文件补跑 `--check` 比 md5 |
 | 跑任意插件 op（参数复杂时必用） | `plugin_op.py` | `python plugin_op.py SceneBackfill '{"mode":"capture","lang":"zh"}'`（或 `--file args.json`；`--raw` 看 errors） |
+| **看服务器日志页 / 验证纯后台插件写进日志** | `log_tail.py` | `python stash-testkit/log_tail.py --grep JavShotsAuto --limit 10`；等新行：`... --grep JavShotsAuto --wait "scene\(s\) queued" --timeout 60`（走 GraphQL `logs`，不用登录 UI） |
 | **改插件配置 / 临时切模式测试**（别手搓 `configurePlugin`） | `set_plugin_config.py` | `python set_plugin_config.py SceneBackfill --dump` 看整份；`... SceneBackfill pipeline=whisparr` 改一项（其余原样回传 + 回读校验）；`--unset pipeline` 还原；`--dry-run` 只看差异。默认拒绝键数变少的写入 |
 | 改插件状态做 UI 验证前存/还原 | `state_snapshot.py` | `snap` → 测 → `restore`（先停守护，否则 90 s 内被整份覆盖）；`stats [--field holdReason]` 看字段填充 / 取值分布 |
 | 多视口 UI 回归（对齐/列数/换行/横向溢出） | `ui_probe.py` | `python ui_probe.py --path /plugins/SceneBackfill --selector ".sb-check-name" --sizes 345,390,768,860,1024` |

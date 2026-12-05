@@ -98,9 +98,10 @@ def has_image(image_path):
 def log(msg):
     line = "%s [st-backend] %s" % (datetime.datetime.now().isoformat(), msg)
     with _LOG_LOCK:
-        # stderr 是 Stash 官方插件日志通道（[Plugin / 插件名] 前缀，errLog 控制级别）
+        # stderr 是 Stash 官方插件日志通道：行首的「时间 + [Plugin / 插件名]」由 Stash 自己加，
+        # 这里只写正文，否则日志页会出现双份时间与两份插件名
         try:
-            sys.stderr.write(line + "\n")
+            sys.stderr.write(str(msg) + "\n")
             sys.stderr.flush()
         except Exception:
             pass

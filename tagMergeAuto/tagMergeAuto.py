@@ -20,16 +20,26 @@ Tag Merge Auto v1.2.5: 后台自动合并 tag（tagMerge 的无 UI 版本，零�
 映射库键 = 目标 tag 名，值 = 源 tag 名列表；"_" 开头的键（说明/被忽略的映射）跳过。
 标准库 only。
 """
-import sys, json, re, unicodedata, os, datetime, time
+import sys, json, re, unicodedata, os, datetime, time, subprocess
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-MAP_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tag_merge_map.json")
-LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tag_merge_auto.log")
-FILL_CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fill_cache.json")
+PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
+MAP_FILE = os.path.join(PLUGIN_DIR, "tag_merge_map.json")
+LOG = os.path.join(PLUGIN_DIR, "tag_merge_auto.log")
+FILL_CACHE_FILE = os.path.join(PLUGIN_DIR, "fill_cache.json")
+
+# 钩子日志聚合（规范见 docs/reference/background-plugin-hook-logging.md）：
+# 钩子把「合并/跳过/失败」写成事件行，由一次性 summary worker 在静默窗口后汇总成一行送日志页。
+STATE_DIR = os.path.join(PLUGIN_DIR, ".tgm_state")
+EVENTS_FILE = os.path.join(STATE_DIR, "events.jsonl")
+SUMMARY_LOCK = os.path.join(STATE_DIR, "summary.lock")
+PENDING_FILE = os.path.join(STATE_DIR, "pending.jsonl")
+DRAIN_GRACE_SECONDS = 10
+LOCK_STALE_SECONDS = 120
 
 # 归一化规则与 tagMerge.js 一致：NFKC（全角→半角）、小写、去空白与分隔符
 SEP_RE = re.compile(r"[\s\u3000·、，,。/\-—_・]+")
@@ -237,7 +247,7 @@ def handle_hook(gql, lang, args, settings):
 
     mapping, map_err, _map_path = load_map(lang)
     if map_err:
-        log("hook skip: mapping %s (new tag '%s' not merged)" % (map_err, name))
+        evt("skip", "hook skip: mapping %s (new tag '%s' not merged)" % (map_err, name), name=name)
         print(json.dumps({"output": "skip (mapping %s)" % map_err}))
         return
     target_names = set(m["target"] for m in mapping)
@@ -265,7 +275,7 @@ def handle_hook(gql, lang, args, settings):
         tags = ((res or {}).get("findTags") or {}).get("tags") or []
         if tags: dest_tag = tags[0]
     except Exception as e:
-        log("hook dest lookup error: %s" % e)
+        evt("error", "hook dest lookup error: %s" % e, name=name)
 
     g = {"target": m["target"], "dest": dest_tag,
          "sources": [t] if t.get("id") else []}
@@ -275,7 +285,9 @@ def handle_hook(gql, lang, args, settings):
     try:
         r = run_group(gql, g, consumed)
         if r:
-            log("hook merged '%s' -> '%s' (dest %s, created=%s)" % (name, r["target"], r["dest_id"], r["created"]))
+            evt("merged", "hook merged '%s' -> '%s' (dest %s, created=%s)"
+                % (name, r["target"], r["dest_id"], r["created"]),
+                name=name, target=r["target"], dest=r["dest_id"])
             # 合并成功后自动补 stash_id（插件页设置 autoFillStashId 默认开；显式 False 才关）
             if settings.get("autoFillStashId") is not False:
                 try:
@@ -289,16 +301,18 @@ def handle_hook(gql, lang, args, settings):
                             finally:
                                 save_fill_cache(cache)
                             if ok:
-                                log("hook auto-filled stash_id '%s' <- %s (%s)" % (dt.get("name"), box["name"], why))
+                                evt("filled", "hook auto-filled stash_id '%s' <- %s (%s)"
+                                    % (dt.get("name"), box["name"], why), name=dt.get("name"))
                             elif why == "skip":
-                                log("hook fill skipped '%s' <- %s (already written)" % (dt.get("name"), box["name"]))
+                                log("hook fill skipped '%s' <- %s (already written)"
+                                    % (dt.get("name"), box["name"]), to_stderr=False)
                 except Exception as e:
-                    log("hook auto-fill stash_id error: %s" % e)
+                    evt("error", "hook auto-fill stash_id error: %s" % e, name=name)
             print(json.dumps({"output": "merged '%s' into '%s'" % (name, r["target"])}))
         else:
             print(json.dumps({"output": "skip (no effective sources)"}))
     except Exception as e:
-        log("hook merge error: %s" % e)
+        evt("error", "hook merge error: %s" % e, name=name)
         print(json.dumps({"output": "merge error", "error": str(e)}))
 
 # ---------- 填充 stash_id（与 tagMerge.js 填充ID Tab 规则一致） ----------
@@ -513,13 +527,15 @@ def log_progress(p):
 def log_info(msg):
     _proto("i", str(msg))
 
-def log(msg):
+def log(msg, to_stderr=True):
     line = "%s [tgm-backend] %s" % (datetime.datetime.now().isoformat(), msg)
     try:
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(line + "\n")
     except Exception:
         pass
+    if not to_stderr:
+        return
     # stderr 是 Stash 官方插件日志通道：行首的「时间 + [Plugin / 插件名]」由 Stash 自己加，
     # 这里只写正文，否则日志页会出现双份时间与两份插件名
     try:
@@ -527,6 +543,211 @@ def log(msg):
         sys.stderr.flush()
     except Exception:
         pass
+
+
+# ---------- 钩子日志聚合：事件行 + 一次性 summary worker ----------
+def evt(kind, msg, **fields):
+    """钩子事件：明细只进插件日志文件，事件行交给 summary worker 汇总成一行日志页。"""
+    log(msg, to_stderr=False)
+    rec = {"t": round(time.time(), 3), "kind": kind}
+    rec.update({k: v for k, v in fields.items() if v not in (None, "")})
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(EVENTS_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception as e:
+        # 事件写不进去就不能指望 worker 汇报了，当场说
+        log("event write failed: %s" % e)
+
+
+def _has_events():
+    try:
+        return os.path.getsize(EVENTS_FILE) > 0
+    except OSError:
+        return False
+
+
+def _read_rows(path):
+    rows = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return rows
+
+
+def _take_events():
+    """整体挪走再读：钩子后续追加落到新文件，不会和清空打架。"""
+    if not _has_events():
+        return []
+    taken = EVENTS_FILE + ".flush"
+    try:
+        os.replace(EVENTS_FILE, taken)
+    except OSError:
+        return _read_rows(EVENTS_FILE)
+    rows = _read_rows(taken)
+    try:
+        os.unlink(taken)
+    except OSError:
+        pass
+    return rows
+
+
+def _append_pending(text):
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(PENDING_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": round(time.time(), 3), "text": text}, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def _take_pending():
+    if not os.path.exists(PENDING_FILE):
+        return []
+    taken = PENDING_FILE + ".flush"
+    try:
+        os.replace(PENDING_FILE, taken)
+    except OSError:
+        return []
+    rows = _read_rows(taken)
+    try:
+        os.unlink(taken)
+    except OSError:
+        pass
+    return [r.get("text") for r in rows if r.get("text")]
+
+
+def _lock_stale():
+    try:
+        return (time.time() - os.path.getmtime(SUMMARY_LOCK)) > LOCK_STALE_SECONDS
+    except OSError:
+        return False
+
+
+def _touch_lock():
+    try:
+        os.utime(SUMMARY_LOCK, None)
+    except OSError:
+        pass
+
+
+def _release_lock():
+    try:
+        os.unlink(SUMMARY_LOCK)
+    except OSError:
+        pass
+
+
+def spawn_summary_worker(conn):
+    """钩子收尾派生一次性汇总进程；已有 worker 在跑就不重复起。"""
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+    except OSError:
+        pass
+    if os.path.exists(SUMMARY_LOCK):
+        if not _lock_stale():
+            return
+        _release_lock()
+    try:
+        fd = os.open(SUMMARY_LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except OSError:
+        return
+    try:
+        os.write(fd, str(os.getpid()).encode())
+    finally:
+        os.close(fd)
+    env = dict(os.environ)
+    env["TGM_CONN"] = json.dumps(conn or {})
+    kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                  cwd=PLUGIN_DIR, env=env)
+    if os.name == "nt":
+        kwargs["creationflags"] = 0x00000008 | 0x00000200
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "--mode", "summary"], **kwargs)
+    except Exception as e:
+        _release_lock()
+        log("summary worker spawn failed: %s" % e)
+
+
+M_PLUGIN_OP = "mutation($id: ID!, $a: Map!){ runPluginOperation(plugin_id:$id, args:$a) }"
+
+
+def _report_to_log(gql, text):
+    """让 Stash 临时拉起本插件把一行字打到 stderr；失败重试一次，仍失败返回 False。"""
+    last = None
+    for _ in range(2):
+        try:
+            # plugin_id 是插件目录名（yml name 只决定显示名）
+            gql(M_PLUGIN_OP, {"id": "tagMergeAuto", "a": {"mode": "report", "text": text}}, timeout=20)
+            return True
+        except Exception as e:
+            last = e
+            time.sleep(2)
+    log("report to log page failed: %s" % last)
+    return False
+
+
+def _summary_text(rows, started):
+    counts = {}
+    names = []
+    for r in rows:
+        k = r.get("kind") or "?"
+        counts[k] = counts.get(k, 0) + 1
+        for key in ("name", "target"):
+            if r.get(key):
+                names.append(r[key])
+                break
+    uniq = []
+    for n in names:
+        if n not in uniq:
+            uniq.append(n)
+    line = "TagMergeAuto: %d tag event(s) in %ds -> merged=%d, filled=%d, skip=%d, error=%d" % (
+        len(rows), max(1, int(time.time() - started)),
+        counts.get("merged", 0), counts.get("filled", 0), counts.get("skip", 0), counts.get("error", 0))
+    if uniq:
+        line += " (" + ", ".join(uniq[:5]) + (", +%d more" % (len(uniq) - 5) if len(uniq) > 5 else "") + ")"
+    errs = [r.get("msg") for r in rows if r.get("kind") == "error" and r.get("msg")][:3]
+    return "\n".join([line] + errs)
+
+
+def summary_main():
+    try:
+        conn = json.loads(os.environ.get("TGM_CONN", "{}"))
+    except ValueError:
+        conn = {}
+    gql = make_gql(conn)
+    started = time.time()
+    deferred = _take_pending()          # 上一次没送出去的汇总行，先补发
+    _touch_lock()
+    rows = _take_events()
+    # 静默窗口：窗口内又来事件就继续攒，直到一段时间没有新 tag 才算这一轮结束
+    while True:
+        before = len(rows)
+        time.sleep(DRAIN_GRACE_SECONDS)
+        _touch_lock()
+        rows += _take_events()
+        if len(rows) > before:
+            continue
+        break
+    for text in deferred:
+        if not _report_to_log(gql, "(delayed) " + text):
+            _append_pending(text)
+    if rows:
+        text = _summary_text(rows, started)
+        if not _report_to_log(gql, text):
+            _append_pending(text)
+    _release_lock()
 
 def main():
     global _PAYLOAD
@@ -547,6 +768,17 @@ def main():
     gql = make_gql(conn)
     lang = stash_language(gql)
     settings = get_settings(gql)
+    if mode == "report":
+        # summary worker 的反调入口：进程由 Stash 拉起，stderr 进日志页；这里必须够轻
+        text = (args.get("text") or "").strip()
+        if text:
+            try:
+                sys.stderr.write(text + "\n")
+                sys.stderr.flush()
+            except Exception:
+                pass
+        print(json.dumps({"output": "ok"}))
+        return
     if mode == "scan_all":
         try:
             r = scan_all(gql, lang)
@@ -569,8 +801,15 @@ def main():
         try:
             handle_hook(gql, lang, args, settings)
         except Exception as e:
-            log("hook error: %s" % e)
+            evt("error", "hook error: %s" % e)
             print(json.dumps({"output": "hook error", "error": str(e)}))
+        finally:
+            # 钩子正常路径不打日志；只在真有事件时派汇总进程
+            if _has_events():
+                spawn_summary_worker(conn)
 
 if __name__ == "__main__":
-    main()
+    if "--mode" in sys.argv and sys.argv[sys.argv.index("--mode") + 1:] == ["summary"]:
+        summary_main()
+    else:
+        main()

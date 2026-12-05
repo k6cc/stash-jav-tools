@@ -66,7 +66,13 @@ Stash 纯后台插件（`interface: raw`，不注入任何页面脚本/样式）
 
 ## 日志
 
-结果写入插件目录的 `tag_merge_auto.log`（钩子/任务每次触发一行摘要：命中映射、合并方向、源列表、填充写入/冲突/未命中、失败项），**同时经 stderr 写入 Stash 日志**（`[Plugin / Tag Merge Auto]` 前缀，级别由 yml `errLog` 控制，默认 info）。
+钩子本身不刷屏：一次入库连续触发多个新 tag 时，插件把这些事件攒在 `.tgm_state/events.jsonl`，由一次性汇总进程在**队列静默 10 秒**后往 Stash 日志页写一行，形如：
+
+```
+TagMergeAuto: 6 tag event(s) in 22s -> merged=5, filled=4, skip=0, error=0 (3P/4P, 中文字幕, 单体作品, …)
+```
+
+失败原因最多再跟 3 条。日志页写失败会重试一次，仍失败就把那一行排队到 `.tgm_state/pending.jsonl`，下一次触发时带 `(delayed)` 前缀补发——晚到可以，丢不行。逐条明细仍在插件目录的 `tag_merge_auto.log`（带时间戳，含未合并的新 tag 名）。
 
 ## 免责
 

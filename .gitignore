@@ -17,6 +17,7 @@ tagMergeAuto/fill_cache.json
 # 插件运行时状态目录（pending 队列 / 缓存 / 进度 / dead-letter）
 auto_state/
 .jsa_state/
+.tgm_state/
 
 # 备份/临时文件
 *_original.js

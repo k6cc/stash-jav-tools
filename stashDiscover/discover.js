@@ -2808,12 +2808,15 @@
   function relTime(ts) {
     if (!ts) return "";
     var s = Math.floor((Date.now() - ts) / 1000);
-    if (s < 60) return tc("刚刚更新", "updated just now");
+    // 英文比中文天然长 80px 左右，页头又必须和刷新按钮同一行（481–560px）。
+    // 英文改用界面惯用的紧凑写法：just now / 59m ago / 2h ago / 2d ago，
+    // 不再重复 "updated"（位置和刷新图标已经说明这是更新时间）。
+    if (s < 60) return tc("刚刚更新", "just now");
     var m = Math.floor(s / 60);
-    if (m < 60) return tc(m + " 分钟前更新", "updated " + m + " min ago");
+    if (m < 60) return tc(m + " 分钟前更新", m + "m ago");
     var h = Math.floor(m / 60);
-    if (h < 24) return tc(h + " 小时前更新", "updated " + h + " h ago");
-    return tc(Math.floor(h / 24) + " 天前更新", "updated " + Math.floor(h / 24) + " d ago");
+    if (h < 24) return tc(h + " 小时前更新", h + "h ago");
+    return tc(Math.floor(h / 24) + " 天前更新", Math.floor(h / 24) + "d ago");
   }
   // 关注记录里的 image 是关注当时的绝对地址（Stash GraphQL 的 image_path 会带
   // 当时访问的 host，可能是 127.0.0.1、局域网 IP 或 Tailscale 地址）。换网络后

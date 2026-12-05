@@ -42,7 +42,7 @@ Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给
 
 | 入口 | 触发 | 行为 |
 |---|---|---|
-| 钩子 `Scene.Create.Post` / `Scene.Update.Post` | 场景新建或更新 | 缺剧照/缺封面/缺图库/缺合集的场景进入队列，后台补齐；四样都齐的场景直接跳过。钩子本身只入队，并在 **Settings → Logs** 留一行 `scene <id> queued for shots` |
+| 钩子 `Scene.Create.Post` / `Scene.Update.Post` | 场景新建或更新 | 缺剧照/缺封面/缺图库/缺合集的场景进入队列，后台补齐；四样都齐的场景直接跳过。钩子本身不打日志，结果由 worker 收尾时汇总成一行写进 **Settings → Logs**（见「核心机制 · 日志」） |
 | 任务「Backfill Scene Shots」 | 任务列表页手动 | 列出所有没有图库的场景，最多 `Scenes per run` 个入队；队列处理完再点一次即可继续 |
 
 ## 核心机制
@@ -61,7 +61,8 @@ Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给
 - **合集封面地址的来源**：这一趟真下载了就记下实际用的 URL；盘上早就有图（老库）时不重下，只用 `Range` 取 1KB 头探一下哪个地址有效（`awsimgsrc` 不支持 HEAD）——探到的 URL 只用于回退兜底
 - **只补「建库这一趟」**：已经有图库的场景一律跳过 —— 封面与合集不会回头补到老库上（老库格式杂、回退分支太多，明确不做回填）。存量的「无图库」场景靠任务页批量跑一次即可：批量只挑状态库里没记录过的场景，试过的不再重跑；网络/索引失败留给下一次场景更新的钩子去重试
 - **横版封面的缺货**：素人向等片子源上只有竖版，拿不到横版就只落竖版并记进状态文件（`no_landscape`），以后不再为横版重查 r18、也不再探 CDN；这类场景的合集只挂 `front_image`，不会挂 404
-- **进度播报**：worker 是 detached 进程，自己的 stdout 进不了 Stash，所以每 `Progress every N scenes` 个场景就用 `runPluginOperation` 让 Stash 临时拉起本插件的 `report` 模式（不建作业记录），由它往 stderr 吐一行 `JavShotsAuto: 40/200 done (…)`，落进 **Settings → Logs** 的服务器日志页
+- **进度播报**：worker 是 detached 进程，自己的 stdout 进不了 Stash，所以每 `Progress every N scenes` 个场景就调一次 `runPluginOperation`，让 Stash 临时拉起本插件的 `report` 模式（不建作业记录），由它往 stderr 吐一行 `JavShotsAuto: 40/200 done (…)`，落进 **Settings → Logs**
+- **日志（钩子不刷屏、结果不丢）**：钩子正常时一声不吭；worker 把队列处理完后再等 10 秒复查，没有新事件才收尾，写一行 `JavShotsAuto: 3 scene(s) queued (532, 534, 535) -> done=2, skip_has_gallery=1, 12s`；失败原因最多再跟 3 条（其余指向 `worker.log`）。入队失败、worker 派生失败当场就写一行；上一轮 worker 被 kill / 容器重启（有 `run.start` 没 `run.end`、且单实例锁能抢到）时，下一次钩子先报 `previous run ended abnormally at …`。日志页写失败会重试一次，仍失败就排队到 `.jsa_state/report_pending.jsonl`，下次运行补发并标 `(delayed)`。规范见 `docs/reference/background-plugin-hook-logging.md`
 - **状态**：全部落插件目录 `.jsa_state/`，不写 `custom_fields`（写场景字段会再触发 `Scene.Update.Post`，钩子会自己套自己）
 
 ## 后台进程
@@ -89,4 +90,5 @@ Stash 的任务队列是串行的：任务自己跑着时，它发起的扫描�
 - 封面文件本身能复用就复用：盘上已有 `<base>-poster.jpg` / `<base>-fanart.jpg` 只做体积校验，不重新下载；`Overwrite existing files` 打开才会覆盖
 - 图库标题候选里的「番号」只在文件名以标准番号开头时才追加，避免把标题的第一段当成番号误配上别人的库
 - r18 偶发超时会重试两次再降级：降级只是**这一趟不建/不更新合集**，剧照与封面照旧落盘
-- 每 N 个场景的进度播报只往 **Settings → Logs** 的服务器日志页写一行纯文本，**不产生任务记录**：`runPluginOperation` 不建作业，任务页历史里不会堆积
+- 每 N 个场景的进度播报、以及一轮收尾的汇总，只往 **Settings → Logs** 写纯文本，**不产生任务记录**：`runPluginOperation` 不建作业，任务页历史里不会堆积
+- 收尾汇总要等队列静默 10 秒才出现，所以单场景也要十来秒才在日志页看到那一行；这 10 秒同时充当「新钩子还在路上」的缓冲，队列不会因此漏处理

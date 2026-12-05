@@ -52,6 +52,8 @@ STATE_FILE = os.path.join(STATE_DIR, "state.json")
 QUEUE_FILE = os.path.join(STATE_DIR, "queue.jsonl")
 LOCK_FILE = os.path.join(STATE_DIR, "run.lock")
 WORKER_LOG = os.path.join(STATE_DIR, "worker.log")
+# 服务器日志页写失败时先存这儿，下一次运行补发（宁可晚，不能丢）
+REPORT_PENDING = os.path.join(STATE_DIR, "report_pending.jsonl")
 
 SB_MERGE_TO = "sb_merge_to"
 SB_MERGE_AT = "sb_merge_at"
@@ -237,16 +239,17 @@ class JavShotsAuto:
             sid = self._stash.get_scene_id()
             if not sid:
                 return
-            sid = str(sid)
-            self.enqueue([sid], source="hook")
-            # 钩子只在服务器日志页留一行痕迹，任务页不产生 job 记录
-            log.ServerLine("scene %s queued for shots (%s)" % (sid, hook_type))
+            # 正常入队不吭声：日志页那一行由 worker 收尾时汇总（一波钩子合成一条）
+            self.warn_abnormal_run()
+            self.enqueue([str(sid)], source="hook")
             return
 
         if mode in ("batch", "scan_all"):
+            self.warn_abnormal_run()
             return self.run_task_batch()
 
         if mode == "scene":
+            self.warn_abnormal_run()
             return self.run_task_scene()
 
         if mode == "report":
@@ -330,7 +333,7 @@ class JavShotsAuto:
     # ---------------- 队列与后台 ----------------
     def enqueue(self, scene_ids, source=""):
         if not scene_ids:
-            return
+            return False
         os.makedirs(STATE_DIR, exist_ok=True)
         now = int(time.time())
         try:
@@ -339,8 +342,11 @@ class JavShotsAuto:
                     f.write(json.dumps({"scene_id": str(sid), "t": now, "src": source}) + "\n")
         except OSError as e:
             log.LogError("queue write failed: %r" % (e,))
-            return
-        self.spawn_worker()
+            # 入队失败没有 worker 会替它说话，必须当场进日志页
+            log.ServerLine("JavShotsAuto: enqueue failed for scene %s: %r"
+                           % (", ".join(str(s) for s in scene_ids), e))
+            return False
+        return self.spawn_worker()
 
     def spawn_worker(self):
         """派生 detached worker：抢不到锁说明已有 worker 在跑，它会顺手把队列清掉"""
@@ -363,26 +369,204 @@ class JavShotsAuto:
                                  stdout=subprocess.DEVNULL, stderr=log_fh)
         except Exception as e:
             log.LogError("worker spawn failed: %r" % (e,))
+            # 队列已经写了但没人处理：这条必须进日志页，否则表面「钩子没反应」
+            log.ServerLine("JavShotsAuto: worker spawn failed, %d scene(s) left queued: %r"
+                           % (self.queued_count(), e))
+            return False
         finally:
             log_fh.close()
+        return True
 
     def run_worker(self):
         if not self.acquire_lock():
-            return  # 已有 worker 在跑，它会处理队列
+            # 老 worker 还在：它在 grace 窗口里会把队列吃掉。这里短暂重试几次，
+            # 堵掉「老 worker 刚判断队列空、新钩子恰好入队」的毫秒级窗口。
+            for _ in range(3):
+                time.sleep(1)
+                if self.acquire_lock():
+                    break
+            else:
+                return
         self.trim_worker_log()
+        self.load_state()
+        self._run_ids = []
+        self._run_counts = {}
+        self._run_errors = []
+        self._run_started = time.time()
+        self._state["run"] = {"start_at": int(self._run_started), "queued": 0,
+                              "alive_at": int(self._run_started)}
+        self.save_state()
+        self.flush_pending_reports()
+        status = "abnormal"
+        crash = None
         try:
             while True:
                 ids = self.drain_queue()
                 if not ids:
-                    return
-                self.load_state()
+                    if self.wait_grace():
+                        continue
+                    break
+                for sid in ids:
+                    if sid not in self._run_ids:
+                        self._run_ids.append(sid)
+                self._state["run"]["queued"] = len(self._run_ids)
+                self.touch_run()
+                self.save_state()
                 try:
                     self.process_batch(ids)
                 except Exception as e:
                     log.LogError("worker batch failed: %r" % (e,))
+                    if len(self._run_errors) < 20:
+                        self._run_errors.append("worker batch failed: %r" % (e,))
                 self.save_state()
+            status = "done"
+        except Exception as e:
+            crash = e
+            self._run_errors.append("worker crashed: %r" % (e,))
         finally:
+            try:
+                # 先在持锁状态下落 run.end：钩子若恰好在锁释放后才读状态，
+                # 才不会把「刚刚正常结束」误判成硬中断
+                self.finish_run(status)
+            finally:
+                self.release_lock()
+        self.report_summary(int(time.time()))
+        if crash is not None:
+            raise crash
+
+    def finish_run(self, status):
+        end_at = int(time.time())
+        run = self._state.setdefault("run", {})
+        run["end_at"] = end_at
+        run["alive_at"] = end_at
+        run["status"] = status
+        self.save_state()
+
+    def wait_grace(self):
+        """队列空了再等 `DRAIN_GRACE_SECONDS` 秒复查：一波钩子合成一条日志，
+        低功耗设备 / 入库时别的队列在排队也多给点余量"""
+        deadline = time.time() + config.DRAIN_GRACE_SECONDS
+        while time.time() < deadline:
+            time.sleep(0.5)
+            if self.queued_count():
+                return True
+        return False
+
+    def queued_count(self):
+        try:
+            with open(QUEUE_FILE, "r", encoding="utf-8") as f:
+                return sum(1 for line in f if line.strip())
+        except OSError:
+            return 0
+
+    def report_summary(self, end_at):
+        """把这一轮（可能合并了好几波钩子）的结果写成日志页的 1–4 行"""
+        ids = self._run_ids
+        if not ids:
+            return
+        shown = ", ".join(ids[:5]) + (", …+%d" % (len(ids) - 5) if len(ids) > 5 else "")
+        stats = ", ".join("%s=%d" % kv for kv in sorted(self._run_counts.items())) or "nothing"
+        text = ("JavShotsAuto: %d scene(s) queued (%s) -> %s, %ds"
+                % (len(ids), shown, stats, max(0, end_at - int(self._run_started))))
+        log.LogInfo(text)
+        self.server_log(text)
+        failed = [e for e in self._run_errors if e]
+        for err in failed[:3]:
+            self.server_log("JavShotsAuto: %s" % err[:300])
+        if len(failed) > 3:
+            self.server_log("JavShotsAuto: +%d more failure(s), see worker.log"
+                            % (len(failed) - 3))
+
+    def server_log(self, text):
+        """写一行进 Stash 服务器日志页；失败重试一次，还失败就落 pending，下次补发"""
+        for attempt in (1, 2):
+            try:
+                self._stash.run_plugin_operation(PLUGIN_ID, {"mode": "report", "text": text})
+                return True
+            except Exception as e:
+                log.LogDebug("server log attempt %d failed: %r" % (attempt, e))
+                if attempt == 1:
+                    time.sleep(1)
+        self.pending_report(text)
+        return False
+
+    def pending_report(self, text):
+        try:
+            os.makedirs(STATE_DIR, exist_ok=True)
+            with open(REPORT_PENDING, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"t": int(time.time()), "text": text}, ensure_ascii=False) + "\n")
+        except OSError as e:
+            log.LogError("pending report write failed: %r" % (e,))
+
+    def flush_pending_reports(self):
+        """上次没发出去的日志行，这一次补发（加 `(delayed)` 前缀，不伪装成刚发生）"""
+        try:
+            with open(REPORT_PENDING, "r", encoding="utf-8") as f:
+                lines = [l.strip() for l in f if l.strip()]
+        except OSError:
+            return
+        if not lines:
+            return
+        left = []
+        for line in lines:
+            try:
+                text = str(json.loads(line).get("text") or "")
+            except ValueError:
+                continue
+            if not text:
+                continue
+            if not self.server_log("(delayed) %s" % text):
+                left.append(line)
+        try:
+            if left:
+                with open(REPORT_PENDING, "w", encoding="utf-8") as f:
+                    f.write("\n".join(left) + "\n")
+            else:
+                os.unlink(REPORT_PENDING)
+        except OSError as e:
+            log.LogError("pending report cleanup failed: %r" % (e,))
+
+    def warn_abnormal_run(self):
+        """上一次 worker 没写 run.end（被 kill / 容器重启 / 崩溃）时，钩子先喊一嗓子。
+
+        判据再加「alive_at 超过 5 分钟」，避免把正在干活的 worker 误判成死掉；
+        警告用旁路文件记「已提醒过哪一轮」，不去改 state.json —— 钩子进程写状态库会
+        和 worker 抢写，宁可多记一个文件也不冒丢数据点风险。"""
+        try:
+            with open(STATE_FILE, "r", encoding="utf-8") as f:
+                state = json.load(f)
+        except (OSError, ValueError):
+            return
+        if not isinstance(state, dict):
+            return
+        run = state.get("run") or {}
+        if not run or run.get("end_at"):
+            return
+        alive_at = int(run.get("alive_at") or run.get("start_at") or 0)
+        # 锁能抢到 = 没有任何 worker 在跑，上一轮必定是硬中断；锁被占着且心跳还新，
+        # 就认为它正在干活，别误报
+        no_worker = False
+        if self.acquire_lock():
             self.release_lock()
+            no_worker = True
+        if not no_worker and time.time() - alive_at < 300:
+            return
+        marker = os.path.join(STATE_DIR, "run_abnormal.warned")
+        try:
+            with open(marker, "r", encoding="utf-8") as f:
+                if f.read().strip() == str(alive_at):
+                    return
+        except OSError:
+            pass
+        log.ServerLine("JavShotsAuto: previous run ended abnormally at %s (%d scene(s) may "
+                       "still be queued)"
+                       % (time.strftime("%H:%M:%S", time.localtime(alive_at)),
+                          int(run.get("queued") or 0)))
+        try:
+            with open(marker, "w", encoding="utf-8") as f:
+                f.write(str(alive_at))
+        except OSError:
+            pass
 
     @staticmethod
     def trim_worker_log(limit=2 * 1024 * 1024):
@@ -403,9 +587,18 @@ class JavShotsAuto:
         total = len(ids)
         seen = [0]  # 已过账的场景数（用列表包一层，下面直接改）
 
+        def fail(sid, reason):
+            """记一条会进日志页的失败原因（最多留 20 条，够定位就行）"""
+            text = "scene %s: %s" % (sid, reason)
+            log.LogError(text)
+            if len(self._run_errors) < 20:
+                self._run_errors.append(text)
+
         def tick():
             """每 progress_every 个场景往 Stash 日志里播一条统计"""
             seen[0] += 1
+            self.touch_run()
+            self.save_state()
             every = self.progress_every
             if every > 0 and seen[0] % every == 0 and seen[0] < total:
                 self.report_progress(seen[0], total, counts)
@@ -414,8 +607,8 @@ class JavShotsAuto:
             try:
                 state, ctx = self.prepare(sid)
             except Exception as e:
-                log.LogError("scene %s prepare failed: %r" % (sid, e))
                 counts["error"] = counts.get("error", 0) + 1
+                fail(sid, "prepare failed: %r" % (e,))
                 tick()
                 continue
             if state == PREP_SKIP:
@@ -426,7 +619,8 @@ class JavShotsAuto:
             if state == PREP_READY:
                 result = self.finalize(ctx)
                 counts[result] = counts.get(result, 0) + 1
-                self.save_state()
+                if result == ST_FAILED:
+                    fail(sid, "gallery/build step failed (see worker.log)")
                 tick()
                 continue
             pending.append(ctx)
@@ -440,12 +634,11 @@ class JavShotsAuto:
             for ctx in pending:
                 indexed = self.wait_indexed(ctx)
                 if len(indexed) < len(ctx["paths"]):
-                    log.LogWarning("scene %s: %d/%d image(s) not indexed"
-                                   % (ctx["scene_id"], len(ctx["paths"]) - len(indexed),
-                                      len(ctx["paths"])))
                     self.mark(ctx["key"], ST_FAILED, count=len(ctx["paths"]),
                               reason="not indexed", scene_id=ctx["scene_id"])
                     counts[ST_FAILED] = counts.get(ST_FAILED, 0) + 1
+                    fail(ctx["scene_id"], "%d/%d image(s) not indexed after scan"
+                         % (len(ctx["paths"]) - len(indexed), len(ctx["paths"])))
                     tick()
                     continue
                 ctx["indexed"] = indexed
@@ -459,9 +652,12 @@ class JavShotsAuto:
                                              % (ctx["scene_id"], key))
                 result, _ = self.ensure_gallery_ctx(ctx)
                 counts[result] = counts.get(result, 0) + 1
-                self.save_state()
+                if result == ST_FAILED:
+                    fail(ctx["scene_id"], "gallery/build step failed (see worker.log)")
                 tick()
 
+        for k, v in counts.items():
+            self._run_counts[k] = self._run_counts.get(k, 0) + v
         stats = ", ".join("%s=%d" % kv for kv in sorted(counts.items()))
         log.LogInfo("worker done: %d scene(s), %s" % (total, stats or "nothing"))
         self._state["last_run"] = {"at": int(time.time()), "processed": total, "counts": counts}
@@ -549,6 +745,12 @@ class JavShotsAuto:
 
     def entry(self, key):
         return (self._state.get("entries") or {}).get(key) or {}
+
+    def touch_run(self):
+        """刷新「worker 还活着」的时间戳，供下一次钩子判断上一轮有没有异常中断"""
+        run = (self._state or {}).get("run")
+        if isinstance(run, dict):
+            run["alive_at"] = int(time.time())
 
     def mark(self, key, status, count=None, reason="", scene_id=None, gallery_id=None,
              series_id=None, series_name=None, poster_url=None, fanart_url=None,
@@ -1373,18 +1575,11 @@ class JavShotsAuto:
 
     # ---------------- 进度播报 ----------------
     def report_progress(self, done, total, counts):
-        """把一行统计写进 Stash 服务器日志页。
-
-        worker 是 detached 进程，自己的 stdout 进不了 Stash；所以反过来让 Stash 临时
-        拉起本插件的 report 模式（runPluginOperation，不建 job 记录），由它往 stderr
-        吐一行纯文本 —— 这就是 sceneTranslateAuto 用的那套做法。"""
+        """把一行阶段统计写进 Stash 服务器日志页（长跑批量时用，和收尾汇总互补）"""
         stats = ", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "nothing"
         text = "JavShotsAuto: %d/%d done (%s)" % (done, total, stats)
         log.LogInfo(text)
-        try:
-            self._stash.run_plugin_operation(PLUGIN_ID, {"mode": "report", "text": text})
-        except Exception as e:
-            log.LogDebug("progress report failed: %r" % (e,))
+        self.server_log(text)
 
     def report_only(self):
         """report 模式：只把 worker 递过来的那行统计吐成服务器日志页的一行"""

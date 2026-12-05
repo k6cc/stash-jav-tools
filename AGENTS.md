@@ -120,6 +120,7 @@ return max(LO, min(HI, v))
 - **新插件首次发布前**：读 `docs/reference/new-plugin-release.md`（release.yml 白名单 + stash-plugins 占位符）。
 - **做主题适配 / 排查「这个色不跟主题」前**：读 `docs/reference/theme-follow.md`（`--sx-*` 三层结构、采样与派生规则、与主题 `!important` 抢样式的做法）。
 - **动导航栏入口、未读角标或未读口径前**：读 `docs/reference/nav-badge.md`（两条数据路、缓存键与口径版本、跨树事件、`<b>` + `data-n` 与 `data-nav` 的成因）。
+- **给纯后台插件加日志、改钩子输出前**：读 `docs/reference/background-plugin-hook-logging.md`（钩子静默 + worker 静默窗口汇总、`runPluginOperation` 写日志页、上报失败补发、异常中断告警）。
 
 ## 测试工具集（stash-testkit/）
 

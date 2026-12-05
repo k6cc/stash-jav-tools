@@ -1,6 +1,6 @@
 # AGENTS.md
 
-本仓库是 Stash 插件集合（monorepo）：`sceneTranslate` / `sceneGallerySync` / `studioTools` / `JavStashLinker` / `performerMerge` / `tagMerge` / `studioToolsAuto` / `tagMergeAuto` / `sceneTranslateAuto` / `javstashAutofill+` / `stashDiscover` / `ImageMetaSync` / `peekaboo` / `SceneBackfill` 共 14 个插件 + 根 `README.md` 版本表 + `stash-testkit/`（实例测试工具集，非发布物，见末尾「测试工具集」节）。插件版本以各 `<name>.yml` 的 `version:` 为权威，Stash 实际读取该字段。
+本仓库是 Stash 插件集合（monorepo）：`sceneTranslate` / `sceneGallerySync` / `studioTools` / `JavStashLinker` / `performerMerge` / `tagMerge` / `studioToolsAuto` / `tagMergeAuto` / `sceneTranslateAuto` / `javstashAutofill+` / `stashDiscover` / `ImageMetaSync` / `peekaboo` / `SceneBackfill` / `JavShotsAuto` 共 15 个插件 + 根 `README.md` 版本表 + `stash-testkit/`（实例测试工具集，非发布物，见末尾「测试工具集」节）。插件版本以各 `<name>.yml` 的 `version:` 为权威，Stash 实际读取该字段。
 
 ## 发版
 
@@ -24,6 +24,7 @@
 | ImageMetaSync | `ImageMetaSync.py` 头部 docstring banner（`Image Meta Sync vX.Y.Z`） |
 | peekaboo | `peekaboo.js` 顶部 `PLUGIN_VERSION`（console banner 输出） |
 | SceneBackfill | `scenebackfill.js` 顶部 `PLUGIN_VERSION`；`SceneBackfill.py` 的 `PLUGIN_VERSION`（selftest 回报） |
+| JavShotsAuto | `JavShotsAuto.py` 头部 docstring banner（`JavShotsAuto vX.Y.Z`） |
 
 ### 流程
 

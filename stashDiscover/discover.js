@@ -9115,15 +9115,20 @@
     // 窄屏刷新反馈：状态文字带本轮进度（更新中 2/4），刷新结束后短暂显示本轮
     // 结果（+3 / 无新增）或常驻失败数（用户 2026-11-15）
     if (refs.updated) {
-      refs.updated.textContent = statusText();
+      var st = statusText();
+      refs.updated.textContent = st;
       refs.updated.setAttribute("aria-busy", _dp.refreshing ? "true" : "false");
       // 手动刷新失败染红（常驻到下次成功）；静默失败只留灰字，别在弱网下天天报警
       var rn = _dp.refreshNote;
       refs.updated.classList.toggle("is-fail", !!(rn && rn.fail && !rn.soft));
       refs.updated.classList.toggle("is-soft", !!(rn && rn.fail && rn.soft));
-      // 悬停可核验：文案只说「刚刚」，到底几点刷的靠这行，用户怀疑没刷新时能自己查
-      if (_dp.fetchedAt) {
-        refs.updated.title = tc("上次刷新 " + fmtClock(_dp.fetchedAt), "Last refresh " + fmtClock(_dp.fetchedAt));
+      // 悬停可核验：一是完整状态文案（481–560 最长组合会被省略），
+      // 二是绝对刷新时间（用户怀疑没刷新时能自己查）。
+      var absTip = _dp.fetchedAt
+        ? tc("上次刷新 " + fmtClock(_dp.fetchedAt), "Last refresh " + fmtClock(_dp.fetchedAt))
+        : "";
+      if (st || absTip) {
+        refs.updated.title = absTip ? (st ? st + "\n" + absTip : absTip) : st;
       } else {
         refs.updated.removeAttribute("title");
       }

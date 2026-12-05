@@ -220,12 +220,10 @@ class StashInterface:
         data = self.gql("{configuration{general{ffmpegPath}}}") or {}
         return str(((data.get("configuration") or {}).get("general") or {}).get("ffmpegPath") or "")
 
-    def run_plugin_task(self, plugin_id, task_name, description, args_map=None):
-        """让 Stash 跑一次本插件的任务（用来把一行文字写进 Stash 日志/任务记录）"""
-        q = """mutation($id:ID!,$task:String,$desc:String,$args:Map){
-          runPluginTask(plugin_id:$id,task_name:$task,description:$desc,args_map:$args)}"""
-        return self.gql(q, {"id": plugin_id, "task": task_name,
-                            "desc": description, "args": args_map or {}})
+    def run_plugin_operation(self, plugin_id, args_map=None):
+        """让 Stash 临时拉起一次本插件（不建 job 记录），用来往服务器日志页写行"""
+        q = "mutation($id:ID!,$a:Map!){runPluginOperation(plugin_id:$id,args:$a)}"
+        return self.gql(q, {"id": plugin_id, "a": args_map or {}})
 
     # ============================================================
     # 图片

@@ -34,7 +34,7 @@ Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给
 | Screenshot folder | STRING | `extrafanart` | 场景文件同目录下新建的文件夹名 |
 | Overwrite existing files | BOOLEAN | OFF | 同名文件存在时是否重新下载；OFF = 只补缺失的那几张 |
 | Scenes per run | STRING | 200 | 一次任务最多处理多少个场景；0 = 不限（存量大批量补时用来分段） |
-| Progress every N scenes | STRING | 20 | 批量跑的时候每处理 N 个场景往 Stash 任务日志写一行统计；0 = 不写 |
+| Progress every N scenes | STRING | 20 | 批量跑的时候每处理 N 个场景往 Stash 服务器日志页写一行统计；0 = 不写 |
 | Scan thumbnails | BOOLEAN | ON | 扫描时顺带生成图片缩略图；OFF 扫描更快，缩略图要等后续生成 |
 | HTTP proxy | STRING | 空 | 拉取元数据与图片走的代理，如 `http://192.168.3.190:7890`；留空走容器默认网络 |
 
@@ -42,7 +42,7 @@ Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给
 
 | 入口 | 触发 | 行为 |
 |---|---|---|
-| 钩子 `Scene.Create.Post` / `Scene.Update.Post` | 场景新建或更新 | 缺剧照/缺封面/缺图库/缺合集的场景进入队列，后台补齐；四样都齐的场景直接跳过 |
+| 钩子 `Scene.Create.Post` / `Scene.Update.Post` | 场景新建或更新 | 缺剧照/缺封面/缺图库/缺合集的场景进入队列，后台补齐；四样都齐的场景直接跳过。钩子本身只入队，并在 **Settings → Logs** 留一行 `scene <id> queued for shots` |
 | 任务「Backfill Scene Shots」 | 任务列表页手动 | 列出所有没有图库的场景，最多 `Scenes per run` 个入队；队列处理完再点一次即可继续 |
 
 ## 核心机制
@@ -56,10 +56,12 @@ Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给
 - **封面**：竖版优先取 `awsimgsrc.dmm.com` 的 `ps.jpg`（实测 **1032×1468**，直接用，不需要 ffmpeg）；拿不到大图时退到 `pl.jpg`（`awsimgsrc` 2184×1468 / `pics` 800×538）裁右半；再不行才用 147×200 的小 `ps`。文件命名 `<场景文件>-poster.jpg`（与外部刮削器同款，已有的直接复用）。`digital/video` 与 `mono/movie` 两个命名空间都试，按 `jacket_full_url` 的路径优先
 - **横版封面**：`pl.jpg` 原样落成 `<场景文件>-fanart.jpg`（awsimgsrc 2184×1468，老的 `pics` 只有 800×538），不裁不缩；和竖版一样，盘上有就直接用
 - **图库封面与成员**：`setGalleryCover` 只对**已经是该图库成员**的图生效，所以剧照 + 竖版 + 横版一起 `addGalleryImages`（竖版在前），再显式把封面设成竖版
-- **合集**：r18 combined JSON 现在直接给 `series_id` + `series_name_ja` + `series_name_en`（页面上显示英文，日文原名在 JSON 里），**取名用 `series_name_ja`**，与库内其它合集口径一致；`groupCreate` 建 Group 时带 `front_image`（竖版 URL）+ `back_image`（横版 URL），由 Stash 自己下载，并写 `custom_fields.r18_series_id` 做幂等键，再用 `sceneUpdate(groups:[{group_id}])` 关联。同名但 `r18_series_id` 指向别的系列**不复用**
-- **合集封面地址的来源**：这一趟真下载了就记下实际用的 URL；盘上早就有图（老库）时不重下，只用 `Range` 取 1KB 头探一下哪个地址有效（`awsimgsrc` 不支持 HEAD），再交给 `groupCreate`
+- **合集**：r18 combined JSON 现在直接给 `series_id` + `series_name_ja` + `series_name_en`（页面上显示英文，日文原名在 JSON 里），**取名用 `series_name_ja`**，与库内其它合集口径一致；`groupCreate` 建 Group 时带 `front_image`（竖版）+ `back_image`（横版），并写 `custom_fields.r18_series_id` 做幂等键，再用 `sceneUpdate(groups:[{group_id}])` 关联。同名但 `r18_series_id` 指向别的系列**不复用**
+- **合集封面不重复下载**：`GroupCreateInput` 的 `front_image`/`back_image` 既能吃 URL 也能吃 `data:` URL，所以直接把盘上已经下好的那两张读成 base64 传过去，Stash 只解码写自己的 blob —— 网络只走一次（我们落盘那一次），blob 里的字节与场景目录里的封面逐字节一致
+- **合集封面地址的来源**：这一趟真下载了就记下实际用的 URL；盘上早就有图（老库）时不重下，只用 `Range` 取 1KB 头探一下哪个地址有效（`awsimgsrc` 不支持 HEAD）——探到的 URL 只用于回退兜底
 - **只补「建库这一趟」**：已经有图库的场景一律跳过 —— 封面与合集不会回头补到老库上（老库格式杂、回退分支太多，明确不做回填）。存量的「无图库」场景靠任务页批量跑一次即可：批量只挑状态库里没记录过的场景，试过的不再重跑；网络/索引失败留给下一次场景更新的钩子去重试
-- **进度播报**：worker 是 detached 进程，自己的 stdout 进不了 Stash，所以每 `Progress every N scenes` 个场景就让 Stash 跑一次本插件的 `report` 模式任务（`runPluginTask` + 一行统计），任务记录/日志里就有一条 `JavShotsAuto: 40/200 done (…)`
+- **横版封面的缺货**：素人向等片子源上只有竖版，拿不到横版就只落竖版并记进状态文件（`no_landscape`），以后不再为横版重查 r18、也不再探 CDN；这类场景的合集只挂 `front_image`，不会挂 404
+- **进度播报**：worker 是 detached 进程，自己的 stdout 进不了 Stash，所以每 `Progress every N scenes` 个场景就用 `runPluginOperation` 让 Stash 临时拉起本插件的 `report` 模式（不建作业记录），由它往 stderr 吐一行 `JavShotsAuto: 40/200 done (…)`，落进 **Settings → Logs** 的服务器日志页
 - **状态**：全部落插件目录 `.jsa_state/`，不写 `custom_fields`（写场景字段会再触发 `Scene.Update.Post`，钩子会自己套自己）
 
 ## 后台进程
@@ -74,7 +76,7 @@ Stash 的任务队列是串行的：任务自己跑着时，它发起的扫描�
 | `JavShotsAuto.py` | 入口与全流程：入队、worker、下载剧照与封面、裁切、扫描等待、建库、合集 |
 | `config.py` | 默认值、番号/剧照链接正则、阈值、网络常量 |
 | `stashInterface.py` | GraphQL 封装（场景/图库/图片/扫描/插件配置） |
-| `log.py` | 日志协议（任务进度 / 纯文本 worker 日志） |
+| `log.py` | 日志协议（任务进度 / 纯文本 worker 日志 / 服务器日志页单行） |
 
 ## 注意事项
 
@@ -83,8 +85,8 @@ Stash 的任务队列是串行的：任务自己跑着时，它发起的扫描�
 - 与 sceneGallerySync 同装：先到者建库、后到者追加；它会把自己扫到的 poster/fanart 也挂进库，所以图库图片数比剧照数多一两张是正常的
 - 合集名用的是 r18 的**日文原名**（`series_name_ja`，JSON 里就有，不用爬 HTML）；库内原有的中文/日文合集不会被合并或改名，同名不同系列的也各建各的
 - 封面不再依赖 ffmpeg：`awsimgsrc` 的 `ps.jpg` 就是 1032×1468 的竖版大图（和旧刮削器产物逐字节一致）。只有拿不到大图、退到 `pl.jpg` 时才需要裁切；横版本来就是 `pl.jpg`，不裁
-- 合集封面走 `front_image`/`back_image` 的 URL，由 Stash 自己下载并存入它的内容寻址库（`blobs/<md5前2>/<md5中2>/<md5>`，同一张图只存一份，跨合集自动去重）。实测 24 个合集 46 次引用只落 44 个文件。每个系列的额外占用约 **1.1 MB**（竖版 280 KB + 横版 859 KB）；想省空间可以只留 `front_image`（竖版），横版省 859 KB/系列
+- 合集封面用 `data:` URL 交给 `groupCreate`，Stash 只解码入库（`blobs/<md5前2>/<md5中2>/<md5>`，同一张图只存一份，跨合集自动去重），不再从公网下一遍。实测 24 个合集 46 次引用只落 44 个文件。每个系列的额外占用约 **1.1 MB**（竖版 280 KB + 横版 859 KB）；源上没有横版的系列只占竖版那 280 KB
 - 封面文件本身能复用就复用：盘上已有 `<base>-poster.jpg` / `<base>-fanart.jpg` 只做体积校验，不重新下载；`Overwrite existing files` 打开才会覆盖
 - 图库标题候选里的「番号」只在文件名以标准番号开头时才追加，避免把标题的第一段当成番号误配上别人的库
 - r18 偶发超时会重试两次再降级：降级只是**这一趟不建/不更新合集**，剧照与封面照旧落盘
-- 每 N 个场景的进度播报会**多出一条插件任务记录**（任务页历史里能看到），一晚上补 2000 个场景大概多 100 条作业记录，嫌吵就把 `Progress every N scenes` 调大或设 0
+- 每 N 个场景的进度播报只往 **Settings → Logs** 的服务器日志页写一行纯文本，**不产生任务记录**：`runPluginOperation` 不建作业，任务页历史里不会堆积

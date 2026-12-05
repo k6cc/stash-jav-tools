@@ -19,6 +19,7 @@ JavShotsAuto v1.0.0 — 给 JAV 场景自动补剧照、封面与合集，并建
 4. 状态落本地库，不写 custom_fields：写场景字段会再触发 Scene.Update.Post，钩子自我递归。
 """
 
+import base64
 import json
 import os
 import re
@@ -236,7 +237,11 @@ class JavShotsAuto:
             sid = self._stash.get_scene_id()
             if not sid:
                 return
-            return self.enqueue([str(sid)], source="hook")
+            sid = str(sid)
+            self.enqueue([sid], source="hook")
+            # 钩子只在服务器日志页留一行痕迹，任务页不产生 job 记录
+            log.ServerLine("scene %s queued for shots (%s)" % (sid, hook_type))
+            return
 
         if mode in ("batch", "scan_all"):
             return self.run_task_batch()
@@ -546,7 +551,8 @@ class JavShotsAuto:
         return (self._state.get("entries") or {}).get(key) or {}
 
     def mark(self, key, status, count=None, reason="", scene_id=None, gallery_id=None,
-             series_id=None, series_name=None, poster_url=None, fanart_url=None):
+             series_id=None, series_name=None, poster_url=None, fanart_url=None,
+             no_landscape=None):
         entries = self._state.setdefault("entries", {})
         e = entries.get(key) or {}
         prev_tries = int(e.get("tries") or 0)
@@ -563,6 +569,9 @@ class JavShotsAuto:
             "series_name": str(series_name or e.get("series_name") or ""),
             "poster_url": str(poster_url or e.get("poster_url") or ""),
             "fanart_url": str(fanart_url or e.get("fanart_url") or ""),
+            # 源上只有竖版（素人向常见）：记住一次，以后不再为横版反复查 r18 / 探 CDN
+            "no_landscape": bool(no_landscape if no_landscape is not None
+                                 else e.get("no_landscape")),
         }
     def cache_allows(self, entry, force=False):
         """返回 (是否可以处理, 跳过原因)
@@ -618,9 +627,11 @@ class JavShotsAuto:
         fanart_target = os.path.join(scene_dir, scene_base + config.FANART_NAME_SUFFIX)
 
         need_shots = not existing
+        # 源上只有竖版的场景（素人向常见）记过一次就不再为横版重查
+        skip_fanart = bool(entry.get("no_landscape")) and self.good_poster(poster_target)
         need_poster = self.write_poster and (
             self.overwrite or not self.good_poster(poster_target)
-            or not self.good_poster(fanart_target))
+            or (not skip_fanart and not self.good_poster(fanart_target)))
         # 合集信息（series）只在「这一趟会建合集且缓存里没有」时才值得再查一次
         need_series = (self.create_groups and not scene.get("groups")
                        and not cached_series)
@@ -665,6 +676,7 @@ class JavShotsAuto:
         # 竖版 poster + 横版 fanart 都落到视频同目录（与旧刮削器同名，能直接复用）
         poster_path = fanart_path = ""
         poster_url = fanart_url = ""
+        no_landscape = False
         if self.write_poster:
             if self.good_poster(poster_target) and not self.overwrite:
                 poster_path = poster_target
@@ -673,9 +685,15 @@ class JavShotsAuto:
                     scene_dir, scene_base, poster_target, detail, cid or "")
             if self.good_poster(fanart_target) and not self.overwrite:
                 fanart_path = fanart_target
-            elif detail is not None:
+            elif detail is not None and not skip_fanart:
                 fanart_path, fanart_url = self.ensure_fanart(
                     scene_dir, scene_base, fanart_target, detail, cid or "")
+                if not fanart_path:
+                    no_landscape = True
+                    log.LogDebug("scene %s (%s): no landscape jacket on source, remembered"
+                                 % (scene_id, base))
+            if not fanart_path and not self.good_poster(fanart_target):
+                no_landscape = True
 
         index = self._stash.find_images_in_dir(scene_dir)
         indexed = self.match_index(folder, existing)
@@ -687,12 +705,12 @@ class JavShotsAuto:
         if not fanart_url:
             fanart_url = str(entry.get("fanart_url") or "")
         # 盘上封面早就有了（老库）时没记过地址：只在要建合集时用 Range 探一下，
-        # 合集封面直接吃 URL，不必再下一遍全图
-        if need_series and cid and (not poster_url or not fanart_url):
+        # 合集封面直接吃 URL，不必再下一遍全图；已知源上没有横版的就不再探
+        if need_series and cid and (not poster_url or (not fanart_url and not no_landscape)):
             src = self.poster_sources(cid, detail or {})
             if not poster_url:
                 poster_url = self.probe_url([u for u in src if u.endswith("ps.jpg")])
-            if not fanart_url:
+            if not fanart_url and not no_landscape:
                 fanart_url = self.probe_url([u for u in src if u.endswith("pl.jpg")])
 
         scan = []
@@ -709,6 +727,7 @@ class JavShotsAuto:
                "fanart": fanart_path, "fanart_id": fanart_id, "fanart_url": fanart_url,
                "cid": cid, "series_id": (detail or {}).get("series_id") or cached_series,
                "series_name": (detail or {}).get("series_name") or cached_name,
+               "no_landscape": no_landscape or bool(entry.get("no_landscape")),
                "scan": scan}
         return (PREP_SCAN if scan else PREP_READY), ctx
 
@@ -798,6 +817,25 @@ class JavShotsAuto:
             return os.path.isfile(path) and os.path.getsize(path) >= config.MIN_POSTER_BYTES
         except OSError:
             return False
+
+    @staticmethod
+    def image_data_url(path):
+        """把盘上封面读成 data URL，供 groupCreate 的 front/back_image 直接吃。
+
+        Stash 的 GroupCreateInput 明确接受「URL 或 base64 data URL」，走这条就只解码落
+        blob，不再从公网下一遍；返回 (data_url, 字节数)，读不到返回 ("", 0)。
+        日志里只打尺寸，别把 base64 打出去。"""
+        if not path:
+            return "", 0
+        try:
+            with open(path, "rb") as f:
+                raw = f.read()
+        except OSError:
+            return "", 0
+        if not raw:
+            return "", 0
+        mime = "image/png" if str(path).lower().endswith(".png") else "image/jpeg"
+        return "data:%s;base64,%s" % (mime, base64.b64encode(raw).decode("ascii")), len(raw)
 
     def ensure_poster(self, scene_dir, scene_base, target, detail, cid):
         """落竖版封面到 <场景文件>-poster.jpg；返回 (路径, 实际用的 URL)。
@@ -1175,7 +1213,8 @@ class JavShotsAuto:
                   series_id=ctx.get("series_id") or "",
                   series_name=ctx.get("series_name") or "",
                   poster_url=ctx.get("poster_url") or "",
-                  fanart_url=ctx.get("fanart_url") or "")
+                  fanart_url=ctx.get("fanart_url") or "",
+                  no_landscape=bool(ctx.get("no_landscape")))
         if result in (ST_DONE, ST_SHOTS_ONLY):
             self.ensure_groups(ctx)
         return result, gid
@@ -1290,17 +1329,39 @@ class JavShotsAuto:
                 break
         if not gid:
             data = {"name": name, "custom_fields": {"r18_series_id": series_id}}
-            # 合集也挂两版封面：第一张（front）用竖版，back 用横版
-            if ctx.get("poster_url"):
+            # 合集封面优先用盘上已下好的那份字节（base64 data URL）：Stash 只解码存 blob，
+            # 不再走一趟公网，字节与本插件落盘的封面完全一致
+            front, fsize = self.image_data_url(ctx.get("poster"))
+            back, bsize = self.image_data_url(ctx.get("fanart"))
+            used_data = bool(front or back)
+            if front:
+                data["front_image"] = front
+            elif ctx.get("poster_url"):
                 data["front_image"] = ctx["poster_url"]
-            if ctx.get("fanart_url"):
+            if back:
+                data["back_image"] = back
+            elif ctx.get("fanart_url"):
                 data["back_image"] = ctx["fanart_url"]
             gid = self._stash.group_create(data)
+            if not gid and used_data:
+                # data URL 被拒（体积/格式）就退回 URL，让 Stash 自己下
+                log.LogWarning("scene %s: groupCreate rejected inline images, retrying by URL"
+                               % ctx["scene_id"])
+                data.pop("front_image", None)
+                data.pop("back_image", None)
+                if ctx.get("poster_url"):
+                    data["front_image"] = ctx["poster_url"]
+                if ctx.get("fanart_url"):
+                    data["back_image"] = ctx["fanart_url"]
+                used_data = False
+                gid = self._stash.group_create(data)
             if not gid:
                 log.LogWarning("scene %s: groupCreate failed (%s)" % (ctx["scene_id"], name))
                 return ""
             gid = str(gid)
-            log.LogInfo("group %s created: %s (series %s)" % (gid, name, series_id))
+            log.LogInfo("group %s created: %s (series %s, front %d KB%s)"
+                        % (gid, name, series_id, fsize // 1024,
+                           ", back %d KB" % (bsize // 1024) if bsize else ", no landscape"))
 
         if self._stash.scene_set_groups(ctx["scene_id"], [gid]):
             log.LogInfo("scene %s linked to group %s (%s)"
@@ -1312,23 +1373,24 @@ class JavShotsAuto:
 
     # ---------------- 进度播报 ----------------
     def report_progress(self, done, total, counts):
-        """把一行统计写进 Stash 的日志/任务记录：
-        插件是 detached 进程，自己的 stdout 进不了 Stash，所以让 Stash 跑一次
-        本插件的 report 模式任务，任务输出就会落进 Stash 的任务日志里。"""
+        """把一行统计写进 Stash 服务器日志页。
+
+        worker 是 detached 进程，自己的 stdout 进不了 Stash；所以反过来让 Stash 临时
+        拉起本插件的 report 模式（runPluginOperation，不建 job 记录），由它往 stderr
+        吐一行纯文本 —— 这就是 sceneTranslateAuto 用的那套做法。"""
         stats = ", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "nothing"
         text = "JavShotsAuto: %d/%d done (%s)" % (done, total, stats)
         log.LogInfo(text)
         try:
-            self._stash.run_plugin_task(PLUGIN_ID, "Backfill Scene Shots", text,
-                                        {"mode": "report", "text": text})
+            self._stash.run_plugin_operation(PLUGIN_ID, {"mode": "report", "text": text})
         except Exception as e:
             log.LogDebug("progress report failed: %r" % (e,))
 
     def report_only(self):
-        """report 模式：只把 worker 递过来的那行统计打出来，任务日志里就有一条"""
+        """report 模式：只把 worker 递过来的那行统计吐成服务器日志页的一行"""
         text = str(self._stash.get_arg("text") or "").strip()
         if text:
-            log.LogInfo(text)
+            log.ServerLine(text)
 
 
 # ============================================================

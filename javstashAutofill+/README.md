@@ -65,6 +65,7 @@
 |---|---|
 | Stash 日志页（前缀 `[Plugin / Javstash Autofill+]`） | 入队、填充成功（写了哪些字段）、失败原因、等合并而跳过 |
 | 插件目录 `javstash_autofill_plus.log` | 全部过程，含没上报的跳过（无指纹匹配、场景已被合并删除） |
+| 插件目录 `auto_state/report_pending.jsonl` | 上报失败（重试 1 次仍失败）的行先排队，下一次延迟 worker 开头以 `(delayed)` 前缀补发，队列随后清空；报错不丢 |
 
 ## 备注
 

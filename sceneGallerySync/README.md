@@ -66,6 +66,7 @@ sceneGallerySync 是一个 Stash 插件，在影片扫描入库时自动创建�
 - **nfoSceneParser 依赖**：自动模式仅在 nfoSceneParser 启用时触发，避免无 NFO 数据时创建空图库
 - **进程隔离**：后台进程使用 `start_new_session=True`（Linux/Docker）或 `DETACHED_PROCESS`（Windows），成为独立进程
 - **过期清理**：`.sgs_pending/` 目录中超过 1 小时的任务文件（`.json`）和日志文件（`.log`）自动清理
+- **日志页只留真干活的场景**：钩子不再在派发时打 `extrafanart found, background started`；后台进程收尾时反调 `runPluginOperation(mode=report)`，只有**确实新建了图库**（`scene N -> gallery G created (...)`）、**确实追加了图片或关联了场景**（`scene N -> gallery G appended K image(s)`）、或**真出错**（建库失败等）才占一行。图库已同步的重跑、无图/未入库的跳过都静默，明细留在 `.sgs_pending/{scene_id}.log`
 
 ## 依赖
 
@@ -365,6 +366,10 @@ A: 先在 Stash 中删除已有图库，然后在影片编辑页面点击"创建
 A: 钩子模式下的临时任务目录，用于后台进程读取连接信息。任务文件（`.json`）在后台进程启动后立即删除；后台日志文件（`.log`，1.6.0 新增）记录后台进程运行日志。超过 1 小时的残留文件会自动清理。可以安全删除整个目录。
 
 ## 变更历史
+
+### 未发布
+- **日志页只在真干活时留一行**：钩子派发时不再打 `extrafanart found, background started`；后台进程收尾时只有确实建库 / 追加图片 / 关联场景 / 真失败才写一行，图库已同步的重跑与无图跳过全部静默
+- **只提交真正新增的图片**：追加前先反查图库已有图片（`findImages(galleries:...)`，Gallery 类型没有 `images` 字段），只把新出现的图交给 Stash，`appended K image(s)` 里的 K 才是真实新增数
 
 ### 1.9.10
 - **等合并的临时场景不建图库**：场景带 `sb_merge_to` 标记时跳过并留一行说明，不给一个马上要被 SceneBackfill 合并掉的临时场景建库

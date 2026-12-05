@@ -86,10 +86,10 @@ class ImageMetaSync:
             return self.__background_run(self._stash.get_gallery_id())
 
         if mode == "report":
-            # 只往 stderr 写正文，由 Stash 的 LogInfo 补上单前缀
+            # 按 Info 级别走 stash 协议，日志页显示为普通一行
             text = str(self._stash.get_arg("text") or "").strip()
             if text:
-                print(text, file=sys.stderr, flush=True)
+                log.LogInfo(text)
             return
 
         if hook_type in ("Gallery.Create.Post", "Gallery.Update.Post"):

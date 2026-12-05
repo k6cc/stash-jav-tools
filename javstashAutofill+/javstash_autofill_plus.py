@@ -73,11 +73,66 @@ def report_to_stash(conn, text):
     The worker is detached and its stderr goes to DEVNULL; Stash only collects
     stderr of the processes it started itself. So the worker calls back through
     runPluginOperation(mode=report) and the report branch of main() prints the
-    text to stderr. A failed report only lands in the plugin log."""
+    text to stderr. A failed report is retried once, then queued in
+    auto_state/report_pending.jsonl and replayed by the next worker as
+    "(delayed)" - a lost error line would leave the user with a silent failure."""
+    if not text:
+        return
+    for attempt in range(2):
+        try:
+            make_gql(conn)(M_PLUGIN_OP, {"id": PLUGIN_ID, "a": {"mode": "report", "text": text}}, timeout=20)
+            return
+        except Exception as e:
+            log(f"report to stash log failed (attempt {attempt + 1}/2): {e}")
+            time.sleep(2)
+    _append_pending_report(text)
+
+
+def _pending_report_file():
+    return os.path.join(os.path.dirname(__file__), "auto_state", "report_pending.jsonl")
+
+
+def _append_pending_report(text):
+    path = _pending_report_file()
     try:
-        make_gql(conn)(M_PLUGIN_OP, {"id": PLUGIN_ID, "a": {"mode": "report", "text": text}}, timeout=20)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": int(time.time()), "text": text}, ensure_ascii=False) + "\n")
     except Exception as e:
-        log(f"report to stash log failed: {e}")
+        log(f"pending report write failed: {e}")
+
+
+def _take_pending_reports():
+    path = _pending_report_file()
+    taken = path + ".flush"
+    try:
+        os.rename(path, taken)
+    except OSError:
+        return []
+    rows = []
+    try:
+        with open(taken, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rows.append((json.loads(line) or {}).get("text"))
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    try:
+        os.unlink(taken)
+    except OSError:
+        pass
+    return [r for r in rows if r]
+
+
+def flush_pending_reports(conn):
+    """Replay lines whose report failed last time. Called at worker start."""
+    for text in _take_pending_reports():
+        report_to_stash(conn, "(delayed) " + text)
 
 # ---------- Stash GraphQL ----------
 def make_gql(conn):
@@ -1012,6 +1067,7 @@ def fill_scene_later_mode(sid):
     src = (settings.get("scraper") or JAV).strip()
     if not src.startswith("http"):
         log(f"scene {sid}: delayed fill skipped (bad source)"); return
+    flush_pending_reports(conn)
     time.sleep(_scene_fill_delay(settings))
     scene = get_scene_full(gql, sid)
     if not scene:

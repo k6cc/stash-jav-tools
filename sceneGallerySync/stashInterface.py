@@ -53,6 +53,14 @@ class StashInterface:
     def get_mode(self):
         return self._mode
 
+    def get_arg(self, name, default=None):
+        return (self._fragment.get("args") or {}).get(name, default)
+
+    def run_plugin_operation(self, plugin_id, args_map):
+        # 让 Stash 临时拉起本插件的 report 模式写一行日志页（不建任务记录）
+        q = """mutation($id: ID!, $a: Map!){ runPluginOperation(plugin_id:$id, args:$a) }"""
+        return self.__gql(q, {"id": plugin_id, "a": args_map})
+
     def __gql(self, query, variables=None, _max_retries=3):
         if not _HAS_REQUESTS:
             self.__fatal("requests library not installed")
@@ -110,6 +118,12 @@ class StashInterface:
     def gql_findGalleries(self, title, modifier="EQUALS"):
         q = """query($f:GalleryFilterType){findGalleries(gallery_filter:$f,filter:{per_page:-1}){galleries{id title scenes{id}}}}"""
         return self.__gql(q, {"f": {"title": {"value": title, "modifier": modifier}}}).get("findGalleries", {}).get("galleries", [])
+
+    def gql_findGalleryImageIds(self, gallery_id):
+        # Gallery 类型没有 images 字段（本版 Stash），图片要从 findImages 反查
+        q = """query($f:ImageFilterType){findImages(image_filter:$f,filter:{per_page:-1}){images{id}}}"""
+        data = self.__gql(q, {"f": {"galleries": {"value": [str(gallery_id)], "modifier": "INCLUDES_ALL"}}})
+        return {i.get("id") for i in ((data or {}).get("findImages", {}) or {}).get("images", []) if i.get("id")}
 
     def gql_galleryCreate(self, data):
         q = """mutation($i:GalleryCreateInput!){galleryCreate(input:$i){id}}"""

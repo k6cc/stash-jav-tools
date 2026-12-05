@@ -51,11 +51,20 @@ class SceneGallerySync:
 
     def __init__(self, stash):
         self._stash = stash
+        # 最近一次建库/追加的结果，供后台路径决定要不要往日志页留一行
+        self._action = None
 
     def process(self):
         mode = self._stash.get_mode()
         scene_id = self._stash.get_scene_id()
         hook_type = self._stash.get_hook_type()
+
+        if mode == "report":
+            # 后台进程自己写不了日志页：由它反调本模式，把一行正文按 Info 级别打到 stderr
+            text = str(self._stash.get_arg("text") or "").strip()
+            if text:
+                log.LogInfo(text)
+            return
 
         if hook_type == "Scene.Create.Post":
             return
@@ -172,10 +181,14 @@ class SceneGallerySync:
         finally:
             log_fh.close()
 
-        # stash 日志留痕：detached 进程无法写 stash 日志，后台结果只在 .sgs_pending/{scene_id}.log
-        scene_filename = os.path.splitext(os.path.basename(scene["files"][0]["path"]))[0]
-        label = scene.get("title") or scene_filename
-        log.LogInfo(f"Scene {scene_id} '{label}': extrafanart found, background started (details: .sgs_pending/{scene_id}.log)")
+    def __report(self, text):
+        """后台进程往日志页写一行；失败只记本地日志，不重试刷屏。"""
+        try:
+            self._stash.run_plugin_operation("sceneGallerySync", {"mode": "report", "text": text})
+            return True
+        except Exception as e:
+            log.LogWarning(f"report to log page failed: {repr(e)}")
+            return False
 
 
     def __run_background(self, scene_id):
@@ -191,7 +204,26 @@ class SceneGallerySync:
             log.LogInfo("Timeout waiting for scene metadata")
             return
 
-        self.__create_gallery_for_scene(scene_id)
+        self._action = None
+        result = self.__create_gallery_for_scene(scene_id)
+        # 只有真的建了库、追加了图片、或真失败时才占日志页一行；无图/未入库/已同步的静默收尾
+        action = self._action or {}
+        skip_reasons = ("No extrafanart folder", "No images in extrafanart folder",
+                        "Extrafanart images not indexed in Stash")
+        if result and result not in skip_reasons:
+            self.__report(f"scene {scene_id} gallery sync failed: {result}")
+        elif action.get("kind") == "created":
+            self.__report(f"scene {scene_id} -> gallery {action.get('gid')} created "
+                          f"({action.get('images')} image(s), title={action.get('title')})")
+        elif action.get("kind") == "appended":
+            parts = []
+            if action.get("added"):
+                parts.append("appended %d image(s)" % action["added"])
+            if action.get("linked"):
+                parts.append("linked scene")
+            if parts:
+                self.__report(f"scene {scene_id} -> gallery {action.get('gid')} "
+                              f"{', '.join(parts)}")
 
     def __get_base_filename(self, scene_filename):
         result = scene_filename
@@ -419,11 +451,18 @@ class SceneGallerySync:
             gallery_image_ids = [iid for iid in extrafanart_ids + fanart_ids if iid and iid != poster_id]
             if poster_id:
                 gallery_image_ids.insert(0, poster_id)
-            if gallery_image_ids:
-                self._stash.gql_addGalleryImages(gid, gallery_image_ids)
-            if scene_id not in existing_scene_ids:
+            # 已有图库里的图片多半已经挂上了：只把真正新出现的图交给 Stash，
+            # 这样「追加了图片」这一行才只在确有新增时打
+            have_ids = self._stash.gql_findGalleryImageIds(gid)
+            new_ids = [iid for iid in gallery_image_ids if iid not in have_ids]
+            if new_ids:
+                self._stash.gql_addGalleryImages(gid, new_ids)
+            linked = scene_id not in existing_scene_ids
+            if linked:
                 self._stash.gql_addSceneToGallery(gid, existing_scene_ids + [scene_id])
-            log.LogInfo(f"Appended to existing gallery {gid}")
+            self._action = {"kind": "appended", "gid": gid, "added": len(new_ids), "linked": linked}
+            log.LogInfo(f"Appended to existing gallery {gid}: {len(new_ids)} new image(s), "
+                        f"scene {'linked' if linked else 'already linked'}")
             return None
 
         gallery_data = self.__build_gallery_data(scene, gallery_title)
@@ -446,6 +485,8 @@ class SceneGallerySync:
         final_extrafanart_ids = [iid for iid in extrafanart_ids if iid != poster_id]
         if final_extrafanart_ids:
             self._stash.gql_addGalleryImages(gid, final_extrafanart_ids)
+        total_images = (1 if poster_id else 0) + len(fanart_ids) + len(final_extrafanart_ids)
+        self._action = {"kind": "created", "gid": gid, "images": total_images, "title": gallery_title}
         log.LogInfo(f"Gallery {gid} done")
         return None
 

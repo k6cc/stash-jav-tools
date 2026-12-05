@@ -1,6 +1,6 @@
 # JavShotsAuto
 
-> v1.0.0：补剧照 + 横竖两版封面 + 合集关联，纯后台
+> v1.0.1：去掉时间冷却与「场景更新」开关，批量只吃没试过的场景
 
 Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给**有文件但缺剧照、缺图库、缺封面/合集**的 JAV 场景补齐三样东西 —— 番号 → r18.dev 详情 → 剧照下载到场景同目录 `extrafanart/`、竖版封面落到 `<场景文件>-poster.jpg`、横版封面落到 `<场景文件>-fanart.jpg` → 增量扫描入库 → 建库并关联场景（剧照 + 两版封面都进库，封面用竖版）→ 按 Series 建/复用合集 Group 并关联场景（front 竖版、back 横版）。图库由本插件自建，图片元数据交给 [ImageMetaSync](../ImageMetaSync/README.md) 接管。
 
@@ -21,23 +21,22 @@ Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给
 
 ## 设置
 
+输入框在设置页里默认是空的，留空即按下表默认值跑；开关类只有开/关两态。
+
 | 设置 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| Run on scene update | BOOLEAN | ON | 场景新建/更新时自动补剧照；OFF = 只从任务页跑 |
 | Create gallery | BOOLEAN | ON | 建图库并关联场景；OFF = 只落图不建库 |
 | Save poster | BOOLEAN | ON | 落竖版封面 `<场景文件>-poster.jpg` + 横版封面 `<场景文件>-fanart.jpg`，两版都挂进图库、封面用竖版；盘上已有同名文件就直接用，不重复下载 |
 | Link series group | BOOLEAN | ON | 按元数据源的 Series 建/复用合集（Group）并关联场景；已经有合集的场景不动 |
-| ffmpeg path | STRING | 空 | 裁横版封面用的 ffmpeg；空 = 先读 Stash 自己的设置，再找 `PATH` |
+| ffmpeg path | STRING | 空 | 裁横版封面用的 ffmpeg；留空 = 先读 Stash 自己的设置，再找 `PATH` |
 | Max screenshots | STRING | 20 | 每个场景最多保留几张 |
 | Probe CDN directly | BOOLEAN | OFF | 元数据源没给剧照清单时，逐张试 CDN 链接；慢且有速率限制 |
 | Screenshot folder | STRING | `extrafanart` | 场景文件同目录下新建的文件夹名 |
 | Overwrite existing files | BOOLEAN | OFF | 同名文件存在时是否重新下载；OFF = 只补缺失的那几张 |
-| Scenes per run | STRING | 200 | 一次任务最多处理多少个场景；空或 0 = 不限（存量大批量补时用来分段） |
-| Progress every N scenes | STRING | 20 | 批量跑的时候每处理 N 个场景往 Stash 任务日志写一行统计；空或 0 = 不写 |
+| Scenes per run | STRING | 200 | 一次任务最多处理多少个场景；0 = 不限（存量大批量补时用来分段） |
+| Progress every N scenes | STRING | 20 | 批量跑的时候每处理 N 个场景往 Stash 任务日志写一行统计；0 = 不写 |
 | Scan thumbnails | BOOLEAN | ON | 扫描时顺带生成图片缩略图；OFF 扫描更快，缩略图要等后续生成 |
-| HTTP proxy | STRING | 空 | 拉取元数据与图片走的代理，如 `http://192.168.3.190:7890` |
-| Retry empty after days | STRING | 30 | 源上确实没有剧照的场景，隔多少天再试一次 |
-| Retry failure after hours | STRING | 6 | 网络/扫描失败的基础退避，每次翻倍，上限 7 天 |
+| HTTP proxy | STRING | 空 | 拉取元数据与图片走的代理，如 `http://192.168.3.190:7890`；留空走容器默认网络 |
 
 ## 触发方式与行为
 
@@ -59,7 +58,7 @@ Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给
 - **图库封面与成员**：`setGalleryCover` 只对**已经是该图库成员**的图生效，所以剧照 + 竖版 + 横版一起 `addGalleryImages`（竖版在前），再显式把封面设成竖版
 - **合集**：r18 combined JSON 现在直接给 `series_id` + `series_name_ja` + `series_name_en`（页面上显示英文，日文原名在 JSON 里），**取名用 `series_name_ja`**，与库内其它合集口径一致；`groupCreate` 建 Group 时带 `front_image`（竖版 URL）+ `back_image`（横版 URL），由 Stash 自己下载，并写 `custom_fields.r18_series_id` 做幂等键，再用 `sceneUpdate(groups:[{group_id}])` 关联。同名但 `r18_series_id` 指向别的系列**不复用**
 - **合集封面地址的来源**：这一趟真下载了就记下实际用的 URL；盘上早就有图（老库）时不重下，只用 `Range` 取 1KB 头探一下哪个地址有效（`awsimgsrc` 不支持 HEAD），再交给 `groupCreate`
-- **只补「建库这一趟」**：已经有图库的场景一律跳过 —— 封面与合集不会回头补到老库上（老库格式杂、回退分支太多，明确不做回填）。存量的「无图库」场景靠任务页批量跑一次即可，跑完再点一次会继续往后处理
+- **只补「建库这一趟」**：已经有图库的场景一律跳过 —— 封面与合集不会回头补到老库上（老库格式杂、回退分支太多，明确不做回填）。存量的「无图库」场景靠任务页批量跑一次即可：批量只挑状态库里没记录过的场景，试过的不再重跑；网络/索引失败留给下一次场景更新的钩子去重试
 - **进度播报**：worker 是 detached 进程，自己的 stdout 进不了 Stash，所以每 `Progress every N scenes` 个场景就让 Stash 跑一次本插件的 `report` 模式任务（`runPluginTask` + 一行统计），任务记录/日志里就有一条 `JavShotsAuto: 40/200 done (…)`
 - **状态**：全部落插件目录 `.jsa_state/`，不写 `custom_fields`（写场景字段会再触发 `Scene.Update.Post`，钩子会自己套自己）
 
@@ -79,7 +78,7 @@ Stash 的任务队列是串行的：任务自己跑着时，它发起的扫描�
 
 ## 注意事项
 
-- r18.dev 有速率限制，连续请求几次就 429：请求之间固定间隔 1.5 秒，被限流按失败退避；番号在 r18 上查不到（404）记 7 天后再试
+- r18.dev 有速率限制，连续请求几次就 429：请求之间固定间隔 1.5 秒，被限流按失败处理，等下一次场景更新再来；番号在 r18 上查不到（404）、源上没剧照、目录不可写这类结论记进状态文件后不再自动重试，想整体重来就删 `.jsa_state/state.json`
 - `extrafanart` 建在**场景文件所在目录**；同一目录里放了多个场景文件时会共用一个文件夹，建议一场景一目录
 - 与 sceneGallerySync 同装：先到者建库、后到者追加；它会把自己扫到的 poster/fanart 也挂进库，所以图库图片数比剧照数多一两张是正常的
 - 合集名用的是 r18 的**日文原名**（`series_name_ja`，JSON 里就有，不用爬 HTML）；库内原有的中文/日文合集不会被合并或改名，同名不同系列的也各建各的

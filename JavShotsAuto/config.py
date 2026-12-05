@@ -9,7 +9,6 @@ PLUGIN_ID = "JavShotsAuto"
 # 默认值（yml 里的 default 与之保持一致；代码侧兜底）
 # ============================================================
 DEFAULTS = {
-    "autoOnSceneUpdate": True,
     "maxImages": 20,
     "enumerationFallback": False,
     "folderName": "extrafanart",
@@ -21,8 +20,6 @@ DEFAULTS = {
     "proxy": "",
     "batchSize": 200,
     "progressEvery": 20,
-    "emptyRetryDays": 30,
-    "failedRetryHours": 6,
     "scanThumbnails": True,
 }
 
@@ -85,8 +82,6 @@ IMAGE_TIMEOUT = 20
 JSON_TIMEOUT = 15
 # r18.dev 有速率限制（实测连续 7 次就 429），两次 JSON 请求之间至少隔这么久
 JSON_MIN_GAP = 1.5
-# r18 上查不到这个番号时，隔多久再试
-NO_SOURCE_RETRY_DAYS = 7
 
 # 扫描等待：metadataScan 是异步入队，库扫描在跑时要排队
 SCAN_TIMEOUT = 120

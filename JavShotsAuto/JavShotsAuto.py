@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-JavShotsAuto v1.0.0 — 给 JAV 场景自动补剧照、封面与合集，并建库关联。
+JavShotsAuto v1.0.1 — 给 JAV 场景自动补剧照、封面与合集，并建库关联。
 
 链路：番号 → r18.dev 详情（剧照清单 + 封面 URL + series_id）→ 下载剧照到 extrafanart/、
       下载封面（竖版 <base>-poster.jpg、横版 <base>-fanart.jpg）→ 增量扫描 → 确认图片已入库 →
@@ -59,7 +59,7 @@ SB_MERGE_TTL = 86400
 # 状态
 ST_DONE = "done"            # 图与库都齐了
 ST_EMPTY = "empty"          # 源上没剧照
-ST_FAILED = "failed"        # 网络/扫描失败，退避重试
+ST_FAILED = "failed"        # 网络/扫描失败，下一次场景更新再试
 ST_DEFERRED = "deferred"    # 图有了，等演员元数据落定再建库
 ST_READONLY = "readonly"    # 目录不可写
 ST_NO_CODE = "no_code"      # 认不出番号
@@ -220,8 +220,6 @@ class JavShotsAuto:
         self.batch_size = config.get_int(s, "batchSize", 0, 100000)
         self.progress_every = config.get_int(s, "progressEvery", 0, 100000)
         self.scan_thumbnails = config.get_bool(s, "scanThumbnails")
-        self.empty_days = config.get_int(s, "emptyRetryDays", 1, 3650)
-        self.failed_hours = config.get_int(s, "failedRetryHours", 1, 720)
         self._http = Http(config.get_str(s, "proxy"), config.IMAGE_TIMEOUT)
         self._ffmpeg_setting = config.get_str(s, "ffmpegPath")
         self._ffmpeg = None  # 懒解析：设置项 → Stash 配置 → PATH 里的 ffmpeg
@@ -235,8 +233,6 @@ class JavShotsAuto:
             return self.run_worker()
 
         if hook_type in ("Scene.Create.Post", "Scene.Update.Post"):
-            if not config.get_bool(self.settings(), "autoOnSceneUpdate"):
-                return
             sid = self._stash.get_scene_id()
             if not sid:
                 return
@@ -301,11 +297,10 @@ class JavShotsAuto:
             key = norm_path(scene_dir).lower() + "|" + base.lower()
             status = self.entry(key).get("status")
             # 这个列表本身就是「没有图库」的场景：done 说明库被删了，值得重建
-            if status not in (ST_DONE, ST_SHOTS_ONLY):
-                ok, why = self.cache_allows(self.entry(key))
-                if not ok:
-                    skipped[why] = skipped.get(why, 0) + 1
-                    continue
+            if status and status not in (ST_DONE, ST_SHOTS_ONLY):
+                # 试过就不进批量：没图/没番号/不可写重跑也是同样结果，失败的重跑只会原地打转
+                skipped[status] = skipped.get(status, 0) + 1
+                continue
             picked.append(sid)
             if self.batch_size and len(picked) >= self.batch_size:
                 break
@@ -570,24 +565,16 @@ class JavShotsAuto:
             "fanart_url": str(fanart_url or e.get("fanart_url") or ""),
         }
     def cache_allows(self, entry, force=False):
-        """返回 (是否可以处理, 跳过原因)"""
+        """返回 (是否可以处理, 跳过原因)
+
+        不做时间冷却：查不到番号、源上没图、目录不可写都是稳定结论，记过就不再试；
+        失败（网络抖动 / 索引滞后）留给下一次场景更新，批量任务那边只挑没试过的场景。"""
         status = entry.get("status")
         if not status or force:
             return True, ""
-        age = time.time() - float(entry.get("at") or 0)
-        if status in (ST_DONE, ST_NO_CODE, ST_SHOTS_ONLY):
-            return False, status
-        if status == ST_READONLY:
-            return False, "readonly"
-        if status == ST_EMPTY:
-            return (age > self.empty_days * 86400), "empty_cached"
-        if status == ST_NO_SOURCE:
-            return (age > config.NO_SOURCE_RETRY_DAYS * 86400), "no_source_cached"
         if status == ST_FAILED:
-            tries = int(entry.get("tries") or 1)
-            backoff = min(self.failed_hours * 3600 * (2 ** max(0, tries - 1)), 7 * 86400)
-            return (age > backoff), "backoff"
-        return True, ""
+            return True, ""
+        return False, status
 
     # ---------------- 单场景：准备 ----------------
     def prepare(self, scene_id, force=False):

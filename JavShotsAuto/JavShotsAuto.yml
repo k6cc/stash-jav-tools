@@ -1,15 +1,11 @@
 name: JavShotsAuto
 description: Downloads screenshots for JAV scenes into extrafanart/, saves portrait and landscape jackets next to the file, scans them into Stash, then links a gallery and the series group. Requires Python 3.
-version: 1.0.0
+version: 1.0.1
 exec:
   - python
   - "{pluginDir}/JavShotsAuto.py"
 interface: raw
 settings:
-  autoOnSceneUpdate:
-    displayName: Run on scene update
-    description: "Download screenshots when a scene is created or updated. OFF = only the tasks page runs it. Default: on."
-    type: BOOLEAN
   createGallery:
     displayName: Create gallery
     description: "Create a gallery from the screenshots and link it to the scene. OFF = save the files only."
@@ -24,11 +20,11 @@ settings:
     type: BOOLEAN
   ffmpegPath:
     displayName: ffmpeg path
-    description: "ffmpeg used to crop landscape jackets. Empty = Stash's own setting, then PATH."
+    description: "ffmpeg used to crop landscape jackets. Leave blank to use Stash's own setting, then PATH."
     type: STRING
   maxImages:
     displayName: Max screenshots
-    description: "Upper limit of screenshots kept per scene. Empty = 20."
+    description: "Upper limit of screenshots kept per scene. Default: 20."
     type: STRING
   enumerationFallback:
     displayName: Probe CDN directly
@@ -36,7 +32,7 @@ settings:
     type: BOOLEAN
   folderName:
     displayName: Screenshot folder
-    description: "Folder created next to the scene file. Empty = extrafanart."
+    description: "Folder created next to the scene file. Default: extrafanart."
     type: STRING
   overwriteExisting:
     displayName: Overwrite existing files
@@ -44,11 +40,11 @@ settings:
     type: BOOLEAN
   batchSize:
     displayName: Scenes per run
-    description: "Scenes handled by one tasks-page run. Empty or 0 = no limit. Default: 200."
+    description: "Scenes handled by one tasks-page run. 0 = no limit. Default: 200."
     type: STRING
   progressEvery:
     displayName: Progress every N scenes
-    description: "While a batch runs, write a one-line summary into the Stash task log every N scenes. Empty or 0 = off. Default: 20."
+    description: "While a batch runs, write a one-line summary into the Stash task log every N scenes. 0 = off. Default: 20."
     type: STRING
   scanThumbnails:
     displayName: Scan thumbnails
@@ -56,16 +52,9 @@ settings:
     type: BOOLEAN
   proxy:
     displayName: HTTP proxy
-    description: "Proxy for the metadata source and the image CDN, e.g. http://192.168.3.190:7890. Empty = the container's default network."
+    description: "Proxy for the metadata source and the image CDN, e.g. http://192.168.3.190:7890. Leave blank for the container's default network."
     type: STRING
-  emptyRetryDays:
-    displayName: Retry empty after days
-    description: "Days before a scene with no screenshots on the source is tried again. Default: 30."
-    type: STRING
-  failedRetryHours:
-    displayName: Retry failure after hours
-    description: "Base wait before retrying a failed scene; doubles per attempt up to 7 days. Default: 6."
-    type: STRING
+
 hooks:
   - name: jav_shots_auto
     description: Download screenshots and link the gallery after a scene changes

@@ -406,9 +406,13 @@ class JavShotsAuto:
                     if self.wait_grace():
                         continue
                     break
-                for sid in ids:
-                    if sid not in self._run_ids:
-                        self._run_ids.append(sid)
+                # 同一个场景在一波里被多次 Update 是常态：本轮已处理过的不重复跑，
+                # 否则统计里的数字会比 id 多
+                fresh = [sid for sid in ids if sid not in self._run_ids]
+                if not fresh:
+                    continue
+                ids = fresh
+                self._run_ids.extend(fresh)
                 self._state["run"]["queued"] = len(self._run_ids)
                 self.touch_run()
                 self.save_state()

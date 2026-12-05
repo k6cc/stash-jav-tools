@@ -29,7 +29,7 @@ Stash 只收集「**它自己拉起的插件进程**」的 stderr；`\x01k\x02` 
 
 | 角色 | 写法 |
 |---|---|
-| 钩子 / 任务进程（Stash 拉起） | 直接写 stderr 纯文本：`<时间戳> [<插件名>] <msg>`，并保证 yml 有 `errLog: info` |
+| 钩子 / 任务进程（Stash 拉起） | 直接写 stderr 纯文本，**只给正文**：Stash 会补 `时间 + [Plugin / 插件名]`，自己再写一遍就成双重前缀 |
 | detached worker | 反过来调 `runPluginOperation(plugin_id, {mode: "report", text})`，让 Stash 临时拉起自己；`report` 分支只把 `text` 写 stderr，并 `print('{"output": "ok"}')` |
 
 - **不要**用 `runPluginTask`：那会为每一行造一条 job 记录，批量补库能堆出上百条。
@@ -66,11 +66,24 @@ worker 判断「队列空 → 准备退出」与「新钩子刚好入队」之�
 | 只在 worker.log 留痕 | 用户不登服务器就永远看不到；日志页是唯一的「前台」 |
 | 用 state.json 记录「已提醒过」 | 钩子与 worker 并发写同一文件，可能丢状态条目 |
 
-## 七、落地样本
+## 七、怎么验证（不看 UI）
 
-`JavShotsAuto`：`config.DRAIN_GRACE_SECONDS`（静默窗口）、`run_worker()`（grace + 汇总）、`server_log()` / `flush_pending_reports()`（上报与补发）、`warn_abnormal_run()`（异常中断告警）、`log.ServerLine()`（纯文本行格式）。
+Stash 的 GraphQL 直接暴露日志环形缓冲，`logs { time level message }` 就能读到日志页的同一批行，插件行带 `[Plugin / <插件名>]` 前缀：
 
-## 八、自查清单
+```
+python stash-testkit/log_tail.py --grep JavShotsAuto --limit 10
+python stash-testkit/log_tail.py --grep JavShotsAuto --wait "scene\(s\) queued" --timeout 60
+```
+
+- **本地 `python <插件>.py '<fragment>'` 的 stderr 不进日志页**：日志页只收 Stash 拉起的进程。验钩子输出必须让 Stash 触发（改场景字段 / 任务页 / `runPluginOperation`）。
+- 环形缓冲（约 30 行）会挤掉旧行，跑完立刻查；进程重启即清空。
+- 行首的 `时间 + [Plugin / 名]` 由 Stash 加，插件正文里不要再写一遍。
+
+## 八、落地样本
+
+`JavShotsAuto`：`config.DRAIN_GRACE_SECONDS`（静默窗口）、`run_worker()`（grace + 汇总）、`server_log()` / `flush_pending_reports()`（上报与补发）、`warn_abnormal_run()`（异常中断告警）、`log.ServerLine()`（纯文本行格式）；实测口径见 `stash-testkit/tests/JavShotsAuto/NOTES.md`。
+
+## 九、自查清单
 
 - [ ] yml 有 `errLog: info`
 - [ ] 正常钩子不打日志；入队 / 派生失败当场打一行

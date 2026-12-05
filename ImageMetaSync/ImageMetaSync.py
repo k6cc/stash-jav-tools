@@ -60,6 +60,9 @@ class ImageMetaSync:
     PENDING_DIR = os.path.join(_PLUGIN_DIR, ".ims_pending")
     LOCK_FILE = os.path.join(PENDING_DIR, "run.lock")
     QUEUE_FILE = os.path.join(PENDING_DIR, "queue.jsonl")
+    RUN_FILE = os.path.join(PENDING_DIR, "run.json")
+    WARN_FILE = os.path.join(PENDING_DIR, "run_abnormal.warned")
+    REPORT_PENDING = os.path.join(PENDING_DIR, "report_pending.jsonl")
 
     def __init__(self, stash):
         self._stash = stash
@@ -81,6 +84,13 @@ class ImageMetaSync:
 
         if mode == "background":
             return self.__background_run(self._stash.get_gallery_id())
+
+        if mode == "report":
+            # 只往 stderr 写正文，由 Stash 的 LogInfo 补上单前缀
+            text = str(self._stash.get_arg("text") or "").strip()
+            if text:
+                print(text, file=sys.stderr, flush=True)
+            return
 
         if hook_type in ("Gallery.Create.Post", "Gallery.Update.Post"):
             return self.__spawn_background(self._stash.get_hook_id())
@@ -186,9 +196,8 @@ class ImageMetaSync:
         finally:
             log_fh.close()
 
-        # stash 日志留痕：detached 进程无法写 stash 日志，后台结果只在 .ims_pending/{gallery_id}.log
-        log.LogInfo(f"Gallery {gallery_id}: image metadata sync started in background "
-                    f"(details: .ims_pending/{gallery_id}.log)")
+        # 钩子正常路径保持静默：一轮结果由持锁的后台进程汇总成一行写日志页
+        self.__warn_abnormal_run()
 
     # ============================================================
     # 后台运行：单实例锁 + 变更队列（合并短时间内的重复图库变更）
@@ -204,31 +213,179 @@ class ImageMetaSync:
         while True:
             if not self.__acquire_lock():
                 if head:
-                    # 已有后台运行中：只登记本次变更，由运行中的进程代跑，避免并发重入
+                    # 已有后台运行中：只登记本次变更，由运行中的进程代跑，避免并发重入。
+                    # 这里不打日志页——那一轮的结果由持锁进程统一汇总
                     self.__enqueue(head)
-                    log.LogInfo(f"Gallery {head}: another run in progress, queued")
                 return
 
+            counts = {}
+            ids = []
+            seen = set()
+            started = time.time()
             try:
-                seen = set()
+                self.__flush_pending_reports()
                 pending = [head] if head else []
-                while pending:
-                    gid = pending.pop(0)
-                    if not gid or gid in seen:
-                        continue
-                    seen.add(gid)
-                    try:
-                        self.__process_gallery(gid, wait_for_images=True)
-                    except Exception as e:
-                        log.LogError(f"Gallery {gid} failed: {repr(e)}")
-                    pending.extend(self.__drain_queue())
+                self.__write_run_state({"start_at": round(started, 3),
+                                        "alive_at": round(started, 3), "queued": list(pending)})
+                while True:
+                    while pending:
+                        gid = pending.pop(0)
+                        if not gid or gid in seen:
+                            continue
+                        seen.add(gid)
+                        ids.append(gid)
+                        self.__touch_run()
+                        try:
+                            status, n = self.__process_gallery(gid, wait_for_images=True)
+                            counts[status] = counts.get(status, 0) + 1
+                            counts["images"] = counts.get("images", 0) + (n or 0)
+                        except Exception as e:
+                            counts["failed"] = counts.get("failed", 0) + 1
+                            log.LogError(f"Gallery {gid} failed: {repr(e)}")
+                    # 静默窗口：窗口内又来事件就继续干，这也是「一波只留一行」能成立的前提
+                    if self.__wait_grace():
+                        pending = self.__drain_queue()
+                        if pending:
+                            continue
+                    break
             finally:
+                st = self.__run_state()
+                if st:
+                    st["end_at"] = round(time.time(), 3)
+                    self.__write_run_state(st)
                 self.__release_lock()
 
-            # 上一轮收尾窗口内入队的变更没人处理：抢到锁就再跑一轮，抢不到说明已被别的进程接手
+            self.__report_summary(ids, counts, started)
+
+            # 上一轮收尾窗口内入队的变更还没处理：抢到锁就再跑（抢不到说明被新进程接手）
             if not self.__has_queue():
                 return
             head = ""
+
+    def __wait_grace(self):
+        time.sleep(config.DRAIN_GRACE_SECONDS)
+        return self.__has_queue()
+
+    # ---------- 日志页汇总（规范见 docs/reference/background-plugin-hook-logging.md）----------
+
+    def __report_summary(self, ids, counts, started):
+        if not ids:
+            return
+        parts = [f"{k}={counts[k]}" for k in
+                 ("ok", "ok_noperf", "ambiguous", "no_images", "no_scene", "missing", "failed")
+                 if counts.get(k)]
+        line = "ImageMetaSync: %d gallery(ies) in %ds -> %s, images_updated=%d" % (
+            len(ids), max(1, int(time.time() - started)), ", ".join(parts) or "nothing",
+            counts.get("images", 0))
+        shown = ", ".join(ids[:5]) + (", +%d more" % (len(ids) - 5) if len(ids) > 5 else "")
+        line += " (%s)" % shown
+        if not self.__report(line):
+            self.__append_pending_report(line)
+
+    def __report(self, text):
+        # 反调 runPluginOperation：Stash 临时拉起本插件跑 report 模式，由它把一行打到 stderr 进日志页
+        last = None
+        for _ in range(2):
+            try:
+                self._stash.run_plugin_operation("ImageMetaSync", {"mode": "report", "text": text})
+                return True
+            except Exception as e:
+                last = e
+                time.sleep(2)
+        log.LogWarning(f"report to log page failed: {repr(last)}")
+        return False
+
+    def __append_pending_report(self, text):
+        try:
+            with open(self.REPORT_PENDING, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"t": int(time.time()), "text": text}, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+    def __take_pending_reports(self):
+        if not os.path.exists(self.REPORT_PENDING):
+            return []
+        taken = self.REPORT_PENDING + ".flush"
+        try:
+            os.rename(self.REPORT_PENDING, taken)
+        except OSError:
+            return []
+        rows = []
+        try:
+            with open(taken, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rows.append(json.loads(line).get("text"))
+                    except ValueError:
+                        pass
+        except OSError:
+            pass
+        try:
+            os.unlink(taken)
+        except OSError:
+            pass
+        return [r for r in rows if r]
+
+    def __flush_pending_reports(self):
+        for text in self.__take_pending_reports():
+            if not self.__report("(delayed) " + text):
+                self.__append_pending_report(text)
+
+    def __run_state(self):
+        try:
+            with open(self.RUN_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def __write_run_state(self, data):
+        tmp = self.RUN_FILE + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            os.replace(tmp, self.RUN_FILE)
+        except OSError:
+            pass
+
+    def __touch_run(self):
+        st = self.__run_state()
+        if not st:
+            return
+        st["alive_at"] = round(time.time(), 3)
+        self.__write_run_state(st)
+
+    def __warn_abnormal_run(self):
+        """上一轮 worker 被 kill / 容器重启：没有 end_at 且现在能抢到锁，就在这次钩子里报一句。"""
+        st = self.__run_state()
+        if not st or not st.get("start_at") or st.get("end_at"):
+            return
+        if not self.__acquire_lock():
+            return  # 有 worker 在跑，这条 start 还没作废
+        try:
+            warned = 0.0
+            try:
+                with open(self.WARN_FILE, encoding="utf-8") as f:
+                    warned = float((json.load(f) or {}).get("alive_at") or 0)
+            except (OSError, ValueError, TypeError):
+                pass
+            alive = float(st.get("alive_at") or 0)
+            if alive and abs(warned - alive) < 0.001:
+                return  # 这一轮已经提醒过
+            stamp = time.strftime("%H:%M:%S", time.localtime(float(st.get("start_at"))))
+            left = len([x for x in (st.get("queued") or []) if x])
+            log.LogWarning(f"previous run ended abnormally at {stamp} "
+                           f"({left} gallery(ies) may still be queued)")
+            try:
+                with open(self.WARN_FILE, "w", encoding="utf-8") as f:
+                    json.dump({"alive_at": alive}, f)
+            except OSError:
+                pass
+        finally:
+            self.__release_lock()
 
     def __acquire_lock(self):
         # 锁由内核持有（Windows 字节锁 / POSIX flock）：进程被硬杀、崩溃、关机后锁自动消失，

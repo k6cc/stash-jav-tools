@@ -62,6 +62,20 @@
 - 钩子路径用单实例运行锁（系统级文件锁，持锁进程退出/被杀后自动释放）：已有后台运行中时，本次变更写入队列由运行中的进程代跑，避免并发重入；钩子在 `galleryCreate` 时触发，后台会等图库图片数量稳定后再处理，避免只改到封面。
 - 批量任务为单任务串行，不派生子进程。
 
+### 日志页
+
+钩子路径**不在日志页逐事件打印**，而是由持锁的后台进程在队列静默后写一行汇总（规范见 `docs/reference/background-plugin-hook-logging.md`）：
+
+```
+[Plugin / ImageMetaSync] ImageMetaSync: 4 gallery(ies) in 32s -> ok=1, ambiguous=1, no_images=1, no_scene=1, images_updated=0 (115, 116, 117, 113)
+```
+
+- 持锁进程 drain 完队列后再等 10 秒（`config.DRAIN_GRACE_SECONDS`），窗口内又来图库事件就继续攒，因此一轮入库只留一行；单库事件约 13 秒后落行。
+- `ok` 单演员、`ok_noperf` 多演员/无演员但照常填图、`noperf` 之外的 `ambiguous`/`no_images`/`no_scene`/`missing`/`failed` 都只是计数，明细仍在 `.ims_pending/{gallery_id}.log`。
+- 汇总写不进日志页时先重试一次，仍失败则排进 `.ims_pending/report_pending.jsonl`，下一轮开头以 `(delayed)` 前缀补发。
+- worker 被硬杀/容器重启（有 `run.json` 的 `start_at` 却无 `end_at`，且现在能抢到锁）时，下一次钩子补一条 `Warning`：`previous run ended abnormally at HH:MM:SS (N gallery(ies) may still be queued)`，同一轮只报一次。
+
+
 ## 文件说明
 
 | 文件 | 说明 |

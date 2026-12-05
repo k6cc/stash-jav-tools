@@ -70,6 +70,14 @@ class StashInterface:
     def server_connection(self):
         return self._fragment.get("server_connection", {})
 
+    def get_arg(self, name, default=None):
+        return (self._fragment.get("args") or {}).get(name, default)
+
+    def run_plugin_operation(self, plugin_id, args_map):
+        # 让 Stash 临时拉起本插件的 report 模式写一行日志页（不建任务记录）
+        q = """mutation($id: ID!, $a: Map!){ runPluginOperation(plugin_id:$id, args:$a) }"""
+        return self.__gql(q, {"id": plugin_id, "a": args_map})
+
     def __gql(self, query, variables=None, _max_retries=3):
         if not _HAS_REQUESTS:
             self.__fatal("requests library not installed")

@@ -26,6 +26,9 @@ stale_file_max_age = 3600
 # 运行锁过期时间（秒）：仅在文件系统不支持系统级锁时生效（退化判定：锁文件创建超过此秒数视为可抢占）
 lock_stale_max_age = 900
 
+# 队列静默窗口（秒）：drain 空后再等这么久复查，没有新图库事件才收尾并往日志页写一行汇总
+DRAIN_GRACE_SECONDS = 10
+
 
 def get_poster_filenames():
     return [f.strip() for f in poster_filenames.split(",") if f.strip()]

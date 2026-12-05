@@ -13,7 +13,9 @@
   python deploy_plugin.py <src> --check            # 只比源与部署副本（逐文件 md5）
 
 约定：
-  - 插件 id 默认取源码目录名；yml 必须是 `<id>.yml`
+  - 插件 id 取 yml 文件名（Stash 认的是它）；目录名与 yml 名不一致时
+    （如 `javstashAutofill+` 目录 + `javstashAutofillPlus.yml`）按目录里唯一的 yml 兜底
+  - 部署目录沿用源码目录名，没有同名目录时才退回插件 id
   - 目标目录默认读 config.json 的 `plugin_dir`
   - 默认同步是「先删后拷」，源码里删掉的文件不会残留在部署目录
   - `--in-place` 保留目标目录本身、只覆盖文件：删目录会被 Stash 当成卸载，
@@ -97,6 +99,26 @@ def compare_dirs(src, dest):
     return diffs
 
 
+def resolve_manifest(src):
+    """返回 (插件 id, yml 路径)。
+
+    插件 id 取 yml 文件名（Stash 就是这么认 id 的，runPluginOperation 的 plugin_id 也是它），
+    目录名通常与之一致；`javstashAutofill+` 这种目录名带 `+`、yml 叫
+    `javstashAutofillPlus.yml` 的例外，按目录里唯一的 yml 兜底。
+    """
+    direct = src / (src.name + ".yml")
+    if direct.is_file():
+        return src.name, direct
+    candidates = [p for p in sorted(src.glob("*.yml")) if p.stem != "manifest"]
+    if len(candidates) == 1:
+        return candidates[0].stem, candidates[0]
+    if not candidates:
+        return src.name, None
+    names = ", ".join(p.name for p in candidates)
+    print(f"[x] 源码目录里有多个 yml，无法判断插件清单：{names}")
+    return src.name, None
+
+
 def main(argv):
     argv = argv[1:]
     if not argv:
@@ -123,11 +145,12 @@ def main(argv):
         i = argv.index("--timeout")
         timeout = float(argv[i + 1])
 
-    plugin_id = src.name
-    yml = src / (plugin_id + ".yml")
-    if not yml.is_file():
-        print(f"[x] 源码目录里没有 {plugin_id}.yml：{src}")
+    plugin_id, yml = resolve_manifest(src)
+    if yml is None:
+        print(f"[x] 源码目录里没有可用的插件 yml：{src}")
         return 2
+    if yml.stem != src.name:
+        print(f"[i] 目录名与插件 id 不同：目录 {src.name} → yml {yml.name}（id={plugin_id}）")
     want = read_version(yml)
     if not want:
         print(f"[x] {yml.name} 里读不到 version")
@@ -135,7 +158,12 @@ def main(argv):
 
     if dest_root is None:
         dest_root = Path(load_config().get("plugin_dir") or "E:/stashAPP/plugins/k6cc")
-    dest = dest_root / plugin_id
+    # 部署目录沿用源码目录名（本地副本就是这个名字）；没有时才退回插件 id
+    dest = dest_root / src.name
+    if not dest.is_dir():
+        alt = dest_root / plugin_id
+        if alt.is_dir():
+            dest = alt
 
     if check:
         diffs = compare_dirs(src, dest)

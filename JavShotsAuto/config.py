@@ -76,6 +76,11 @@ POSTER_NAME_SUFFIX = "-poster.jpg"
 FANART_NAME_SUFFIX = "-fanart.jpg"   # 横版封面，与旧刮削器同名
 POSTER_LANDSCAPE_RATIO = 1.2   # 宽/高 超过这个值就当横版双封面，裁右半
 BIG_POSTER_W = 600             # 竖版宽 ≥ 这个值才算「大封面」，直接用，不再找裁切
+# 横版双封面里正封占的宽度：竖版 ps 就是 1032×1468，横版 pl 是 2184×1468
+# （= 1032 正封 + 120 中脊 + 1032 封底）。按这个比例从右边缘裁，才能把中脊剥掉。
+# 直接对半切会多带 60px 书脊，比例也从 0.703 变成 0.744。
+PORTRAIT_RATIO_W = 1032
+PORTRAIT_RATIO_H = 1468
 BIG_FANART_W = 1600            # 横版宽 ≥ 这个值才算「大横版」（awsimgsrc 2184，老 pics 只有 800）
 MIN_POSTER_W = 140             # ps 小图也有 147×200，低于这个尺寸当占位图
 MIN_POSTER_BYTES = 5 * 1024

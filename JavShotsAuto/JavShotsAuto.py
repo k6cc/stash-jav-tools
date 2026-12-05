@@ -1091,7 +1091,7 @@ class JavShotsAuto:
         """落/升级竖版封面到 <场景文件>-poster.jpg；返回 (路径, 实际用的 URL)。
 
         候选按质量排：awsimgsrc 的 ps（1032×1468 竖版，直接用）→ awsimgsrc 的 pl
-        （2184×1468 横版双面，裁右半）→ pics 的 pl（800×538，裁右半）→ 任一小竖版兜底。
+        （2184×1468 横版双面，贴右边缘按竖版比例裁出正封）→ pics 的 pl（800×538，同样贴右边缘裁）→ 任一小竖版兜底。
         盘上已有更差的封面（147×200、裁出来只有 400 宽）时升级成大的；拿不到更大的就保留原文件，
         绝不因为这一趟没下到就把已有封面丢掉。"""
         have_w, _ = self.image_dims(target)
@@ -1103,11 +1103,12 @@ class JavShotsAuto:
             if not data:
                 continue
             if w >= h * config.POSTER_LANDSCAPE_RATIO:
+                cw = self.crop_width(w, h)
                 cropped = self.crop_right_half(data, w, h)
                 if not cropped:
                     log.LogDebug("crop unavailable for %s (%sx%s)" % (scene_base, w, h))
                     continue
-                data, w = cropped, w // 2
+                data, w = cropped, cw
             if best is None or w > best[1]:
                 best = (data, w, h, url)
             if w >= config.BIG_POSTER_W:
@@ -1241,11 +1242,22 @@ class JavShotsAuto:
             return None, size[0], size[1]
         return body, size[0], size[1]
 
+    @staticmethod
+    def crop_width(w, h):
+        """横版双封面里正封的宽度：按竖版 ps 的比例（1032/1468）从右边缘取，把中脊剥掉。
+
+        对半切会多带半条书脊（2184 切成 1092，而真竖版是 1032，比例 0.744 vs 0.703）。"""
+        cw = int(round(h * float(config.PORTRAIT_RATIO_W) / config.PORTRAIT_RATIO_H))
+        if cw <= 0 or cw >= w:
+            return w // 2
+        return cw
+
     def crop_right_half(self, data, w, h):
-        """用 ffmpeg 裁右半；没有 ffmpeg 或失败返回 None"""
+        """用 ffmpeg 从右侧裁出正封（宽度见 crop_width，不是正中对半）；没有 ffmpeg 或失败返回 None"""
         exe = self.ffmpeg_exe()
         if not exe:
             return None
+        cw = self.crop_width(w, h)
         src = os.path.join(STATE_DIR, "crop.src.jpg")
         dst = os.path.join(STATE_DIR, "crop.out.jpg")
         os.makedirs(STATE_DIR, exist_ok=True)
@@ -1253,7 +1265,7 @@ class JavShotsAuto:
             with open(src, "wb") as f:
                 f.write(data)
             cmd = [exe, "-y", "-hide_banner", "-loglevel", "error", "-i", src,
-                   "-vf", "crop=%d:%d:%d:0" % (w // 2, h, w // 2), "-q:v", "2", dst]
+                   "-vf", "crop=%d:%d:%d:0" % (cw, h, w - cw), "-q:v", "2", dst]
             res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                  timeout=60)
             if res.returncode != 0 or not os.path.isfile(dst):

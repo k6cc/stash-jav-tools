@@ -4833,9 +4833,9 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   .ssd-dp-chips { order: 4; flex: 0 0 100%; }
 }
 
-/* 481–560 还有刷新按钮时：统计栏已经让到第二行，若最长状态文案（如
-   "updated 59 min ago · 2-d-old snapshot · update failed"）仍放不下，
-   让状态文案自己省略，而不是把刷新按钮挤到第二行左侧。 */
+/* 481–560 还有刷新按钮时：统计栏已经让到第二行。英文最长状态
+   （"59m ago · 2d-old snapshot · update failed"）已能完整放下；这段
+   ellipsis 只兜底更长的语言或后续文案，避免把刷新按钮挤到第二行左侧。 */
 @media (min-width: 481px) and (max-width: 560px) {
   .ssd-dp-updated {
     flex: 1 1 0;

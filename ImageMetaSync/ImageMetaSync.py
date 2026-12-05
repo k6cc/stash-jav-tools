@@ -7,7 +7,8 @@ Image Meta Sync v1.0.4: 把场景级元数据回填到场景图库的图片记�
 - 任务 "Sync Image Metadata"：批量处理全部图库；开启 includeScenesWithoutGallery 时兜底处理无图库场景。
 
 设计要点：
-- 以图库为处理单元，演员取该图库所有关联场景的并集；并集 != 1（0 个或 2 个以上）时整库跳过并记录日志。
+- 以图库为处理单元，演员取该图库所有关联场景的并集；并集 != 1（0 个或 2 个以上）时整库跳过并记录日志，
+  除非 fillManyPerformers 打开：此时照常填充其余字段，只是不写演员、不关联演员。
 - 字段只补空（overwrite 例外），逐图 imageUpdate 写入；不碰 rating100 / photographer / organized。
 - 标题方案 B：封面用纯标题，剧照用「标题 #N」，N 优先取文件名尾部数字，冲突顺延到空号。
 - 单实例运行锁（OS 字节锁，进程消失即自动释放）+ 变更队列，合并短时间内的重复图库变更事件。
@@ -97,6 +98,10 @@ class ImageMetaSync:
         if self._settings is None:
             self._settings = self._stash.gql_getPluginSettings("ImageMetaSync")
         return self._settings
+
+    def __allow_many_performers(self):
+        # 演员数 != 1 时是否照常填充图片（不写演员字段、不关联演员）
+        return self.__settings().get("fillManyPerformers") is True
 
     def __excluded_tags(self):
         if self._excluded_tag_names is None:
@@ -679,12 +684,18 @@ class ImageMetaSync:
             return "no_scene", 0
 
         performer_ids = self.__union_ids(scenes, "performers")
-        if len(performer_ids) != 1:
+        performer_id = performer_ids[0] if len(performer_ids) == 1 else None
+        if performer_id is None:
             titles = ", ".join((s.get("title") or s["id"]) for s in scenes[:3])
-            log.LogWarning(
-                f"Gallery {gallery_id} '{g.get('title')}' skipped: {len(performer_ids)} performer(s) "
-                f"across {len(scenes)} scene(s) [{titles}]")
-            return "ambiguous", 0
+            if not self.__allow_many_performers():
+                log.LogWarning(
+                    f"Gallery {gallery_id} '{g.get('title')}' skipped: {len(performer_ids)} performer(s) "
+                    f"across {len(scenes)} scene(s) [{titles}]")
+                return "ambiguous", 0
+            if verbose:
+                log.LogInfo(
+                    f"Gallery {gallery_id} '{g.get('title')}': {len(performer_ids)} performer(s) "
+                    f"across {len(scenes)} scene(s) [{titles}], filling images without performers")
 
         if wait_for_images:
             g = self.__wait_gallery_ready(gallery_id, g)
@@ -696,13 +707,13 @@ class ImageMetaSync:
                 log.LogInfo(f"Gallery {gallery_id} '{g.get('title')}': no images, skipped")
             return "no_images", 0
 
-        meta = self.__resolve_meta(scenes, g, performer_ids[0])
+        meta = self.__resolve_meta(scenes, g, performer_id)
         cover_id = (g.get("cover") or {}).get("id")
         updated = self.__apply_to_images(images, cover_id, meta)
         if verbose and updated:
             log.LogInfo(f"Gallery {gallery_id} '{g.get('title')}': {len(images)} image(s) checked, "
                         f"{updated} updated")
-        return "ok", updated
+        return ("ok" if performer_id else "ok_noperf"), updated
 
     # ============================================================
     # 无图库场景兜底（仅封面/fanart/poster，按文件名匹配）
@@ -715,10 +726,15 @@ class ImageMetaSync:
             return "missing", 0
 
         performers = scene.get("performers") or []
-        if len(performers) != 1:
-            log.LogWarning(f"Scene {scene_id} '{scene.get('title')}' skipped: "
-                           f"{len(performers)} performer(s)")
-            return "ambiguous", 0
+        performer_id = performers[0]["id"] if len(performers) == 1 else None
+        if performer_id is None:
+            if not self.__allow_many_performers():
+                log.LogWarning(f"Scene {scene_id} '{scene.get('title')}' skipped: "
+                               f"{len(performers)} performer(s)")
+                return "ambiguous", 0
+            if verbose:
+                log.LogInfo(f"Scene {scene_id} '{scene.get('title')}': {len(performers)} performer(s), "
+                            f"filling images without performers")
 
         scene_path = scene["files"][0]["path"]
         scene_dir = os.path.dirname(scene_path)
@@ -759,7 +775,7 @@ class ImageMetaSync:
         if not images:
             return "no_images", 0
 
-        meta = self.__resolve_meta([scene], None, performers[0]["id"])
+        meta = self.__resolve_meta([scene], None, performer_id)
         # 兜底路径只有「场景无标题」时才回退到文件名，且受 fillTagsTitleCode 开关约束
         if meta.get("fill_title") and not meta.get("title"):
             meta["title"] = scene_filename
@@ -767,7 +783,7 @@ class ImageMetaSync:
         if verbose and updated:
             log.LogInfo(f"Scene {scene_id} '{scene.get('title')}' (no gallery): "
                         f"{len(images)} image(s) checked, {updated} updated")
-        return "ok", updated
+        return ("ok" if performer_id else "ok_noperf"), updated
 
     # ============================================================
     # 批量任务
@@ -779,7 +795,7 @@ class ImageMetaSync:
         galleries = self._stash.gql_findAllGalleries()
         total = len(galleries)
         log.LogInfo(f"Batch: {total} galleries")
-        counts = {"ok": 0, "no_scene": 0, "ambiguous": 0, "no_images": 0, "missing": 0, "failed": 0}
+        counts = {"ok": 0, "ok_noperf": 0, "no_scene": 0, "ambiguous": 0, "no_images": 0, "missing": 0, "failed": 0}
         updated = 0
         for idx, g in enumerate(galleries, 1):
             try:
@@ -791,11 +807,11 @@ class ImageMetaSync:
                 log.LogError(f"[{idx}/{total}] gallery {g['id']} error: {repr(e)}")
             log.LogProgress(idx / total)
             if idx % 50 == 0:
-                log.LogInfo(f"Progress: {idx}/{total} (ok={counts['ok']} no_scene={counts['no_scene']} "
-                            f"ambiguous={counts['ambiguous']} no_images={counts['no_images']} "
-                            f"failed={counts['failed']}, images_updated={updated})")
+                log.LogInfo(f"Progress: {idx}/{total} (ok={counts['ok']} noperf={counts['ok_noperf']} "
+                            f"no_scene={counts['no_scene']} ambiguous={counts['ambiguous']} "
+                            f"no_images={counts['no_images']} failed={counts['failed']}, images_updated={updated})")
 
-        log.LogInfo(f"Batch galleries done: total={total} ok={counts['ok']} "
+        log.LogInfo(f"Batch galleries done: total={total} ok={counts['ok']} noperf={counts['ok_noperf']} "
                     f"no_scene={counts['no_scene']} ambiguous={counts['ambiguous']} "
                     f"no_images={counts['no_images']} missing={counts['missing']} "
                     f"failed={counts['failed']} images_updated={updated}")
@@ -806,7 +822,7 @@ class ImageMetaSync:
         scenes = self._stash.gql_findScenesWithoutGallery()
         total = len(scenes)
         log.LogInfo(f"Batch fallback: {total} scenes without gallery")
-        counts = {"ok": 0, "ambiguous": 0, "no_images": 0, "missing": 0, "failed": 0}
+        counts = {"ok": 0, "ok_noperf": 0, "ambiguous": 0, "no_images": 0, "missing": 0, "failed": 0}
         updated = 0
         for idx, (sid, _path) in enumerate(scenes, 1):
             try:
@@ -818,11 +834,11 @@ class ImageMetaSync:
                 log.LogError(f"[{idx}/{total}] scene {sid} error: {repr(e)}")
             log.LogProgress(idx / total)
             if idx % 50 == 0:
-                log.LogInfo(f"Progress: {idx}/{total} (ok={counts['ok']} ambiguous={counts['ambiguous']} "
-                            f"no_images={counts['no_images']} failed={counts['failed']}, "
-                            f"images_updated={updated})")
+                log.LogInfo(f"Progress: {idx}/{total} (ok={counts['ok']} noperf={counts['ok_noperf']} "
+                            f"ambiguous={counts['ambiguous']} no_images={counts['no_images']} "
+                            f"failed={counts['failed']}, images_updated={updated})")
 
-        log.LogInfo(f"Batch fallback done: total={total} ok={counts['ok']} "
+        log.LogInfo(f"Batch fallback done: total={total} ok={counts['ok']} noperf={counts['ok_noperf']} "
                     f"ambiguous={counts['ambiguous']} no_images={counts['no_images']} "
                     f"missing={counts['missing']} failed={counts['failed']} images_updated={updated}")
 

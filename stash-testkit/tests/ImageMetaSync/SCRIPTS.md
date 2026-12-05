@@ -7,8 +7,8 @@
 |---|---|---|---|
 | `audit_state.py` | 全库口径体检：演员并集、多演员库、标题编号唯一性、封面纯标题 | 否 | `python audit_state.py [--dump]`；`--dump` 打印每个图库明细 |
 | `verify_image_meta_sync.py` | 快照 / 单图库状态 / 清空 / 批量任务 / 触发钩子 / 读后台日志 | 是（clear/task/hook） | `snapshot` → `task [--with-fallback]` → `diff`；单库 `show <gid>` / `clear <gid>` / `pending <gid>` |
-| `test_e2e_gallery.py` | 受控 E2E：建空图库 → 延迟 3s 挂图 → 校验竞态等待、各字段、编号、开关、多演员跳过 | 是（建/删测试图库 96、写 6 张图元数据、临时改设置） | `full`（全 6 阶段）/ `setup` / `check` / `hook <gid>` / `skip` / `reset` / `cleanup`；`check` 用独立 oracle 推算期望值 |
-| `test_fallback_no_gallery.py` | 无图库兜底：清空 936/937 → 跑任务 → 断言按文件名链回填 | 是 | `python test_fallback_no_gallery.py {clear\|run\|dir}` |
+| `test_e2e_gallery.py` | 受控 E2E：建空图库 → 延迟 3s 挂图 → 校验竞态等待、各字段、编号、开关、多演员跳过、`fillManyPerformers=ON`（多演员/无演员照常填图但不写演员、不清已有演员关联） | 是（建/删测试图库 96、写 6 张图元数据、临时改设置） | `full`（全 7 阶段）/ `setup` / `check` / `hook <gid>` / `skip` / `reset` / `cleanup`；`check` 用独立 oracle 推算期望值 |
+| `test_fallback_no_gallery.py` | 无图库兜底：清空 936/937 → 跑任务 → 断言按文件名链回填。**前提是场景 250 没有图库**，该库若已被 sgs 建库，测到的其实是图库路径 | 是 | `python test_fallback_no_gallery.py {clear\|run\|dir}` |
 | `test_lock_queue.py` | 锁/队列：持锁时只入队不动数据、**硬杀持锁进程后立即接替**、过期清理覆盖 `queue.jsonl*` | 是（`.ims_pending` 内文件 + 触发 galleryUpdate + 清空/回填 1 张图标题） | `python test_lock_queue.py`，约 90s |
 | `test_lock_takeover.py` | 离线锁语义：存活互斥、硬杀后秒级抢占、锁文件不 unlink、mtime 退化路径不变 | 否（只动 `.ims_pending/run.lock`） | `python test_lock_takeover.py [插件目录]`，约 10s |
 | `_lock_helper.py` | 夹具：起真实持锁进程 / 抢锁 / 硬杀（`spawn_holder` / `run_child` / `hard_kill` / `cleanup`） | 否 | 被上面两个测试 import |

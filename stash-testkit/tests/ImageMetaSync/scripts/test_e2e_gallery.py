@@ -37,7 +37,8 @@ TAG_A_NAME = "3P/4P"
 PERFORMER, STUDIO, DATE, CODE = "1", "67", "2026-10-01", "IMS-TEST-001"
 RACE_DELAY = 3
 
-DEFAULTS = {"fillTagsTitleCode": True, "fillUrlsDetails": False, "overwrite": False,
+DEFAULTS = {"fillTagsTitleCode": True, "fillUrlsDetails": False, "fillManyPerformers": False,
+            "overwrite": False,
             "includeScenesWithoutGallery": False, "excludeTags": ""}
 
 IMAGE_FIELDS = ("id title code details date urls performers{id} studio{id} tags{id} "
@@ -353,6 +354,81 @@ def stage_skip(s, ctx):
     return fails
 
 
+def stage_many_performers(s, ctx, base_title):
+    """fillManyPerformers=ON：演员数 != 1 时照常填图，只是不写演员、不动已有演员关联。"""
+    gid, sid = ctx["gid"], ctx["sid"]
+    fails = []
+
+    def run_case(label, performer_ids, expect_perf_id=None):
+        reset_images(s, images_in_dir(s))
+        s.update_scene(sid, {"performer_ids": performer_ids})
+        if expect_perf_id:
+            # 先手工给一张图挂上演员：开关只负责「不写」，绝不能把已有值清空
+            first = images_in_dir(s)[0]["id"]
+            s.call("mutation($i:ImageUpdateInput!){imageUpdate(input:$i){id}}",
+                   {"i": {"id": first, "performer_ids": [expect_perf_id]}})
+        log = trigger_hook(s, gid, fresh=False)
+        imgs = images_in_dir(s)
+        out = []
+        want = oracle_titles(imgs, (find_gallery(s, sid).get("cover") or {}).get("id"), base_title)
+        for i in imgs:
+            name = os.path.basename(first_path(i))
+            perf = [p["id"] for p in i.get("performers") or []]
+            print("  %-5s %-26s perf=%-4s studio=%-4s date=%-11s tags=%-8s %r" % (
+                i["id"], name, ",".join(perf) or "-", (i.get("studio") or {}).get("id") or "-",
+                i.get("date") or "-", sorted(x["id"] for x in i.get("tags") or []), i.get("title") or ""))
+            if want.get(i["id"]) and (i.get("title") or "") != want[i["id"]]:
+                out.append("%s 标题 %r ≠ %r" % (name, i.get("title"), want[i["id"]]))
+            if expect_perf_id:
+                if i["id"] == images_in_dir(s)[0]["id"] and perf != [expect_perf_id]:
+                    out.append("%s 已有演员关联被改动：%s" % (name, perf))
+                if i["id"] != images_in_dir(s)[0]["id"] and perf:
+                    out.append("%s 不该写演员，实际 %s" % (name, perf))
+            elif perf:
+                out.append("%s 不该写演员，实际 %s" % (name, perf))
+            if (i.get("studio") or {}).get("id") != STUDIO:
+                out.append("%s studio 未写" % name)
+            if i.get("date") != DATE:
+                out.append("%s date 未写" % name)
+            if i.get("code") != CODE:
+                out.append("%s code 未写" % name)
+            if sorted(x["id"] for x in i.get("tags") or []) != sorted([TAG_A, TAG_B]):
+                out.append("%s tags 未写" % name)
+        print("%s → %s" % (label, log))
+        return out
+
+    cfg(s, fillManyPerformers=True)
+    fails += run_case("多演员 2 人", [PERFORMER, "2"])
+    fails += run_case("多演员 2 人 + 已有演员关联", [PERFORMER, "2"], expect_perf_id=PERFORMER)
+    fails += run_case("无演员", [])
+
+    # 批量任务的收尾统计要把这类库单独记成 noperf
+    since = s.call("{logs{time}}")["logs"][0]["time"]
+    s.call("mutation($id:ID!,$name:String!){runPluginTask(plugin_id:$id,task_name:$name)}",
+           {"id": PLUGIN_ID, "name": TASK})
+    summary = None
+    t0 = time.time()
+    while time.time() - t0 < 180:
+        for l in s.call("{logs{time message}}")["logs"]:
+            if l["time"] > since and "Batch galleries done" in l["message"]:
+                summary = l["message"]
+        if summary:
+            break
+        time.sleep(3)
+    print("批量收尾：%s" % summary)
+    if not summary or "noperf=" not in summary:
+        fails.append("批量收尾没有 noperf 计数")
+    elif "noperf=0" in summary:
+        fails.append("批量收尾 noperf=0，多演员库没被填")
+
+    # 还原：单演员 + 默认设置，让图库回到常规状态
+    s.update_scene(sid, {"performer_ids": [PERFORMER]})
+    cfg(s)
+    reset_images(s, images_in_dir(s))
+    trigger_hook(s, gid, fresh=False)
+    return fails
+
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "full"
     s = Stash()
@@ -402,6 +478,7 @@ def main():
             results.append(("excludeTags", stage_exclude(s, ctx, base_title)))
             results.append(("overwrite OFF/ON", stage_overwrite(s, ctx, base_title)))
             results.append(("多演员整库跳过", stage_skip(s, ctx)))
+            results.append(("fillManyPerformers=ON 不写演员", stage_many_performers(s, ctx, base_title)))
         print("\n===== 汇总 =====")
         for name, f in results:
             print("%-24s %s" % (name, "PASS" if not f else "FAIL"))

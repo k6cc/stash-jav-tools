@@ -1,5 +1,5 @@
 name: ImageMetaSync
-description: "Copies scene metadata (performers, studio, date, tags, title, code, urls) onto that scene's gallery images. Galleries without exactly one performer are skipped. Requires Python and requests."
+description: "Copies scene metadata (performers, studio, date, tags, title, code, urls) onto that scene's gallery images. Galleries without exactly one performer are skipped unless allowed in the settings. Requires Python and requests."
 version: 1.0.4
 url: https://discourse.stashapp.cc/t/image-meta-sync/18956
 errLog: info
@@ -16,6 +16,10 @@ settings:
     displayName: Fill urls / details
     description: "Write URLs and details to each image. OFF = skip."
     type: BOOLEAN
+  fillManyPerformers:
+    displayName: Fill galleries with 0 or 2+ performers
+    description: "Galleries whose scenes add up to other than exactly one performer are skipped. ON = fill the images anyway (title, code, tags, studio, date, urls) but leave the performer field empty and unlinked. Scenes with exactly one performer are unaffected. Default OFF."
+    type: BOOLEAN
   overwrite:
     displayName: Overwrite existing values
     description: "Overwrite existing metadata. OFF = fill empty fields only."
@@ -30,7 +34,7 @@ settings:
     type: STRING
 tasks:
   - name: "Sync Image Metadata"
-    description: "Backfill every gallery, plus scenes without a gallery when enabled. Anything without exactly one performer is skipped and logged."
+    description: "Backfill every gallery, plus scenes without a gallery when enabled. Anything without exactly one performer is skipped and logged, unless the multi-performer setting allows it."
     defaultArgs:
       mode: sync_all
 hooks:

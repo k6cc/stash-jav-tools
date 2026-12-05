@@ -58,6 +58,9 @@ LOG = os.path.join(PLUGIN_DIR, "scene_translate_auto.log")
 PID_FILE = os.path.join(STATE_DIR, "worker.pid")
 CACHE_FILE = os.path.join(STATE_DIR, "translated_cache.json")
 DEAD_FILE = os.path.join(STATE_DIR, "dead_letter.jsonl")
+REPORT_PENDING = os.path.join(STATE_DIR, "report_pending.jsonl")
+# 队列静默窗口：pending 目录见空后再等这么久复查一次，避免 worker 刚好退出、新任务无人认领
+DRAIN_GRACE_SECONDS = 3
 
 # ─── 默认配置（config.json 覆盖；引擎/语言/开关/并发由 Stash 插件页覆盖）──────────
 DEFAULTS = {
@@ -376,6 +379,59 @@ class Reporter:
             if self._failed <= 3:
                 log("report to stash log failed: %s" % e)
             return False
+
+
+def append_pending_report(text):
+    """日志页上报失败的汇总先排队，下一轮 worker 开头带 (delayed) 前缀补发。"""
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(REPORT_PENDING, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": int(time.time()), "text": text}, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def take_pending_reports():
+    # 先改名再读，避免与并发追加写者互相覆盖
+    taken = REPORT_PENDING + ".flush"
+    try:
+        os.rename(REPORT_PENDING, taken)
+    except OSError:
+        return []
+    rows = []
+    try:
+        with open(taken, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rows.append((json.loads(line) or {}).get("text"))
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    try:
+        os.unlink(taken)
+    except OSError:
+        pass
+    return [r for r in rows if r]
+
+
+def send_report(conn, reporter, text):
+    """写一行到日志页：失败重试一次，仍失败排队等下一轮补发（不丢报错）。"""
+    if not text:
+        return
+    if reporter.send(conn, text) or reporter.send(conn, text):
+        return
+    append_pending_report(text)
+
+
+def flush_pending_reports(conn, reporter):
+    for text in take_pending_reports():
+        if not (reporter.send(conn, "(delayed) " + text)
+                or reporter.send(conn, "(delayed) " + text)):
+            append_pending_report(text)
 
 
 def read_stash_plugin_config(gql):
@@ -1055,6 +1111,10 @@ def worker_main():
     limiter = None
     processed = 0
     failed = 0
+    ok_sids = []
+    fail_sids = []
+    fail_lines = []
+    started_at = time.time()
     reporter = Reporter()
     last_conn = None
     delay = float(DEFAULTS.get("hookDelaySeconds") or 25)
@@ -1065,7 +1125,17 @@ def worker_main():
         except OSError:
             files = []
         if not files:
-            break
+            # 队列静默窗口：worker 刚要退出时可能刚好有任务落盘（钩子见 pid 存活就不再 spawn），
+            # 等一小会儿复查一次，避免任务没人认领
+            time.sleep(DRAIN_GRACE_SECONDS)
+            try:
+                again = [f for f in os.listdir(PENDING_DIR) if f.endswith(".json")] \
+                    if os.path.isdir(PENDING_DIR) else []
+            except OSError:
+                again = []
+            if not again:
+                break
+            continue
         tasks = []
         for fn in files:
             tf = os.path.join(PENDING_DIR, fn)
@@ -1090,6 +1160,8 @@ def worker_main():
                 stash_cfg = read_stash_plugin_config(gql0)
                 settings = merged_settings(stash_cfg)
                 limiter = RateLimiter(qps_for(settings))
+                # 上一轮没写进日志页的汇总，用这次任务的连接补发
+                flush_pending_reports(conn0, reporter)
                 try:
                     delay = float(settings.get("hookDelaySeconds") or 25)
                 except Exception:
@@ -1119,14 +1191,19 @@ def worker_main():
             try:
                 text = process_task(conn, sid, settings, limiter)
                 processed += 1
+                if text:
+                    ok_sids.append(str(sid))
             except Exception as e:
                 failed += 1
                 log("scene %s error: %s" % (sid, e))
                 log_dead(sid, e)
                 text = "scene %s failed: %s (see dead_letter.jsonl)" % (sid, short(str(e), 160))
-            # 每个任务（成功/失败/跳过）都往 Stash 日志页报一行，避免后台静默
+                fail_lines.append(text)
+                fail_sids.append(str(sid))
+            # 明细留在 worker.log，日志页只由收尾的一次汇总占一行（规范见
+            # docs/reference/background-plugin-hook-logging.md）
             if text:
-                reporter.send(conn, text)
+                log(text)
             try:
                 os.unlink(tf)
             except OSError:
@@ -1139,9 +1216,18 @@ def worker_main():
     except OSError:
         pass
     log("worker finished, processed %d task(s)" % processed)
-    # 单任务已逐条报告过；批量处理时再补一行汇总
-    if processed > 1 and last_conn:
-        reporter.send(last_conn, "worker finished: %d task(s), %d failed" % (processed, failed))
+    # 一波任务收尾只写一行汇总：明细在 worker.log，失败最多再跟 3 行
+    if last_conn and (processed or failed):
+        elapsed = max(1, int(time.time() - started_at))
+        line = "SceneTranslateAuto: %d task(s) in %ds -> done=%d, failed=%d" % (
+            processed + failed, elapsed, len(ok_sids), failed)
+        shown = ok_sids[:5] + fail_sids[:5]
+        if shown:
+            line += " (" + ", ".join(shown) + (", +%d more" % (len(ok_sids) + len(fail_sids) - len(shown))
+                                               if len(ok_sids) + len(fail_sids) > len(shown) else "") + ")"
+        send_report(last_conn, reporter, line)
+        for extra in fail_lines[:3]:
+            send_report(last_conn, reporter, extra)
 
 
 # ─── Hook 路径 ───────────────────────────────────────────────────────────────

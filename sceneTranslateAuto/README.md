@@ -55,9 +55,19 @@ Stash 纯后台插件（`interface: raw`，不注入任何页面脚本/样式）
 
 | 位置 | 内容 |
 |---|---|
-| Stash 日志页（前缀 `[Plugin / Scene Translate Auto]`） | 钩子入队（含延迟秒数）、每个场景的处理结果（翻译了什么 / 无需翻译 / 失败原因，失败行标注 `see dead_letter.jsonl`）。等合并的场景单独报一行；延迟期间被合并删掉的场景不报，那是正常收尾 |
-| 插件日志文件 `scene_translate_auto.log` | 排查信息：写回被丢弃或重译、图库报错、全量任务进度与 dry-run 目标清单 |
+| Stash 日志页（前缀 `[Plugin / Scene Translate Auto]`） | 钩子自己打印的入队信息（含延迟秒数）；worker 收尾时**一行汇总**本轮任务（数量 / 耗时 / done / failed / 前几个场景 id），失败最多再跟 3 行明细并标注 `see dead_letter.jsonl`。逐场景结果只进插件日志文件。延迟期间被合并删掉的场景不报，那是正常收尾 |
+| 插件日志文件 `scene_translate_auto.log` | 排查信息：逐场景处理结果（翻译了什么 / 无需翻译 / 失败原因）、写回被丢弃或重译、图库报错、全量任务进度与 dry-run 目标清单 |
 | 失败台账 `auto_state/dead_letter.jsonl` | 翻译失败的场景/图库逐条留档（时间、id、原因）；插件不会自动重试——改回非目标语言触发钩子，或跑一次「Full Scan & Translate」即可重跑 |
+| 待补发汇总 `auto_state/report_pending.jsonl` | 汇总写不进日志页时重试一次，仍失败排进这里，下一轮 worker 开头以 `(delayed)` 前缀补发 |
+
+汇总行示例（一波 4 个任务里 1 个失败）：
+
+```
+[Plugin / Scene Translate Auto] SceneTranslateAuto: 4 task(s) in 12s -> done=3, failed=1 (530, 273, 250, 246)
+[Plugin / Scene Translate Auto] scene 246 failed: translate failed [google_free]: HTTP Error 429 ... (see dead_letter.jsonl)
+```
+
+队列静默：pending 目录见空后再等 3 秒（`DRAIN_GRACE_SECONDS`）复查一次，避免 worker 刚好退出、新任务没人认领；台账与 pending 文件都落盘，worker 被硬杀后下一次钩子会重新 spawn 续跑。
 
 ## 核心机制
 

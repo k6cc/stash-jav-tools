@@ -34,6 +34,7 @@ Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给
 | Screenshot folder | STRING | `extrafanart` | 场景文件同目录下新建的文件夹名 |
 | Overwrite existing files | BOOLEAN | OFF | 同名文件存在时是否重新下载；OFF = 只补缺失的那几张 |
 | Scenes per run | STRING | 200 | 一次任务最多处理多少个场景；0 = 不限（存量大批量补时用来分段） |
+| Retry failed scenes | BOOLEAN | OFF | 批量时把「网络/索引失败」的场景也重排（每个最多试 3 次）；OFF = 失败项只等该场景下次更新 |
 | Progress every N scenes | STRING | 20 | 批量跑的时候每处理 N 个场景往 Stash 服务器日志页写一行统计；0 = 不写 |
 | Scan thumbnails | BOOLEAN | ON | 扫描时顺带生成图片缩略图；OFF 扫描更快，缩略图要等后续生成 |
 | HTTP proxy | STRING | 空 | 拉取元数据与图片走的代理，如 `http://192.168.3.190:7890`；留空走容器默认网络 |
@@ -51,15 +52,16 @@ Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给
 - **剧照来源**：r18.dev 合并详情接口的 `gallery` 清单 → DMM CDN 下载；按 JPEG 头解出的尺寸（≥300×200）与体积筛掉 90×122 的占位图
 - **落盘**：先写 `extrafanart.tmp-<pid>/` 再整体 rename，目录一次性出现，扫描不会扫到半个文件夹；目录已存在时逐张 `.part` → 原子替换，重跑只补缺的
 - **先索引后建库**：图全部入库确认后才建库 —— ImageMetaSync 对空图库只等约 9 秒就判 `no_images` 退出，且不会自己重跑
-- **等演员**：装了 ImageMetaSync 而场景还没有演员时只落图、不建库（0 演员的图库会被它判 `ambiguous` 跳过），等演员落定后的下一次场景更新再建库
+- **等演员**：装了 ImageMetaSync 而场景还没有演员时只落图、不建库（0 演员的图库会被它判 `ambiguous` 跳过）。之后演员落定的那一次场景更新会放行重建（盘上的图不重下），任务页批量也会把「有演员但没图库」的这类场景捡回来
 - **建库/复用**：标题与 sceneGallerySync 同源（剥 `-cd1`/`-C` 这类多碟后缀、剥 `CD1`/`中文字幕` 这类标题后缀）；建库前按标题多候选 `EQUALS` 探测，命中就追加图片并关联场景，找不到再按番号兜底
 - **封面**：竖版优先取 `awsimgsrc.dmm.com` 的 `ps.jpg`（实测 **1032×1468**，直接用，不需要 ffmpeg）；拿不到大图时退到 `pl.jpg`（`awsimgsrc` 2184×1468 / `pics` 800×538）裁右半；再不行才用 147×200 的小 `ps`。文件命名 `<场景文件>-poster.jpg`（与外部刮削器同款，已有的直接复用）。`digital/video` 与 `mono/movie` 两个命名空间都试，按 `jacket_full_url` 的路径优先
+- **封面按尺寸升级**：盘上已有封面时看宽度而不是只看「有没有」——竖版 ≥600、横版 ≥1600 才算够用；落到小图（147×200、或 800 宽横版裁出来的 400 宽）的场景下次跑会顺手换成大图，体积不变差就不覆盖；源上拿不到更大的就保留原文件，不会把已有封面删掉
 - **横版封面**：`pl.jpg` 原样落成 `<场景文件>-fanart.jpg`（awsimgsrc 2184×1468，老的 `pics` 只有 800×538），不裁不缩；和竖版一样，盘上有就直接用
 - **图库封面与成员**：`setGalleryCover` 只对**已经是该图库成员**的图生效，所以剧照 + 竖版 + 横版一起 `addGalleryImages`（竖版在前），再显式把封面设成竖版
 - **合集**：r18 combined JSON 现在直接给 `series_id` + `series_name_ja` + `series_name_en`（页面上显示英文，日文原名在 JSON 里），**取名用 `series_name_ja`**，与库内其它合集口径一致；`groupCreate` 建 Group 时带 `front_image`（竖版）+ `back_image`（横版），并写 `custom_fields.r18_series_id` 做幂等键，再用 `sceneUpdate(groups:[{group_id}])` 关联。同名但 `r18_series_id` 指向别的系列**不复用**
 - **合集封面不重复下载**：`GroupCreateInput` 的 `front_image`/`back_image` 既能吃 URL 也能吃 `data:` URL，所以直接把盘上已经下好的那两张读成 base64 传过去，Stash 只解码写自己的 blob —— 网络只走一次（我们落盘那一次），blob 里的字节与场景目录里的封面逐字节一致
 - **合集封面地址的来源**：这一趟真下载了就记下实际用的 URL；盘上早就有图（老库）时不重下，只用 `Range` 取 1KB 头探一下哪个地址有效（`awsimgsrc` 不支持 HEAD）——探到的 URL 只用于回退兜底
-- **只补「建库这一趟」**：已经有图库的场景一律跳过 —— 封面与合集不会回头补到老库上（老库格式杂、回退分支太多，明确不做回填）。存量的「无图库」场景靠任务页批量跑一次即可：批量只挑状态库里没记录过的场景，试过的不再重跑；网络/索引失败留给下一次场景更新的钩子去重试
+- **只补「建库这一趟」**：已经有图库的场景一律跳过 —— 封面与合集不会回头补到老库上（老库格式杂、回退分支太多，明确不做回填）。存量的「无图库」场景靠任务页批量跑一次即可：批量只挑状态库里没记录过的场景（外加「有演员的 deferred」），试过的不再重跑；网络/索引失败留给下一次场景更新的钩子去重试，最多 3 次，超过就转永久跳过，需要重来可以删 `.jsa_state/state.json` 或打开 `Retry failed scenes`
 - **横版封面的缺货**：素人向等片子源上只有竖版，拿不到横版就只落竖版并记进状态文件（`no_landscape`），以后不再为横版重查 r18、也不再探 CDN；这类场景的合集只挂 `front_image`，不会挂 404
 - **进度播报**：worker 是 detached 进程，自己的 stdout 进不了 Stash，所以每 `Progress every N scenes` 个场景就调一次 `runPluginOperation`，让 Stash 临时拉起本插件的 `report` 模式（不建作业记录），由它往 stderr 吐一行 `JavShotsAuto: 40/200 done (…)`，落进 **Settings → Logs**
 - **日志（钩子不刷屏、结果不丢）**：钩子正常时一声不吭；worker 把队列处理完后再等 10 秒复查，没有新事件才收尾，写一行 `JavShotsAuto: 3 scene(s) queued (532, 534, 535) -> done=2, skip_has_gallery=1, 12s`；失败原因最多再跟 3 条（其余指向 `worker.log`）。入队失败、worker 派生失败当场就写一行；上一轮 worker 被 kill / 容器重启（有 `run.start` 没 `run.end`、且单实例锁能抢到）时，下一次钩子先报 `previous run ended abnormally at …`。日志页写失败会重试一次，仍失败就排队到 `.jsa_state/report_pending.jsonl`，下次运行补发并标 `(delayed)`。规范见 `docs/reference/background-plugin-hook-logging.md`
@@ -81,7 +83,7 @@ Stash 的任务队列是串行的：任务自己跑着时，它发起的扫描�
 
 ## 注意事项
 
-- r18.dev 有速率限制，连续请求几次就 429：请求之间固定间隔 1.5 秒，被限流按失败处理，等下一次场景更新再来；番号在 r18 上查不到（404）、源上没剧照、目录不可写这类结论记进状态文件后不再自动重试，想整体重来就删 `.jsa_state/state.json`
+- r18.dev 有速率限制，连续请求几次就 429：请求之间固定间隔 1.5 秒，被限流按失败处理，等下一次场景更新再来（最多 3 次；超过就永久跳过，存量补库可以临时打开 `Retry failed scenes` 在批量里重排）；番号在 r18 上查不到（404）、源上没剧照、目录不可写这类结论记进状态文件后不再自动重试，想整体重来就删 `.jsa_state/state.json`
 - `extrafanart` 建在**场景文件所在目录**；同一目录里放了多个场景文件时会共用一个文件夹，建议一场景一目录
 - 与 sceneGallerySync 同装：先到者建库、后到者追加；它会把自己扫到的 poster/fanart 也挂进库，所以图库图片数比剧照数多一两张是正常的
 - 合集名用的是 r18 的**日文原名**（`series_name_ja`，JSON 里就有，不用爬 HTML）；库内原有的中文/日文合集不会被合并或改名，同名不同系列的也各建各的

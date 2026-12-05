@@ -121,10 +121,10 @@ class StashInterface:
         return self.gql(q, {"id": str(scene_id)}).get("findScene")
 
     def scenes_without_gallery(self, per_page=500):
-        """返回 [(scene_id, first_file_path)]；Stash 各版本没有稳定的 has_gallery 过滤器，
-        统一客户端过滤。"""
+        """返回 [(scene_id, first_file_path, has_performers)]；Stash 各版本没有稳定的
+        has_gallery 过滤器，统一客户端过滤。带演员数是为了让批量能补「图落了、库没建」的场景。"""
         q = """query($f:FindFilterType){findScenes(filter:$f){count scenes{
-          id files{path} galleries{id}}}}"""
+          id files{path} galleries{id} performers{id}}}}"""
         out = []
         page = 1
         while True:
@@ -139,7 +139,7 @@ class StashInterface:
                 files = s.get("files") or []
                 if not files or not files[0].get("path"):
                     continue
-                out.append((str(s["id"]), files[0]["path"]))
+                out.append((str(s["id"]), files[0]["path"], bool(s.get("performers"))))
             if len(scenes) < per_page:
                 break
             page += 1

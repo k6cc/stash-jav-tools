@@ -21,6 +21,7 @@ DEFAULTS = {
     "batchSize": 200,
     "progressEvery": 20,
     "scanThumbnails": True,
+    "retryFailed": False,
 }
 
 # ============================================================
@@ -75,8 +76,11 @@ POSTER_NAME_SUFFIX = "-poster.jpg"
 FANART_NAME_SUFFIX = "-fanart.jpg"   # 横版封面，与旧刮削器同名
 POSTER_LANDSCAPE_RATIO = 1.2   # 宽/高 超过这个值就当横版双封面，裁右半
 BIG_POSTER_W = 600             # 竖版宽 ≥ 这个值才算「大封面」，直接用，不再找裁切
+BIG_FANART_W = 1600            # 横版宽 ≥ 这个值才算「大横版」（awsimgsrc 2184，老 pics 只有 800）
 MIN_POSTER_W = 140             # ps 小图也有 147×200，低于这个尺寸当占位图
 MIN_POSTER_BYTES = 5 * 1024
+# 同一个场景连续失败这么多次就不再自动重试（目录不可写、图被去重凑不齐索引这类是死循环源头）
+MAX_TRIES = 3
 # 单张图超时：DMM 正常 1 秒内出图
 IMAGE_TIMEOUT = 20
 JSON_TIMEOUT = 15

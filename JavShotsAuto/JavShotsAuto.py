@@ -223,6 +223,7 @@ class JavShotsAuto:
         self.batch_size = config.get_int(s, "batchSize", 0, 100000)
         self.progress_every = config.get_int(s, "progressEvery", 0, 100000)
         self.scan_thumbnails = config.get_bool(s, "scanThumbnails")
+        self.retry_failed = config.get_bool(s, "retryFailed")
         self._http = Http(config.get_str(s, "proxy"), config.IMAGE_TIMEOUT)
         self._ffmpeg_setting = config.get_str(s, "ffmpegPath")
         self._ffmpeg = None  # 懒解析：设置项 → Stash 配置 → PATH 里的 ffmpeg
@@ -299,14 +300,24 @@ class JavShotsAuto:
         self.load_state()
         picked = []
         skipped = {}
-        for sid, path in pairs:
+        for sid, path, has_cast in pairs:
             scene_dir = os.path.dirname(path)
             base = strip_multipart(os.path.splitext(os.path.basename(path))[0])
             key = norm_path(scene_dir).lower() + "|" + base.lower()
-            status = self.entry(key).get("status")
-            # 这个列表本身就是「没有图库」的场景：done 说明库被删了，值得重建
-            if status and status not in (ST_DONE, ST_SHOTS_ONLY):
-                # 试过就不进批量：没图/没番号/不可写重跑也是同样结果，失败的重跑只会原地打转
+            entry = self.entry(key)
+            status = entry.get("status")
+            tries = int(entry.get("tries") or 0)
+            if status == ST_DEFERRED:
+                # 图落了、当时没演员所以没建库：演员到位就该补建，没演员在批量里也是白跑
+                if not has_cast:
+                    skipped[status] = skipped.get(status, 0) + 1
+                    continue
+            elif status == ST_FAILED:
+                # 失败的默认不进批量（重跑原地打转）；打开 Retry failed 且没到次数上限才重排
+                if not (self.retry_failed and tries < config.MAX_TRIES):
+                    skipped[status] = skipped.get(status, 0) + 1
+                    continue
+            elif status and status not in (ST_DONE, ST_SHOTS_ONLY):
                 skipped[status] = skipped.get(status, 0) + 1
                 continue
             picked.append(sid)
@@ -783,11 +794,15 @@ class JavShotsAuto:
         """返回 (是否可以处理, 跳过原因)
 
         不做时间冷却：查不到番号、源上没图、目录不可写都是稳定结论，记过就不再试；
-        失败（网络抖动 / 索引滞后）留给下一次场景更新，批量任务那边只挑没试过的场景。"""
+        失败（网络抖动 / 索引滞后）留给下一次场景更新，但只给 MAX_TRIES 次机会——
+        凑不齐索引这种每次都失败的场景不该无限重扫。批量任务那边只挑没试过的场景。"""
         status = entry.get("status")
         if not status or force:
             return True, ""
         if status == ST_FAILED:
+            tries = int(entry.get("tries") or 0)
+            if tries >= config.MAX_TRIES:
+                return False, "failed_x%d" % config.MAX_TRIES
             return True, ""
         return False, status
 
@@ -822,6 +837,12 @@ class JavShotsAuto:
             # 走到这里说明场景现在没有图库：图库被删了，或之后才打开 createGallery。
             # 图还在盘上，重建一次即可，不重新下载。
             force = True
+        elif entry.get("status") == ST_DEFERRED:
+            # 上一趟图落了、但当时没有演员所以没建库：演员落定后放行重建（图在盘上，不重下）。
+            # 演员还没来就继续等，别每次更新都白跑一趟。
+            if not scene.get("performers"):
+                return PREP_SKIP, "deferred"
+            force = True
         ok, why = self.cache_allows(entry, force=force)
         if not ok:
             log.LogDebug("scene %s (%s): %s" % (scene_id, base, why))
@@ -834,10 +855,11 @@ class JavShotsAuto:
 
         need_shots = not existing
         # 源上只有竖版的场景（素人向常见）记过一次就不再为横版重查
-        skip_fanart = bool(entry.get("no_landscape")) and self.good_poster(poster_target)
+        skip_fanart = bool(entry.get("no_landscape")) and os.path.isfile(poster_target)
+        # 封面按「够不够好」判断：盘上是小图（147×200、裁出来 400 宽）时这一趟会顺手升级
         need_poster = self.write_poster and (
             self.overwrite or not self.good_poster(poster_target)
-            or (not skip_fanart and not self.good_poster(fanart_target)))
+            or (not skip_fanart and not self.good_poster(fanart_target, config.BIG_FANART_W)))
         # 合集信息（series）只在「这一趟会建合集且缓存里没有」时才值得再查一次
         need_series = (self.create_groups and not scene.get("groups")
                        and not cached_series)
@@ -889,7 +911,7 @@ class JavShotsAuto:
             elif detail is not None:
                 poster_path, poster_url = self.ensure_poster(
                     scene_dir, scene_base, poster_target, detail, cid or "")
-            if self.good_poster(fanart_target) and not self.overwrite:
+            if self.good_poster(fanart_target, config.BIG_FANART_W) and not self.overwrite:
                 fanart_path = fanart_target
             elif detail is not None and not skip_fanart:
                 fanart_path, fanart_url = self.ensure_fanart(
@@ -898,7 +920,7 @@ class JavShotsAuto:
                     no_landscape = True
                     log.LogDebug("scene %s (%s): no landscape jacket on source, remembered"
                                  % (scene_id, base))
-            if not fanart_path and not self.good_poster(fanart_target):
+            if not fanart_path:
                 no_landscape = True
 
         index = self._stash.find_images_in_dir(scene_dir)
@@ -1018,11 +1040,33 @@ class JavShotsAuto:
         return out
 
     # ---------------- 封面（jacket） ----------------
-    def good_poster(self, path):
+    @staticmethod
+    def image_dims(path):
+        """读盘上封面的宽高（只看文件头，不解码）；读不出返回 (0, 0)"""
         try:
-            return os.path.isfile(path) and os.path.getsize(path) >= config.MIN_POSTER_BYTES
+            if not os.path.isfile(path) or os.path.getsize(path) < config.MIN_POSTER_BYTES:
+                return 0, 0
+            with open(path, "rb") as f:
+                head = f.read(64 * 1024)
+        except OSError:
+            return 0, 0
+        size = jpeg_size(head)
+        return (size[0], size[1]) if size else (0, 0)
+
+    def good_poster(self, path, min_w=None):
+        """盘上封面算不算「够用」= 存在 + 体积够 + 宽度达标。
+
+        宽度是后加的：以前只看体积，落到 147×200 小图或 800×538 横版裁出的 400 宽之后
+        就再也不升级了。读不出尺寸（PNG、异常头）按合格处理——别人的文件不去动。"""
+        try:
+            if not os.path.isfile(path) or os.path.getsize(path) < config.MIN_POSTER_BYTES:
+                return False
         except OSError:
             return False
+        w, _ = self.image_dims(path)
+        if not w:
+            return True
+        return w >= (min_w or config.BIG_POSTER_W)
 
     @staticmethod
     def image_data_url(path):
@@ -1044,50 +1088,77 @@ class JavShotsAuto:
         return "data:%s;base64,%s" % (mime, base64.b64encode(raw).decode("ascii")), len(raw)
 
     def ensure_poster(self, scene_dir, scene_base, target, detail, cid):
-        """落竖版封面到 <场景文件>-poster.jpg；返回 (路径, 实际用的 URL)。
+        """落/升级竖版封面到 <场景文件>-poster.jpg；返回 (路径, 实际用的 URL)。
 
         候选按质量排：awsimgsrc 的 ps（1032×1468 竖版，直接用）→ awsimgsrc 的 pl
         （2184×1468 横版双面，裁右半）→ pics 的 pl（800×538，裁右半）→ 任一小竖版兜底。
-        """
+        盘上已有更差的封面（147×200、裁出来只有 400 宽）时升级成大的；拿不到更大的就保留原文件，
+        绝不因为这一趟没下到就把已有封面丢掉。"""
+        have_w, _ = self.image_dims(target)
         if self.good_poster(target) and not self.overwrite:
             return target, ""
-        small = None
+        best = None
         for url in self.poster_sources(cid, detail):
             data, w, h = self.fetch_jacket(url)
             if not data:
                 continue
             if w >= h * config.POSTER_LANDSCAPE_RATIO:
                 cropped = self.crop_right_half(data, w, h)
-                if cropped:
-                    path = self.save_poster_file(target, cropped, w // 2, h, scene_base)
-                    return (path, url) if path else ("", "")
-                log.LogDebug("crop unavailable for %s (%sx%s)" % (scene_base, w, h))
-                continue
+                if not cropped:
+                    log.LogDebug("crop unavailable for %s (%sx%s)" % (scene_base, w, h))
+                    continue
+                data, w = cropped, w // 2
+            if best is None or w > best[1]:
+                best = (data, w, h, url)
             if w >= config.BIG_POSTER_W:
-                path = self.save_poster_file(target, data, w, h, scene_base)
-                return (path, url) if path else ("", "")
-            if small is None:
-                small = (data, w, h, url)
-        if small:
-            path = self.save_poster_file(target, small[0], small[1], small[2], scene_base)
-            return (path, small[3]) if path else ("", "")
-        log.LogDebug("no usable portrait jacket for %s" % scene_base)
-        return "", ""
+                break
+        if best is None:
+            log.LogDebug("no usable portrait jacket for %s" % scene_base)
+            return (target, "") if os.path.isfile(target) else ("", "")
+        if have_w and not self.overwrite and best[1] <= have_w:
+            log.LogDebug("%s: local poster is %dpx wide, source only %dpx, kept"
+                         % (scene_base, have_w, best[1]))
+            return target, ""
+        path = self.save_poster_file(target, best[0], best[1], best[2], scene_base)
+        if not path:
+            return (target, "") if os.path.isfile(target) else ("", "")
+        if have_w and have_w < best[1]:
+            log.LogInfo("poster upgraded for %s (%dpx -> %dpx)" % (scene_base, have_w, best[1]))
+        return path, best[3]
 
     def ensure_fanart(self, scene_dir, scene_base, target, detail, cid):
-        """落横版封面到 <场景文件>-fanart.jpg：直接用 pl（awsimgsrc 2184 宽优先），不裁不缩"""
-        if self.good_poster(target) and not self.overwrite:
+        """落/升级横版封面到 <场景文件>-fanart.jpg：直接用 pl（awsimgsrc 2184 宽优先），不裁不缩。
+
+        只挑 pl 与「无后缀」的候选，省掉把 ps 竖版整张下回来再丢掉的那一趟。
+        盘上已有 800 宽的老图时升级成 2184；拿不到更大的就保留原文件。"""
+        have_w, _ = self.image_dims(target)
+        if self.good_poster(target, config.BIG_FANART_W) and not self.overwrite:
             return target, ""
-        for url in self.poster_sources(cid, detail):
+        urls = [u for u in self.poster_sources(cid, detail) if u.endswith("pl.jpg")]
+        urls += [u for u in self.poster_sources(cid, detail)
+                 if not u.endswith(("ps.jpg", "pl.jpg"))]
+        best = None
+        for url in urls:
             data, w, h = self.fetch_jacket(url)
             if not data:
                 continue
             if w < h * config.POSTER_LANDSCAPE_RATIO:
                 continue  # 只要横的
-            path = self.save_poster_file(target, data, w, h, scene_base, kind="fanart")
-            return (path, url) if path else ("", "")
-        log.LogDebug("no usable landscape jacket for %s" % scene_base)
-        return "", ""
+            if best is None or w > best[1]:
+                best = (data, w, h, url)
+            if w >= config.BIG_FANART_W:
+                break
+        if best is None:
+            log.LogDebug("no usable landscape jacket for %s" % scene_base)
+            return (target, "") if os.path.isfile(target) else ("", "")
+        if have_w and not self.overwrite and best[1] <= have_w:
+            return target, ""
+        path = self.save_poster_file(target, best[0], best[1], best[2], scene_base, kind="fanart")
+        if not path:
+            return (target, "") if os.path.isfile(target) else ("", "")
+        if have_w and have_w < best[1]:
+            log.LogInfo("fanart upgraded for %s (%dpx -> %dpx)" % (scene_base, have_w, best[1]))
+        return path, best[3]
 
     @staticmethod
     def portrait_url(cid, detail):

@@ -44,6 +44,10 @@ settings:
     displayName: Scenes per run
     description: "Scenes handled by one tasks-page run. 0 = no limit. Default: 200."
     type: STRING
+  retryFailed:
+    displayName: Retry failed scenes
+    description: "Let a batch run pick up scenes that failed on network or indexing errors (up to 3 attempts). OFF = failed scenes only retry when that scene updates again. Default: off."
+    type: BOOLEAN
   progressEvery:
     displayName: Progress every N scenes
     description: "While a batch runs, write a one-line summary into the server log (Settings -> Logs) every N scenes. 0 = off. Default: 20."

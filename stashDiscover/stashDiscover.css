@@ -4822,6 +4822,17 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   font-size: 10px;
 }
 
+/* 窄屏页头换行顺序（481–560）：空间不够时先让统计 chip 整行落到第二行，
+   刷新按钮始终留在第一行最右；≤480 再按下一段把刷新并进「发现」标题。
+   原先 flex 顺序是 标题→chip→状态→刷新，窗口在 500 左右时会把刷新挤到
+   第二行左边（用户 2026-12-06 反馈）。 */
+@media (max-width: 560px) {
+  .ssd-dp-title { order: 1; }
+  .ssd-dp-updated { order: 2; margin-left: auto; }
+  .ssd-dp-refresh { order: 3; }
+  .ssd-dp-chips { order: 4; flex: 0 0 100%; }
+}
+
 /* 窄屏刷新反馈：标题图标旋转（刷新按钮在 ≤480 隐藏） */
 .ssd-dp-title svg.spinning { animation: ssd-dp-spin 0.9s linear infinite; }
 

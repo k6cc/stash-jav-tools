@@ -2490,9 +2490,6 @@
   }
 
   function readMark(endpoint, sceneId) {
-    // 已读状态会摘红框；别的 tab 缓存里还留着旧红框，切回去就成了假的未读。
-    // 当前 DOM 由调用方就地改，缓存整体作废即可。
-    invalidateViewDomCache();
     var st = readStore(), now = Date.now();
     var k = sceneKey(endpoint, sceneId);
     st.marks[k] = now;
@@ -3182,7 +3179,6 @@
   // 清数据重取（换源 / 改窗口 / 重置设置）：时间戳和首屏记账一起清，
   // 否则页头会挂着上一轮的时间，新请求也不计入「加载中 n/N」
   function resetDataState() {
-    invalidateViewDomCache();
     _dp.d = {}; _dp.err = {}; _dp.stale = {}; _dp.fetchedAt = 0;
     _dp.dsAt = {}; _dp.booting = {}; _dp.bootTotal = 0;
     _dp.page = 1;
@@ -3579,9 +3575,6 @@
   }
 
   function afterDataset(k) {
-    // 数据集换了：所有缓存的 DOM 都可能是旧卡片，先整体作废。当前视图若用到 k
-    // 会紧接着 render()/refreshModules() 重建；用不到 k 时也不能让别的 tab 留着旧 DOM。
-    invalidateViewDomCache();
     syncChrome();
     // 当前视图用不到这条数据（刷新会顺带拉另外几个数据集）：只更新页头，
     // 别整页重建 —— 重建会把当前视图的卡片全部重做，封面重新解码
@@ -8697,119 +8690,6 @@
     }, true);
   }
 
-  // ── tab DOM 缓存（2026-12-04）────────────────────────────────────────────
-  // 顶部六个数据 tab 切走时，把当前已渲染的整棵内容树摘下来存进 DocumentFragment。
-  // 再切回来如果状态没变，就直接把同一批节点挂回去：封面保持已解码，不重建卡片、
-  // 不重新触发布局。只缓存「纯 tab 切换」；搜索/排序/翻页/刷新/已读等任何会改变
-  // 内容的动作都会走 render() 的普通分支，把缓存整体作废。
-  // 上限 3 个视图：够覆盖总览 ↔ 关注 ↔ 最新 ↔ 工作室这类常用来回，又不会让
-  // 六套完整卡片树（含已解码封面）常驻内存。
-  var VIEW_DOM_CACHE_MAX = 3;
-  var _viewDomCache = Object.create(null);
-  var _viewDomOrder = [];
-
-  function viewDomCacheable(view) {
-    return view === "overview" || view === "follow" || view === "latest" ||
-      view === "trending" || view === "studios" || view === "performers";
-  }
-
-  function invalidateViewDomCache() {
-    _viewDomCache = Object.create(null);
-    _viewDomOrder = [];
-  }
-
-  // 决定这份 DOM 能不能复用：页面、搜索、排序、子 tab、关注分组状态任一不同都不行。
-  // 这些状态平时改动都会 render() 并清缓存，这里再对一次是防 switchView 带参返回
-  // （例如演员详情「返回」带回原页码 / 原分组）时错拿另一份 DOM。
-  function viewDomSignature(view) {
-    return [
-      view,
-      _dp.page || 1,
-      _dp.search || "",
-      effectiveSort ? effectiveSort() : "",
-      _dp.mode || "",
-      view === "latest" ? latestSub() : "",
-      view === "trending" ? trendSub() : "",
-      view === "performers" ? (dpPrefs().perfSrc || "co") : "",
-      view === "follow" ? (_dp.followSeq ? _dp.followSeq.join("|") : "") : "",
-      view === "follow" ? (_dp.followOpenKey || "") : "",
-    ].join("\u0001");
-  }
-
-  function stashViewDom(view) {
-    if (!viewDomCacheable(view)) return;
-    if (_dp.sel.on) return;
-    if (_dp.refreshing || _dp.refreshPending) return;
-    var c = _dp.refs.content;
-    if (!c || !c.childNodes.length) return;
-    // 加载骨架 / 错误框 / 刷新失败降暗的视图不缓存：下次回来应该重新取，而不是
-    // 把「加载中」或「旧数据」原样挂回来。
-    if (c.querySelector(".ssd-skel-card, .ssd-skel-thumb, .ssd-dp-state, .is-skel, .is-stale")) return;
-    var keys = viewDataKeys(view);
-    for (var i = 0; i < keys.length; i++) {
-      if (_dp.loading[keys[i]] || _dp.err[keys[i]]) return;
-    }
-    var frag = document.createDocumentFragment();
-    while (c.firstChild) frag.appendChild(c.firstChild);
-    _viewDomCache[view] = {
-      frag: frag,
-      sig: viewDomSignature(view),
-      // 标签筛选面板的计数基础由 filterItems 逐笔 push；跳过 renderContent 时
-      // 不补这一份，工具栏的标签角标会变成 0。
-      tagBase: (_dp.tagBase || []).slice(),
-    };
-    var at = _viewDomOrder.indexOf(view);
-    if (at >= 0) _viewDomOrder.splice(at, 1);
-    _viewDomOrder.push(view);
-    while (_viewDomOrder.length > VIEW_DOM_CACHE_MAX) {
-      delete _viewDomCache[_viewDomOrder.shift()];
-    }
-  }
-
-  function takeViewDom(view) {
-    if (!viewDomCacheable(view)) return null;
-    var entry = _viewDomCache[view];
-    if (!entry) return null;
-    var keys = viewDataKeys(view);
-    for (var i = 0; i < keys.length; i++) {
-      if (!_dp.d[keys[i]] || _dp.loading[keys[i]] || _dp.err[keys[i]]) {
-        delete _viewDomCache[view];
-        var at = _viewDomOrder.indexOf(view);
-        if (at >= 0) _viewDomOrder.splice(at, 1);
-        return null;
-      }
-    }
-    if (entry.sig !== viewDomSignature(view)) {
-      delete _viewDomCache[view];
-      var at2 = _viewDomOrder.indexOf(view);
-      if (at2 >= 0) _viewDomOrder.splice(at2, 1);
-      return null;
-    }
-    delete _viewDomCache[view];
-    var at3 = _viewDomOrder.indexOf(view);
-    if (at3 >= 0) _viewDomOrder.splice(at3, 1);
-    return entry;
-  }
-
-  function restoreViewDom() {
-    var entry = takeViewDom(_dp.view);
-    if (!entry) return false;
-    var c = _dp.refs.content;
-    if (!c) return false;
-    // 不用 replaceChildren：Stash 的旧 WebView 不一定有，逐个摘最稳。
-    while (c.firstChild) c.removeChild(c.firstChild);
-    c.appendChild(entry.frag);
-    _renderedView = _dp.view;
-    _dp.tagBase = entry.tagBase || [];
-    // 挂回来的节点保留着上次布局算出的 inline width；窗口宽度可能已经变过，
-    // 这里统一重排一次（纯读布局，不会再触发图片加载）。
-    SSD.layoutCardGrid();
-    applySelMarks();
-    if (_dp.sel.on) syncSelBar();
-    setPageScrollTop(0);
-    return true;
-  }
-
   function switchView(view, opts) {
     opts = opts || {};
     if (_dp.sel.busy) {
@@ -8818,8 +8698,6 @@
     }
     // 换视图 = 换数据集，选择集必须清掉（§13.3 控件去留的同一判据）
     if (_dp.sel.on) exitSel();
-    // 先把当前视图的 DOM 收起来，再改 _dp.view；目标视图命中缓存就能直接挂回。
-    stashViewDom(_dp.view);
     _dp.view = view;
     _dp.page = opts.page != null ? opts.page : 1;
     // 重进关注页 = 一次显式进入：重新按读状态分档排序（用户 2026-12-02）。
@@ -8833,7 +8711,7 @@
     // 换视图 = 换依赖集合：上一屏没落地的集合别算进新视图的「加载中 n/N」
     _dp.booting = {}; _dp.bootTotal = 0;
     ensureData(viewDataKeysWithHeader(view));
-    render({ tabSwitch: true });
+    render();
     if (opts.scrollY != null) {
       // 内容重建后浏览器会先把 scrollTop 钳到 0；连续两帧写回，避开布局/图片
       // 高度刚结算的那一帧。返回详情时用户还在同一位置，不做平滑滚动。
@@ -8889,8 +8767,6 @@
     var now = Date.now();
     if (now - (_dp.lastRefreshAt || 0) < 2000) return;
     _dp.lastRefreshAt = now;
-    // 手动刷新会清缓存并重取：先把各 tab 的 DOM 缓存作废，刷新期间不要挂回旧树。
-    invalidateViewDomCache();
     // 刷新按钮在页头、每个视图都在，语义是「重拉整页」：四族主数据集一起重取
     // （refreshAll 会清掉这个源的全部缓存，只重取当前视图会让切过去时全变冷），
     // 但只重画当前视图；当前视图自己的次级榜单（累计热度）附在四族后面一起取。
@@ -9122,19 +8998,15 @@
   }
 
   function render(opts) {
-    opts = opts || {};
     var refs = _dp.refs;
     if (!refs.content) return;
-    // 任何非 tab 切换的重绘（搜索/排序/翻页/刷新/已读/入库/设置变更）都代表
-    // 内容已经变了：先把所有视图的 DOM 缓存整体作废，避免切回去看到旧卡片。
-    if (!opts.tabSwitch) invalidateViewDomCache();
     // 这一帧重新收集标签面板的计数基础（filterItems / 关注视图逐笔 push 进来）
     _dp.tagBase = [];
     // 累计热度锁定/还原「原榜顺序」要在 syncChrome 之前定下来（它读 _dp.sort）
     syncPopSort();
     syncChrome();
     syncSortControl();
-    if (!(opts.tabSwitch && restoreViewDom())) renderContent(opts);
+    renderContent(opts);
     // 面板挂在常驻工具栏上、不会随内容重建：每帧按最新数据刷一次条数/角标
     syncTagFilter();
     // 刚建出来的模块要补刷新态：syncChrome 跑在 renderContent 之前，那时还没有

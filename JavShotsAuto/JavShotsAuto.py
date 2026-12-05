@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-JavShotsAuto v1.0.1 — 给 JAV 场景自动补剧照、封面与合集，并建库关联。
+JavShotsAuto v1.0.0 — 给 JAV 场景自动补剧照、封面与合集，并建库关联。
 
 链路：番号 → r18.dev 详情（剧照清单 + 封面 URL + series_id）→ 下载剧照到 extrafanart/、
       下载封面（竖版 <base>-poster.jpg、横版 <base>-fanart.jpg）→ 增量扫描 → 确认图片已入库 →

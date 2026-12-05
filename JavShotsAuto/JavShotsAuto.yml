@@ -1,6 +1,6 @@
 name: JavShotsAuto
 description: Downloads screenshots for JAV scenes into extrafanart/, saves portrait and landscape jackets next to the file, scans them into Stash, then links a gallery and the series group. Requires Python 3.
-version: 1.0.1
+version: 1.0.0
 exec:
   - python
   - "{pluginDir}/JavShotsAuto.py"

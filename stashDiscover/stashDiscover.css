@@ -4368,7 +4368,46 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 .ssd-dp-modal-scenes .ssd-dp-state { padding: 18px 0; }
 
 /* 窄屏降级（§7.2：自绘 UI 无冲突/无截断/无重叠）*/
+/* 平板竖屏（768 档，如 iPad mini）也算移动端窄屏：先收一档页面纵向间距，
+   页面 ≤720 时再由下一段继续压到 8px。 */
+@media (max-width: 768px) {
+  .ssd-dp-page { gap: 10px; }
+  .ssd-dp-head { padding-top: 0; gap: 6px; }
+  .ssd-dp-headrow { gap: 10px; margin: 2px 0 10px; }
+  .ssd-dp-subtabs { margin-bottom: 10px; }
+
+  /* 工作室钻取：名字 chip 收进最多 7 行高的独立滚动框，避免窄屏下铺满整页；
+     分页不再和整块 chip 垂直居中，改为单独一行贴右、靠近下方列表
+     （用户 2026-12-06）。chip 强制单行 + 省略号，7 行高度才可精确计算。 */
+  .ssd-dp-headrow > .ssd-dp-grpstrip {
+    flex: 1 1 100%;
+    max-height: calc(7 * 27px + 6 * 8px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: 2px;
+    scrollbar-gutter: stable;
+  }
+  .ssd-dp-headrow > .ssd-dp-grpstrip .ssd-dp-grpchip {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    line-height: 1.25;
+  }
+  .ssd-dp-headrow > .ssd-dp-grpstrip + .ssd-dp-headrow-pager {
+    flex: 1 1 100%;
+    margin-left: 0;
+    justify-content: flex-end;
+  }
+}
+
 @media (max-width: 720px) {
+  /* 移动端窄屏：页头统计栏 / 主导航 / 工具栏 / 子 tab 之间的垂直间距整体收一档
+     （用户 2026-12-06）。桌面 1.1rem 的页面 gap 在手机上显得空。 */
+  .ssd-dp-page { gap: 8px; }
+  .ssd-dp-head { padding-top: 0; gap: 6px; }
+  .ssd-dp-headrow { gap: 8px; margin: 2px 0 8px; }
+  .ssd-dp-subtabs { margin-bottom: 8px; }
   /* 原先这里把搜索框设成 flex-basis 100% 强制折行；现在折行/收起都由
      .is-collapsed 面板接管（用户 2026-10-28），搜索框宽度只由 JS 判定 */
   .ssd-dp-toolbar { gap: 8px; }
@@ -4957,6 +4996,82 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
   .ssd-dp-page .ssd-badges > *,
   .ssd-dp-modal-scenes .ssd-badges > * {
     padding: 1px 5px;
+  }
+}
+
+/* 移动端窄屏角标再叠加一档缩小：桌面三档在手机/平板竖屏上仍偏大
+   （用户 2026-12-06）。用 [data-csize] 抬高特异性，三档整体下移一档
+   （紧凑 9 / 标准 9.5 / 大 10.5），并同步把内缩从 4/6/8px 收到 3px。 */
+@media (max-width: 768px) {
+  .ssd-dp-page[data-csize] .ssd-card-grid .studio-overlay,
+  .ssd-dp-modal-scenes[data-csize] .ssd-card-grid .studio-overlay {
+    top: 3px;
+    right: 3px;
+    font-size: 9.5px;
+    line-height: 1.1;
+  }
+  .ssd-dp-page[data-csize][data-studio-badge="tl"] .ssd-card-grid .studio-overlay,
+  .ssd-dp-modal-scenes[data-csize][data-studio-badge="tl"] .ssd-card-grid .studio-overlay {
+    left: 3px;
+    right: auto;
+  }
+  .ssd-dp-page[data-csize][data-studio-badge="bl"] .ssd-card-grid .studio-overlay,
+  .ssd-dp-modal-scenes[data-csize][data-studio-badge="bl"] .ssd-card-grid .studio-overlay {
+    top: auto;
+    bottom: 3px;
+    left: 3px;
+    right: auto;
+  }
+  .ssd-dp-page[data-csize] .ssd-card-grid .scene-specs-overlay,
+  .ssd-dp-modal-scenes[data-csize] .ssd-card-grid .scene-specs-overlay {
+    bottom: 3px;
+    right: 3px;
+    font-size: 9.5px;
+  }
+  .ssd-dp-page[data-csize] .ssd-card-grid .scene-specs-overlay .overlay-duration,
+  .ssd-dp-modal-scenes[data-csize] .ssd-card-grid .scene-specs-overlay .overlay-duration {
+    font-size: 9.5px;
+  }
+  .ssd-dp-page[data-csize] .ssd-badges,
+  .ssd-dp-modal-scenes[data-csize] .ssd-badges {
+    top: 3px;
+    left: 3px;
+    gap: 3px;
+    max-width: calc(100% - 6px);
+  }
+  .ssd-dp-page[data-csize][data-badge-pos="bl"] .ssd-badges,
+  .ssd-dp-modal-scenes[data-csize][data-badge-pos="bl"] .ssd-badges {
+    top: auto;
+    bottom: 3px;
+  }
+  .ssd-dp-page[data-csize] .ssd-badges > *,
+  .ssd-dp-modal-scenes[data-csize] .ssd-badges > * {
+    padding: 0 4px;
+    font-size: 9.5px;
+    line-height: 1.2;
+  }
+
+  /* 保留原有三档的相对大小：紧凑 9 / 标准 9.5 / 大 10.5（桌面为 10.5/12），
+     只整体下移一档，不把三档压成同一号。 */
+  .ssd-dp-page[data-csize="0"] .ssd-card-grid .studio-overlay,
+  .ssd-dp-modal-scenes[data-csize="0"] .ssd-card-grid .studio-overlay,
+  .ssd-dp-page[data-csize="0"] .ssd-badges > *,
+  .ssd-dp-modal-scenes[data-csize="0"] .ssd-badges > *,
+  .ssd-dp-page[data-csize="0"] .ssd-card-grid .scene-specs-overlay,
+  .ssd-dp-modal-scenes[data-csize="0"] .ssd-card-grid .scene-specs-overlay,
+  .ssd-dp-page[data-csize="0"] .ssd-card-grid .scene-specs-overlay .overlay-duration,
+  .ssd-dp-modal-scenes[data-csize="0"] .ssd-card-grid .scene-specs-overlay .overlay-duration {
+    font-size: 9px;
+  }
+  .ssd-dp-page[data-csize="2"] .ssd-card-grid .studio-overlay,
+  .ssd-dp-modal-scenes[data-csize="2"] .ssd-card-grid .studio-overlay,
+  .ssd-dp-page[data-csize="2"] .ssd-badges > *,
+  .ssd-dp-modal-scenes[data-csize="2"] .ssd-badges > *,
+  .ssd-dp-page[data-csize="2"] .ssd-card-grid .scene-specs-overlay,
+  .ssd-dp-modal-scenes[data-csize="2"] .ssd-card-grid .scene-specs-overlay,
+  .ssd-dp-page[data-csize="2"] .ssd-card-grid .scene-specs-overlay .overlay-duration,
+  .ssd-dp-modal-scenes[data-csize="2"] .ssd-card-grid .scene-specs-overlay .overlay-duration {
+    font-size: 10.5px;
   }
 }
 

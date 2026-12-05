@@ -5287,8 +5287,9 @@
         return String(statNewest(b)).localeCompare(String(statNewest(a)));
       }).forEach(function (gg) {
         var cnt = statItems(gg).length;
-        var ch = el("button", "ssd-dp-grpchip",
-          (gg.studio && gg.studio.name || "?") + " · " + cnt);
+        var label = (gg.studio && gg.studio.name || "?") + " · " + cnt;
+        var ch = el("button", "ssd-dp-grpchip", label);
+        ch.title = label; // 窄屏单行省略时仍可悬停看全名
         ch.type = "button";
         ch.addEventListener("click", function () { _dp.studioGroup = gg; switchView("studioFilter"); });
         strip.appendChild(ch);

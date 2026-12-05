@@ -1,6 +1,6 @@
 # Javstash Autofill+
 
-> v1.3.5：处理结果回写 Stash 日志页（入队 / 填了哪些字段 / 失败原因 / 等合并而跳过）；等合并的场景不再填充。
+> v1.3.6：日志页上报失败会重试一次并排队，下一次延迟 worker 开头带 `(delayed)` 补发，报错不再丢失。
 
 新演员创建时自动从 JAVStash 补全元数据；新场景入库时按文件指纹（oshash）自动从 JAVStash 补空白字段与 stash_id。纯后台 Python，无 UI 注入。
 

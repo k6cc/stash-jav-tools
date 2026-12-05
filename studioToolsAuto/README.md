@@ -1,6 +1,6 @@
 # studioToolsAuto
 
-> v1.1.3："Scan Studios Without Stash IDs" 批量任务按工作室数上报进度，任务页显示进度条
+> v1.1.4：日志页不再重复时间戳与插件名（Stash 已加前缀），同一行只出现一次正文
 
 Stash 纯后台插件（`interface: raw`，不注入任何页面脚本/样式）：工作室创建时自动从已配置的 Stash-box 实例（JAVStash / StashDB / ThePornDB / 自定义）拉取资料，归一化精确匹配后**合并进已有工作室**或**补全新建工作室**；任务页手动触发可对缺少首个优先级源 Stash ID 的工作室批量执行同一管线。
 

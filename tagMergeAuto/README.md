@@ -1,6 +1,6 @@
 # tagMergeAuto
 
-> v1.2.5：填充改词级跳过（与 tagMerge v2.7.3 同源）——已写入词不查询，新词必查询；钩子填充补写 跳过/成功 日志（miss 不写）
+> v1.2.6：钩子日志改队列静默 + 一次性汇总——10 秒静默窗口内的事件合并成一行写日志页，上报失败排进 `.tgm_state/pending.jsonl` 下次补发；文件日志保留逐条明细
 
 Stash 纯后台插件（`interface: raw`，不注入任何页面脚本/样式）：按优先级链读取插件目录的映射库（`tag_merge_map_<界面语言>.custom.json` → `tag_merge_map.custom.json` → `tag_merge_map_<界面语言>.json` → `tag_merge_map.json`），把名称相似的 tags（英文/日文/中文变体）自动合并为规范中文 tag。
 

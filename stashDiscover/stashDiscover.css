@@ -3589,10 +3589,16 @@ body .ssd-dp-page .ssd-dp-toolbar[data-stash-filter] {
 /* 关注按钮（用户 2026-10-29）：爱心比正文放大一号 + 白里透粉；已关注时整颗
    按钮变成粉色实心，「♥ 已关注」跟着转白透粉。 */
 .ssd-dp-heart {
-  font-size: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 15px;
+  height: 15px;
   line-height: 1;
   color: color-mix(in srgb, #fff 78%, var(--sx-ma));
 }
+.ssd-dp-heart svg { display: block; width: 15px; height: 15px; }
 .ssd-dp-btn.loved {
   background: var(--sx-ma);
   border-color: var(--sx-ma);
@@ -3708,6 +3714,8 @@ body .ssd-dp-page .ssd-dp-toolbar[data-stash-filter] {
   line-height: 1.25;
 }
 .ssd-dp-pfmeta { color: var(--sx-tx2); font-size: 13px; margin-top: 4px; }
+/* 统计行按「 · 」分段折行，段内日期不拆开（见 buildPerfHead）*/
+.ssd-dp-pfstat .ssd-dp-statseg { white-space: nowrap; }
 .ssd-dp-pfgender:empty, .ssd-dp-pfalias:empty, .ssd-dp-pfstat:empty { display: none; }
 .ssd-dp-pfalias { color: var(--sx-tx3); }
 /* 性别符号贴紧文字（用户 2026-10-30 第八轮）：符号上色后不能再靠「 · 」分隔，
@@ -3733,7 +3741,10 @@ body .ssd-dp-page .ssd-dp-toolbar[data-stash-filter] {
 .ssd-dp-extbtn svg { width: 14px; height: 14px; }
 /* 详情区右上角的返回按钮（演员 / 工作室共用）——button 需补 a 的默认外观复位 */
 button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
-.ssd-dp-pfhead.has-back { padding-right: 52px; }
+/* 右上角返回按钮是绝对定位，不参与布局。只给名字行留出避让位，别名/性别/
+   统计行继续用满整列宽度；之前整块 header 统一 padding-right，窄屏会把
+   简介挤成多余的两三行（用户 2026-12-06）。 */
+.ssd-dp-pfhead.has-back .ssd-dp-pfname { padding-right: 32px; }
 .ssd-dp-pfactions {
   display: flex;
   flex-wrap: wrap;
@@ -4460,7 +4471,6 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
      .is-collapsed 面板接管（用户 2026-10-28），搜索框宽度只由 JS 判定 */
   .ssd-dp-toolbar { gap: 8px; }
   .ssd-dp-pfhead { padding: 12px; gap: 12px; }
-  .ssd-dp-pfhead.has-back { padding-right: 50px; }
   /* 详情页操作按钮 + 顶部分页：空间不够时整行落下一行并靠右 */
   .ssd-dp-pfactions > .ssd-dp-headrow-pager {
     flex-basis: 100%;

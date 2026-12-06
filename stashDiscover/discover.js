@@ -5878,7 +5878,17 @@
     var genderLine = el("div", "ssd-dp-pfmeta ssd-dp-pfgender");
     info.appendChild(genderLine);
     var statLine = el("div", "ssd-dp-pfmeta ssd-dp-pfstat");
-    if (p.stat) statLine.textContent = p.stat;
+    if (p.stat) {
+      // 按「 · 」分段并在段内禁换行：窄屏折行时日期不会被拆成
+      // 「2026-」/「12-03」两截，分隔点也不会单独留在行尾（用户 2026-12-06）。
+      String(p.stat).split(" · ").forEach(function (seg, i) {
+        if (i) statLine.appendChild(document.createTextNode(" "));
+        var sp = document.createElement("span");
+        sp.className = "ssd-dp-statseg";
+        sp.textContent = (i ? "· " : "") + seg;
+        statLine.appendChild(sp);
+      });
+    }
     info.appendChild(statLine);
     head.appendChild(info);
     // 详情区右上角外链图标已移除：外部演员弹窗由按钮区「品牌名 + ↗」承担，
@@ -6137,7 +6147,7 @@
     var acts = el("div", "ssd-dp-pfactions");
     // 爱心单独包一层（用户 2026-10-29）：要比正文放大一号，并做成「白里透粉」
     function heartHTML(on) {
-      return '<span class="ssd-dp-heart">' + (on ? "♥" : "♡") + "</span>" +
+      return '<span class="ssd-dp-heart">' + (on ? I.heartFill : I.follow) + "</span>" +
              "<span>" + (on ? tc("已关注", "Following") : tc("关注", "Follow")) + "</span>";
     }
     var heartBtn = el("button", "ssd-dp-btn" + (followHas(pf.stashId) ? " loved" : ""),

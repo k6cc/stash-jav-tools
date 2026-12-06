@@ -5178,8 +5178,11 @@
       var c = counts[k];
       var list = Object.keys(coWith[k] || {}).map(function (x) { return coWith[k][x]; })
         .sort(function (a, b) {
+          // 副标题/限额都取第一位：先按同场部数，再让关注演员优先。
+          // 以前关注优先在前，会导致关注了谁，所有卡都写成「与 那位」。
+          if (b.n !== a.n) return b.n - a.n;
           if (!!b.follow !== !!a.follow) return b.follow ? 1 : -1;
-          return b.n - a.n;
+          return String(a.name).localeCompare(String(b.name));
         });
       return {
         meta: meta[k], scenes: c.n, items: c.items, coWith: list,
@@ -5259,8 +5262,8 @@
     var names = list.slice(0, 2).map(function (x) { return x.name || ""; })
       .filter(function (x) { return !!x; }).join("/");
     if (list.length > 2) {
-      return tc("与 " + names + " 等 " + list.length + " 位在库演员 · 共演 " + n + " 部",
-                "with " + names + " and " + (list.length - 2) + " more in library · " + n + " scenes");
+      return tc("与 " + names + " 等 " + list.length + " 位演员 · 共演 " + n + " 部",
+                "with " + names + " and " + (list.length - 2) + " more actors · " + n + " scenes");
     }
     return tc("与 " + names + " 共演 " + n + " 部",
               "with " + names + " · " + n + " scenes");

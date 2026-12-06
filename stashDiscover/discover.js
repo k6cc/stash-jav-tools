@@ -139,10 +139,13 @@
       '<path d="M14.5 9.5l3 3"/></g>',
     NON_BINARY: '<g><circle cx="12" cy="12" r="4"/><path d="M12 3v5"/><path d="M12 16v5"/></g>',
   };
-  function genderIconSvg(g) {
-    return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" ' +
+  function genderIconSvg(g, size) {
+    var body = GENDER_SVG[g];
+    if (!body) return "";
+    var px = size || 18;
+    return '<svg viewBox="0 0 24 24" width="' + px + '" height="' + px + '" fill="none" stroke="currentColor" ' +
       'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-      (GENDER_SVG[g] || "") + "</svg>";
+      body + "</svg>";
   }
   var GENDER_OPTS = [
     { value: "FEMALE", zh: "女性", en: "Female" },
@@ -4875,7 +4878,7 @@
             image: cs.meta.image,
             stashId: cs.meta.stashId,
             sub: coSub(cs),
-            badge: tc("共同出演", "Co-star"), badgeKind: "co",
+            badge: coBadge(cs), badgeKind: "co",
             onImg: function (img, set) { coBind6.reg(cs.meta.stashId, cs, set); },
             onClick: function () { openPerfModal({ src: "co", stashId: cs.meta.stashId, name: cs.meta.name, image: cs.meta.image, scenes: cs.scenes, items: cs.items, coWith: cs.coWith }); },
           }));
@@ -4906,6 +4909,11 @@
   // 派生、零额外请求，只受屏幕与头像图片约束。96 = 筛选栏每页上限 96 一页
   // 装得满（用户 2026-11-07：原来硬编码 12，线上大库明显不够看）。
   var CO_STAR_CAP = 96;
+  // 主口径不足时补「只与 1 位库内演员同场」的弱候选：只补到 24 张，
+  // 同一位源头演员最多 4 张（用户 2026-12-06）。
+  var CO_STAR_MAIN_MIN = 12;
+  var CO_STAR_FALLBACK_MAX = 24;
+  var CO_STAR_FALLBACK_PER_SOURCE = 4;
 
   // ── 共演头像：一条别名查询补齐（2026-12-02）──────────────────────────────
   // 源站没有「按一批 ID 查演员」的入口：PerformerQueryInput 没有 ids，按 ID 只有
@@ -5078,7 +5086,8 @@
   }
 
   // 共同出演派生（§3.5 子源 1：actorsWithNew 全量分组提取不在库 co-star）
-  // opts.perSource：同一位已关注演员最多贡献几位共演者 —— 总览传 2，避免一个
+  // 入围：关注源头 ∪ 同场 ≥2 位库内演员；主候选不足 12 时补弱候选。
+  // opts.perSource：同一位源头演员最多贡献几位共演者 —— 总览传 2，避免一个
   //   高产演员的共演者占满整行（用户 2026-11-07）；视图页不传 = 不限
   // opts.cap：条数上限，默认 CO_STAR_CAP
   function buildCoStars(opts) {
@@ -5090,65 +5099,136 @@
     var coHost = (d.source && d.source.host) || "";
     var lib = {};
     d.linked.forEach(function (p) { lib[String(p.stashId)] = true; });
+    var epPrefix = String((d.source && d.source.endpoint) || "").toLowerCase() + ":";
+    var igPerfs = {};
+    try { if (SSD.dpIgnore) igPerfs = SSD.dpIgnore.performers(); } catch (_) {}
+    // 关注名单里的演员必然已在库（外部演员先入库后才能关注），所以关注分支
+    // 不再单独查远端场景，只标记源头是否关注即可。
+    var follow = {};
+    try {
+      followList().forEach(function (p) {
+        if (p && p.stashId && !igPerfs[epPrefix + String(p.stashId).toLowerCase()]) {
+          follow[String(p.stashId)] = true;
+        }
+      });
+    } catch (_) {}
+    var groups = d.actorsWithNew || [];
+    // 场景 → 同场库内演员集合。先扫一遍，后面才能判断「≥2 位」和「2～3 位」。
+    var sceneInfo = {};
+    groups.forEach(function (g) {
+      var srcId = String((g.performer && g.performer.stashId) || "");
+      statItems(g).forEach(function (it) {
+        var sc = it.scene || {};
+        if (!sc.id) return;
+        var key = String(sc.id);
+        var info = sceneInfo[key];
+        if (!info) info = sceneInfo[key] = { lib: {}, perfN: (sc.performers || []).length };
+        if (srcId && !igPerfs[epPrefix + srcId.toLowerCase()]) info.lib[srcId] = true;
+      });
+    });
     var counts = {}, meta = {}, coWith = {};
-    // 一条场景会出现在**每个**同场库内演员的分组里（14 人共演的片就有 14 份），
-    // 所以计数必须按「共演者 + 场景」去重：不去重的话一条群像片按同场演员数重复
-    // 计——实测「×80」实际只有 8 部，弹窗封面同一张重复出现。coWith 再按
-    // 「共演者 + 场景 + 关注演员」去重，保证副标题的 +N 也是部数（用户 2026-11-08）。
-    var seenPair = {}, seenWith = {}, anonSeq = 0;
-    (d.actorsWithNew || []).forEach(function (g) {
-      // 记住这位共演者是「跟谁同场」的：卡片副标题要说清入选原因，
-      // 只给一个场景数看不出是和谁演的（用户 2026-10-27）
+    var seenPair = {}, seenWith = {}, seenFollow = {};
+    var anonSeq = 0;
+    groups.forEach(function (g) {
       var srcId = String((g.performer && g.performer.stashId) || "");
       var srcName = (g.performer && g.performer.name) || "";
+      var srcFollow = !!follow[srcId];
       statItems(g).forEach(function (it) {
-        var scId = it.scene && it.scene.id;
-        var sceneKey = scId ? String(scId) : "anon:" + (anonSeq++);
-        ((it.scene && it.scene.performers) || []).forEach(function (pp) {
+        var sc = it.scene || {};
+        var sceneKey = sc.id ? String(sc.id) : "anon:" + (anonSeq++);
+        var info = sceneInfo[String(sc.id || "")] || { lib: {}, perfN: (sc.performers || []).length };
+        var libN = Object.keys(info.lib).length;
+        ((sc.performers) || []).forEach(function (pp) {
           var pf = pp && pp.performer;
           if (!pf || lib[String(pf.id)]) return;
           var pid = String(pf.id);
-          // 头像随场景数据带上（TPDB REST 的条目仍带；stash-box 自 2026-12-02 起
-          // 批量查询不带演员头像，缺的由共演补图那条别名查询按需填）
           if (!meta[pid]) meta[pid] = { stashId: pid, name: pf.name || "", image: coAvatarUrl(coHost, pid) || ((pf.images && pf.images[0] && pf.images[0].url) || "") };
           var pairKey = pid + "|" + sceneKey;
           if (!seenPair[pairKey]) {
             seenPair[pairKey] = 1;
-            if (!counts[pid]) counts[pid] = { n: 0, items: [] };
-            counts[pid].n++;
-            if (counts[pid].items.length < 12) counts[pid].items.push(it);
+            if (!counts[pid]) counts[pid] = { n: 0, items: [], multi: 0, strong: 0, weak: 0, weakSmall: 0, follow: 0, newest: "" };
+            var c = counts[pid];
+            c.n++;
+            if (sc.release_date && sc.release_date > c.newest) c.newest = sc.release_date;
+            if (c.items.length < 12) c.items.push(it);
+            if (libN >= 2) {
+              c.multi++;
+              if (libN <= 3) c.strong++;
+            } else if (libN === 1) {
+              c.weak++;
+              if ((info.perfN || 0) <= 3) c.weakSmall++;
+            }
+          }
+          // 关注计数不跟「第一次遇到该候选/场景」绑定：同一场里先遍历到非关注
+          // 源头时，后面的关注源头仍要算进 followScenes。
+          if (srcFollow) {
+            var fk = pid + "|" + sceneKey + "|f";
+            if (!seenFollow[fk]) { seenFollow[fk] = 1; counts[pid].follow++; }
           }
           var withKey = pairKey + "|" + srcId;
           if (seenWith[withKey]) return;
           seenWith[withKey] = 1;
           if (!coWith[pid]) coWith[pid] = {};
-          var w = coWith[pid][srcId] || (coWith[pid][srcId] = { srcId: srcId, name: srcName, n: 0 });
+          var w = coWith[pid][srcId] || (coWith[pid][srcId] = { srcId: srcId, name: srcName, n: 0, follow: srcFollow });
           w.n++;
         });
       });
     });
-    var out = Object.keys(counts).map(function (k) {
-      // 按同场场景数降序：同一共演者可能同时与多位已关注演员同场
+    var all = Object.keys(counts).map(function (k) {
+      var c = counts[k];
       var list = Object.keys(coWith[k] || {}).map(function (x) { return coWith[k][x]; })
-        .sort(function (a, b) { return b.n - a.n; });
-      return { meta: meta[k], scenes: counts[k].n, items: counts[k].items, coWith: list };
-    }).sort(function (a, b) { return b.scenes - a.scenes; });
-    // 搜索在截断**之前**做：候选常常上千，先取前 96 再过滤的话，第 97 位之后
-    // 的演员会搜不到（用户库大，实测共同出演候选已超 96）
+        .sort(function (a, b) {
+          if (!!b.follow !== !!a.follow) return b.follow ? 1 : -1;
+          return b.n - a.n;
+        });
+      return {
+        meta: meta[k], scenes: c.n, items: c.items, coWith: list,
+        followScenes: c.follow, strongScenes: c.strong,
+        weakScenes: c.weak, weakSmallScenes: c.weakSmall, newest: c.newest,
+        fallback: !(c.follow > 0 || c.multi > 0),
+      };
+    });
     var q = String(opts.q || "").toLowerCase();
-    if (q) out = out.filter(function (cs) { return (cs.meta.name || "").toLowerCase().indexOf(q) !== -1; });
-    // 按「主要同场演员」（同场最多的那位）限额：排在前面被挤掉的名额由后面
-    // 别的演员的共演者补上，整行才不会被一个人包场
+    var main = all.filter(function (cs) { return !cs.fallback; }).sort(function (a, b) {
+      if (b.followScenes !== a.followScenes) return b.followScenes - a.followScenes;
+      if (b.strongScenes !== a.strongScenes) return b.strongScenes - a.strongScenes;
+      if (b.scenes !== a.scenes) return b.scenes - a.scenes;
+      var byDate = String(b.newest).localeCompare(String(a.newest));
+      if (byDate) return byDate;
+      return String(a.meta.name).localeCompare(String(b.meta.name));
+    });
+    // 主候选沿用原来的 perSource 限额；兜底是低数据量补位，单独用更宽的上限。
     if (perSource > 0) {
-      var used = {};
-      out = out.filter(function (cs) {
+      var usedMain = {};
+      main = main.filter(function (cs) {
         var sid = (cs.coWith[0] && cs.coWith[0].srcId) || "";
         if (!sid) return true;
-        if ((used[sid] || 0) >= perSource) return false;
-        used[sid] = (used[sid] || 0) + 1;
+        if ((usedMain[sid] || 0) >= perSource) return false;
+        usedMain[sid] = (usedMain[sid] || 0) + 1;
         return true;
       });
     }
+    var out = main;
+    if (out.length < CO_STAR_MAIN_MIN) {
+      var fallback = all.filter(function (cs) { return cs.fallback; }).sort(function (a, b) {
+        if (b.weakSmallScenes !== a.weakSmallScenes) return b.weakSmallScenes - a.weakSmallScenes;
+        if (b.weakScenes !== a.weakScenes) return b.weakScenes - a.weakScenes;
+        if (b.scenes !== a.scenes) return b.scenes - a.scenes;
+        var byDate = String(b.newest).localeCompare(String(a.newest));
+        if (byDate) return byDate;
+        return String(a.meta.name).localeCompare(String(b.meta.name));
+      });
+      var usedFb = {}, room = CO_STAR_FALLBACK_MAX - out.length;
+      for (var i = 0; i < fallback.length && room > 0; i++) {
+        var cs = fallback[i];
+        var sid = (cs.coWith[0] && cs.coWith[0].srcId) || "";
+        if (sid && (usedFb[sid] || 0) >= CO_STAR_FALLBACK_PER_SOURCE) continue;
+        if (sid) usedFb[sid] = (usedFb[sid] || 0) + 1;
+        out.push(cs);
+        room--;
+      }
+    }
+    if (q) out = out.filter(function (cs) { return (cs.meta.name || "").toLowerCase().indexOf(q) !== -1; });
     return out.slice(0, cap);
   }
 
@@ -5163,19 +5243,27 @@
               "with " + list[0].name + (more ? " +" + more : ""));
   }
 
-  // 弹窗里有整行宽度，把「和谁 + 几场」写全
-  // 人数只算库内演员（coWith 的 srcId 恒来自 actorsWithNew 分组），所以写「在库演员」；
-  // 「22 人共同出演 19 部」容易被读成 22 个人同框演了 19 部（用户 2026-11-08）
+  // 主口径卡用「共同出演」；低数据量补位卡用「补充共演」，英文压成 Co-star+。
+  function coBadge(cs) {
+    return cs && cs.fallback
+      ? tc("补充共演", "Co-star+")
+      : tc("共同出演", "Co-star");
+  }
+
+  // 弹窗里有整行宽度，把「和谁 + 几场」写全。主口径取前两位来源名；
+  // 小卡仍只显示一位（coSub），避免窄卡被名字撑爆。
   function coStat(p) {
     var list = p.coWith || [];
     var n = p.scenes || 0;
     if (!list.length) return tc("共演 " + n + " 部", n + " scenes");
-    if (list.length > 1) {
-      return tc("与 " + list[0].name + " 等 " + list.length + " 位在库演员 · 共演 " + n + " 部",
-                "with " + list[0].name + " and " + (list.length - 1) + " more in library · " + n + " scenes");
+    var names = list.slice(0, 2).map(function (x) { return x.name || ""; })
+      .filter(function (x) { return !!x; }).join("/");
+    if (list.length > 2) {
+      return tc("与 " + names + " 等 " + list.length + " 位在库演员 · 共演 " + n + " 部",
+                "with " + names + " and " + (list.length - 2) + " more in library · " + n + " scenes");
     }
-    return tc("与 " + list[0].name + " 共演 " + n + " 部",
-              "with " + list[0].name + " · " + n + " scenes");
+    return tc("与 " + names + " 共演 " + n + " 部",
+              "with " + names + " · " + n + " scenes");
   }
   // 热门演员榜迷你卡（§3.5 子源 2；过滤已在库 §3.5）
   // 补位口径（用户 2026-11-07）：已忽略 / 已在库的从榜上摘掉，后面的演员顶上
@@ -5602,7 +5690,7 @@
           image: cs.meta.image,
           stashId: cs.meta.stashId,
           sub: coSub(cs),
-          badge: tc("共同出演", "Co-star"), badgeKind: "co",
+          badge: coBadge(cs), badgeKind: "co",
           onImg: function (img, set) { coBind.reg(cs.meta.stashId, cs, set); },
           onClick: function () { openPerfModal({ src: "co", stashId: cs.meta.stashId, name: cs.meta.name, image: cs.meta.image, scenes: cs.scenes, items: cs.items, coWith: cs.coWith }); },
         }));
@@ -6684,7 +6772,9 @@
     s.className = "ssd-dp-gm" +
       (t.indexOf("TRANS") !== -1 || t === "NON_BINARY" || t === "INTERSEX" ? " gm-x"
         : (t === "MALE" ? " gm-m" : " gm-f"));
-    s.textContent = m;
+    var svg = genderIconSvg(t, 13);
+    if (svg) s.innerHTML = svg;
+    else s.textContent = m;   // INTERSEX 等暂无 SVG 的枚举保留原字符
     s.title = t;
     return s;
   }

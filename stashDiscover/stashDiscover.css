@@ -4181,6 +4181,7 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 }
 /* 性别符号上色：粉 / 蓝 / 紫。用固定色相，主题强调色在部分主题里男女同色。 */
 .ssd-dp-gm { font-size: 12px; line-height: 1; font-weight: 600; }
+.ssd-dp-gm svg { width: 1em; height: 1em; display: block; }
 .ssd-dp-gm.gm-f { color: #e2649e; }
 .ssd-dp-gm.gm-m { color: #4d9fe0; }
 .ssd-dp-gm.gm-x { color: #a173d8; }

@@ -227,6 +227,22 @@
            n + " new · " + m + " preview · newest " + newest)
       : tc(n + " 部新作品 · 最新 " + newest, n + " new · newest " + newest);
   }
+  // 演员卡排序跟卡片展示同口径：先按当前统计口径的场景数降序，再按该口径
+  // 的最新日期降序。不能再直接拿 g.items.length / g.newest，否则关闭「预告
+  // 也计入统计」时，卡片上的「新作 N / 最新」和背后的排序键会各算一套。
+  function sortActorGroupsByStats(list) {
+    if (!list || list.length < 2) return list;
+    var dec = list.map(function (g, i) {
+      return { g: g, i: i, n: statItems(g).length, newest: statNewest(g) };
+    });
+    dec.sort(function (a, b) {
+      if (b.n !== a.n) return b.n - a.n;
+      var byDate = String(b.newest).localeCompare(String(a.newest));
+      return byDate || (a.i - b.i);
+    });
+    for (var i = 0; i < dec.length; i++) list[i] = dec[i].g;
+    return list;
+  }
   // 兼容旧调用点：语义已从「提醒」升级为「统计」，实现保持同一份
   function notifyItems(g) { return statItems(g); }
   function notifyNewest(g) { return statNewest(g); }
@@ -1362,10 +1378,7 @@
       g.items.sort(function (a, b) { return String(b.scene.release_date || "").localeCompare(String(a.scene.release_date || "")); });
       actorsWithNew.push(g);
     });
-    actorsWithNew.sort(function (a, b) {
-      if (b.items.length !== a.items.length) return b.items.length - a.items.length;
-      return String(b.newest).localeCompare(String(a.newest));
-    });
+    sortActorGroupsByStats(actorsWithNew);
 
     // full = 过滤管线后的全量（页头并集、缓存口径用）；overview = 总览模块派生的
     // 2 部视图；list = 最新/预告钻取按 latestCapPerActor() 的软上限视图。
@@ -7978,6 +7991,9 @@
     rowP.appendChild(switchToggle(notifyPreviewScenes(), function (on) {
       dpSetPrefs({ notifyPreviewScenes: !!on });
       _dp.page = 1;
+      // 排序口径跟着开关变：不重排的话，卡片数字已切换、顺序还是旧口径。
+      var latestD = _dp.d && _dp.d.latest;
+      if (latestD && latestD.actorsWithNew) sortActorGroupsByStats(latestD.actorsWithNew);
       emitUnread();
       if (SSD.pollFollowed) SSD.pollFollowed(true); // 角标立即按新口径重算
       render();

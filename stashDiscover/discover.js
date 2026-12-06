@@ -5354,9 +5354,9 @@
         var nm = el("span", "ssd-dp-grpchip-name");
         nm.textContent = name;
         nmWrap.appendChild(nm);
-        nmWrap.appendChild(el("span", "ssd-dp-grpchip-dot"));
         ch.appendChild(nmWrap);
         ch.appendChild(el("span", "ssd-dp-grpchip-count", " · " + cnt));
+        ch.appendChild(el("span", "ssd-dp-grpchip-dot"));
         ch.title = label; // 窄屏单行省略时仍可悬停看全名
         ch.addEventListener("click", function () { _dp.studioGroup = gg; switchView("studioFilter"); });
         strip.appendChild(ch);

@@ -3464,6 +3464,7 @@ body .ssd-dp-page .ssd-dp-toolbar[data-stash-filter] {
 .ssd-dp-grpchip {
   display: inline-flex;
   align-items: center;
+  position: relative;
   max-width: 100%;
   padding: 5px 12px;
   border: 1px solid var(--sx-ui3);
@@ -3488,23 +3489,25 @@ body .ssd-dp-page .ssd-dp-toolbar[data-stash-filter] {
   font-weight: 400;
 }
 .ssd-dp-grpchip-count { flex: none; }
-/* 有未读：工作室名提亮加粗，圆点跟在名字右上角。没有未读就保持
-   次要色/常规字重；没有新作品的 chip 也不会被误看成「已读」，
-   只是不出现圆点。 */
+/* 有未读：工作室名提亮加粗，圆点贴在整个 chip 右上角。圆点绝对定位，
+   不占名字/计数的布局宽度；没有未读就保持次要色/常规字重；没有新作品
+   的 chip 也不会被误看成「已读」，只是不出现圆点。 */
 .ssd-dp-grpchip.has-unread .ssd-dp-grpchip-name {
   color: var(--sx-tx);
   font-weight: 600;
 }
 .ssd-dp-grpchip-dot {
   display: none;
-  flex: none;
+  position: absolute;
+  top: 3px;
+  right: 3px;
   width: 5px;
   height: 5px;
-  margin: 3px 0 0 3px;
   border-radius: 50%;
   background: var(--sx-re);
+  pointer-events: none;
 }
-.ssd-dp-grpchip.has-unread .ssd-dp-grpchip-dot { display: inline-block; }
+.ssd-dp-grpchip.has-unread .ssd-dp-grpchip-dot { display: block; }
 .ssd-dp-grpchip:hover { border-color: var(--sx-acc); color: var(--sx-tx); }
 .ssd-dp-grpchip:hover .ssd-dp-grpchip-name { color: var(--sx-tx); }
 

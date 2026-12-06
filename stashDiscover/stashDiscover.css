@@ -3157,6 +3157,13 @@ body .ssd-dp-page .ssd-dp-toolbar[data-stash-filter] {
 }
 .ssd-dp-mini-badge.co { background: color-mix(in srgb, var(--sx-bl) 18%, transparent); color: var(--sx-bl-tx); }
 .ssd-dp-mini-badge.hot { background: color-mix(in srgb, var(--sx-or) 18%, transparent); color: var(--sx-or-tx); }
+/* 「新作 N」但没有未读：中性底 + 次文字，仍能读出数字，只是不再抢眼。
+   不用 opacity：暗色主题下半透明橙会发脏，文字对比度也不稳。 */
+.ssd-dp-mini-badge.is-read {
+  background: var(--sx-ui2);
+  color: var(--sx-tx2);
+  box-shadow: inset 0 0 0 1px var(--sx-line2);
+}
 /* 已关注爱心：骑在圆形头像边框左下角（原来是卡片右下角，离头像太远）
    背景圈和描边取卡片底色变量（--ssd-mini-bg），卡片换成染色底时爱心依然"隐身"。
    偏移 -6px：圆心落到头像边框外侧，背景圈不再吃掉一大块人脸
@@ -3455,6 +3462,9 @@ body .ssd-dp-page .ssd-dp-toolbar[data-stash-filter] {
   margin: 0 0 12px;
 }
 .ssd-dp-grpchip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
   padding: 5px 12px;
   border: 1px solid var(--sx-ui3);
   border-radius: 999px;
@@ -3464,7 +3474,39 @@ body .ssd-dp-page .ssd-dp-toolbar[data-stash-filter] {
   cursor: pointer;
   transition: border-color 0.15s, color 0.15s;
 }
+.ssd-dp-grpchip-namewrap {
+  display: inline-flex;
+  align-items: flex-start;
+  min-width: 0;
+  max-width: 100%;
+}
+.ssd-dp-grpchip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+}
+.ssd-dp-grpchip-count { flex: none; }
+/* 有未读：工作室名提亮加粗，圆点跟在名字右上角。没有未读就保持
+   次要色/常规字重；没有新作品的 chip 也不会被误看成「已读」，
+   只是不出现圆点。 */
+.ssd-dp-grpchip.has-unread .ssd-dp-grpchip-name {
+  color: var(--sx-tx);
+  font-weight: 600;
+}
+.ssd-dp-grpchip-dot {
+  display: none;
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin: 3px 0 0 3px;
+  border-radius: 50%;
+  background: var(--sx-re);
+}
+.ssd-dp-grpchip.has-unread .ssd-dp-grpchip-dot { display: inline-block; }
 .ssd-dp-grpchip:hover { border-color: var(--sx-acc); color: var(--sx-tx); }
+.ssd-dp-grpchip:hover .ssd-dp-grpchip-name { color: var(--sx-tx); }
 
 /* 发现演员子切换（§3.5）*/
 .ssd-dp-subtabs { margin-bottom: 14px; }
@@ -3562,6 +3604,9 @@ body .ssd-dp-page .ssd-dp-toolbar[data-stash-filter] {
 /* 纯图标按钮（关注行「取关」）：只放一个 SVG，宽度不随中英文文案变化 */
 .ssd-dp-btn.icon-only { padding: 7px 9px; gap: 0; }
 .ssd-dp-btn.icon-only svg { width: 14px; height: 14px; }
+/* 双勾在 14px 下第二道勾容易糊，单独给「全部已读」15px + 略收水平 padding */
+.ssd-dp-btn.icon-only.ssd-dp-allread { padding-left: 8px; padding-right: 8px; }
+.ssd-dp-btn.icon-only.ssd-dp-allread svg { width: 15px; height: 15px; }
 /* 关注行：图标按钮收窄是为省宽度（见上），但垂直 padding 跟着压到 5px 后，
    内容从文字行盒 18.75px 变成图标 14px → 比「详情」矮 4.75px（用户 2026-10-27）。
    align-self:stretch 让它自动等高，字号/英文换行变化都不用再手调。 */

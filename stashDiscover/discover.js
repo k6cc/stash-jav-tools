@@ -230,6 +230,16 @@
   // 兼容旧调用点：语义已从「提醒」升级为「统计」，实现保持同一份
   function notifyItems(g) { return statItems(g); }
   function notifyNewest(g) { return statNewest(g); }
+  // 单个演员/工作室分组里还没读的场景数。关注页计数、演员卡角标、
+  // 工作室 chip 圆点都走这一份口径，避免三处各算一遍。
+  function groupUnreadCount(g) {
+    if (!g) return 0;
+    var n = 0;
+    notifyItems(g).forEach(function (it) {
+      if (!readIs(it.endpoint, it.scene.id)) n++;
+    });
+    return n;
+  }
 
   // 关注页行文案（2026-12-03 定稿矩阵）：关闭时预告单独成段，只有预告时
   // 不写「0 部新作品」；开启时全量合并成一条，不再单列预告。
@@ -2589,7 +2599,7 @@
     var n = 0;
     (d.actorsWithNew || []).forEach(function (g) {
       if (!m[String(g.performer.stashId)]) return;
-      notifyItems(g).forEach(function (it) { if (!readIs(it.endpoint, it.scene.id)) n++; });
+      n += groupUnreadCount(g);
     });
     return n;
   }
@@ -2600,6 +2610,7 @@
     // 数字时，靠版本号让启动轮询跳过 6h 节流、立刻重算一次。
     try { localStorage.setItem("SSD:dp:unread.v1", JSON.stringify({ n: n, at: Date.now(), v: 2 })); } catch (_) {}
     try { window.dispatchEvent(new CustomEvent("ssd:unread-changed", { detail: n })); } catch (_) {}
+    try { paintUnreadMarks(); } catch (_) {}
   }
 
   // 关注页两处未读数字就地刷新（用户 2026-11-01）：顶部「N 位关注 · N 部未读」和
@@ -2620,10 +2631,7 @@
     for (var i = 0; i < grps.length; i++) {
       var g = byStash[grps[i].getAttribute("data-stash-id")];
       if (!g) continue;
-      var items = notifyItems(g), unread = 0;
-      for (var j = 0; j < items.length; j++) {
-        if (!readIs(items[j].endpoint, items[j].scene.id)) unread++;
-      }
+      var unread = groupUnreadCount(g);
       unreadTotal += unread;
       var sub = grps[i].querySelector(".ssd-dp-mini-sub");
       if (!sub) continue;
@@ -2639,6 +2647,40 @@
     // 「全部已读」常驻 DOM，未读归零就收起（不重渲染也得当场变）
     var allBtn = host.querySelector(".ssd-dp-followbar .ssd-dp-btn.primary");
     if (allBtn) allBtn.style.display = unreadTotal > 0 ? "" : "none";
+  }
+
+  // 点开场景即已读，但不重建当前视图（保弹窗/横滑的卡片节点）。演员角标
+  // 和工作室 chip 的未读态在这里就地刷；数据还没到时直接跳过，等 render()。
+  function paintUnreadMarks() {
+    var host = _dp.refs.content;
+    if (!host) return;
+    var d = _dp.d.latest;
+    if (d) {
+      var byStash = {};
+      (d.actorsWithNew || []).forEach(function (g) {
+        byStash[String(g.performer.stashId)] = g;
+      });
+      var cards = host.querySelectorAll(".ssd-dp-mini[data-new-badge]");
+      for (var i = 0; i < cards.length; i++) {
+        var g = byStash[cards[i].getAttribute("data-stash-id")];
+        if (!g) continue;
+        var b = cards[i].querySelector(".ssd-dp-mini-badge[data-new-badge]");
+        if (b) b.classList.toggle("is-read", groupUnreadCount(g) === 0);
+      }
+    }
+    var ds = _dp.d.studios;
+    if (!ds || !ds.groups) return;
+    var byStudio = {};
+    ds.groups.forEach(function (g) {
+      var sid = g.studio && g.studio.stashId;
+      if (sid != null && sid !== "") byStudio[String(sid)] = g;
+    });
+    var chips = host.querySelectorAll(".ssd-dp-grpchip[data-studio-id]");
+    for (var j = 0; j < chips.length; j++) {
+      var gg = byStudio[chips[j].getAttribute("data-studio-id")];
+      if (!gg) continue;
+      chips[j].classList.toggle("has-unread", groupUnreadCount(gg) > 0);
+    }
   }
 
   // §6.2 收藏(❤)一键导入：库内 favorite 演员 → 关注列表。
@@ -2753,6 +2795,8 @@
     // 筛选行收起后的「更多筛选」：两条滑杆，比漏斗更贴合「多个可调选项」的语义
     filter: sv('<circle cx="9" cy="7" r="2.5"/><path d="M3 7h3.5M11.5 7H21"/><circle cx="15" cy="17" r="2.5"/><path d="M3 17h9.5M17.5 17H21"/>'),
     check: sv('<path d="M20 6L9 17l-5-5"/>'),
+    // 双勾：消息类产品里「全部已读」的通用符号（用户 2026-12-06）
+    checks: sv('<path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/>'),
     // 多选两套图案（用户 2026-10-30）：入口 =「框里一支笔」的编辑图标，指的是
     // 批量操作这个能力；全选 = 空盒 / 盒+勾，指的是开没开。入口不能画成勾选框
     // —— 那会把「进多选」读成「已经全选」，而「三行带勾」又和右边的列表视图撞脸。
@@ -4389,7 +4433,15 @@
     if (o.sub) tx.appendChild(el("div", "ssd-dp-mini-sub", o.sub));
     c.appendChild(tx);
     if (o.badge) {
-      var b = el("span", "ssd-dp-mini-badge" + (o.badgeKind ? " " + o.badgeKind : ""), o.badge);
+      var bcls = "ssd-dp-mini-badge" + (o.badgeKind ? " " + o.badgeKind : "");
+      // badgeRead 只给「新作 N」用：true = 已无未读（中性底），false = 还有未读（橙底）
+      if (o.badgeRead) bcls += " is-read";
+      var b = el("span", bcls, o.badge);
+      if (o.badgeRead !== undefined) {
+        b.setAttribute("data-new-badge", "1");
+        c.setAttribute("data-new-badge", "1");
+        c.setAttribute("data-stash-id", String(o.stashId || ""));
+      }
       // 角标为省宽度用简写（「新作 3」），完整说法留在 title 里
       if (o.badgeTitle) b.title = o.badgeTitle;
       c.appendChild(b);
@@ -4650,6 +4702,7 @@
             // 角标用「新作 3」：与英文 "3 new" 等宽，完整说法进 title
             badge: tc("新作 " + cnt, cnt + " new"),
             badgeTitle: tc(cnt + " 部新作品", cnt + " new"),
+            badgeRead: groupUnreadCount(grp) === 0,
             heart: followHas(grp.performer.stashId),
             onClick: function () { openPerfFilter(grp); },
           }));
@@ -5290,10 +5343,21 @@
         return String(statNewest(b)).localeCompare(String(statNewest(a)));
       }).forEach(function (gg) {
         var cnt = statItems(gg).length;
-        var label = (gg.studio && gg.studio.name || "?") + " · " + cnt;
-        var ch = el("button", "ssd-dp-grpchip", label);
-        ch.title = label; // 窄屏单行省略时仍可悬停看全名
+        var name = (gg.studio && gg.studio.name) || "?";
+        var label = name + " · " + cnt;
+        var ch = el("button", "ssd-dp-grpchip" + (groupUnreadCount(gg) ? " has-unread" : ""));
         ch.type = "button";
+        if (gg.studio && gg.studio.stashId != null) {
+          ch.setAttribute("data-studio-id", String(gg.studio.stashId));
+        }
+        var nmWrap = el("span", "ssd-dp-grpchip-namewrap");
+        var nm = el("span", "ssd-dp-grpchip-name");
+        nm.textContent = name;
+        nmWrap.appendChild(nm);
+        nmWrap.appendChild(el("span", "ssd-dp-grpchip-dot"));
+        ch.appendChild(nmWrap);
+        ch.appendChild(el("span", "ssd-dp-grpchip-count", " · " + cnt));
+        ch.title = label; // 窄屏单行省略时仍可悬停看全名
         ch.addEventListener("click", function () { _dp.studioGroup = gg; switchView("studioFilter"); });
         strip.appendChild(ch);
       });
@@ -5504,13 +5568,15 @@
     if (src === "local") {
       // 本地所有有更新的演员（点击 → 演员过滤视图）
       shown.forEach(function (grp) {
+        var cnt = statItems(grp).length;
         grid.appendChild(miniPerfCard({
           name: grp.performer.name || "",
           image: grp.performer.image,
           stashId: grp.performer.stashId,
           sub: subLatest(statNewest(grp)),
-          badge: tc("新作 " + statItems(grp).length, statItems(grp).length + " new"),
-          badgeTitle: tc(statItems(grp).length + " 部新作品", statItems(grp).length + " new"),
+          badge: tc("新作 " + cnt, cnt + " new"),
+          badgeTitle: tc(cnt + " 部新作品", cnt + " new"),
+          badgeRead: groupUnreadCount(grp) === 0,
           heart: followHas(grp.performer.stashId),
           onClick: function () { openPerfFilter(grp); },
         }));
@@ -6404,8 +6470,10 @@
     // 「全部已读」现在常驻 DOM、只切 display（用户 2026-12-02）：点卡不再重渲染，
     // 显隐得由 paintFollowCounts 就地改，常驻节点才有东西可改。
     var barActs = el("div", "ssd-dp-followbar-acts");
-    var allBtn = el("button", "ssd-dp-btn primary", I.check + "<span>" + tc("全部已读", "Mark all read") + "</span>");
+    var allBtn = el("button", "ssd-dp-btn primary icon-only ssd-dp-allread", I.checks);
     allBtn.type = "button";
+    allBtn.title = tc("全部标记为已读", "Mark all as read");
+    allBtn.setAttribute("aria-label", allBtn.title);
     allBtn.style.display = unreadTotal > 0 ? "" : "none";
     allBtn.addEventListener("click", function () {
       readMarkAll(allPairs);
@@ -6434,8 +6502,7 @@
       head.appendChild(img);
       var info = el("div", "ssd-dp-fgrp-info");
       info.appendChild(el("div", "ssd-dp-mini-name", f.name || tc("未知演员", "Unknown")));
-      var unread = 0;
-      if (g) notifyItems(g).forEach(function (it) { if (!readIs(it.endpoint, it.scene.id)) unread++; });
+      var unread = groupUnreadCount(g);
       var sub = el("div", "ssd-dp-mini-sub");
       sub.textContent = followSubText(g, unread);
       if (g && unread) sub.classList.add("has-unread");

@@ -4869,8 +4869,8 @@
       }
       else {
         var g6 = el("div", "ssd-dp-grid mini");
-        // 总览只给每位已关注演员 N 个名额（默认 2）：一行 12 格要覆盖更多人，
-        // 否则高产演员的共演者会把整行占满（用户 2026-11-07）
+        // 总览只给同一个第一共演源头 N 个名额（默认 2）：一行 12 格要覆盖更多人，
+        // 否则一位高产共演者的同场者会把整行占满（用户 2026-11-07）
         var coBind6 = coAvatarBinder(d && d.source);
         buildCoStars({ perSource: overviewCoStarPerSource() }).slice(0, rows.performers * 12).forEach(function (cs) {
           g6.appendChild(miniPerfCard({
@@ -5087,8 +5087,8 @@
 
   // 共同出演派生（§3.5 子源 1：actorsWithNew 全量分组提取不在库 co-star）
   // 入围：关注源头 ∪ 同场 ≥2 位库内演员；主候选不足 12 时补弱候选。
-  // opts.perSource：同一位源头演员最多贡献几位共演者 —— 总览传 2，避免一个
-  //   高产演员的共演者占满整行（用户 2026-11-07）；视图页不传 = 不限
+  // opts.perSource：同一位第一共演源头最多贡献几位共演者 —— 总览传 2，避免一位
+  //   高产共演者的同场者占满整行（用户 2026-11-07）；视图页不传 = 不限
   // opts.cap：条数上限，默认 CO_STAR_CAP
   function buildCoStars(opts) {
     opts = opts || {};

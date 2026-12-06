@@ -5855,6 +5855,20 @@
   // ── 共享演员详情模块（演员过滤视图 + 发现演员弹层同构 — 用户 2026-10-25）──
   // 结构：头像（左下角国旗徽标）｜名称 / 别名（名称正下方）/ 性别·年龄 / 统计行。
   // 统计行（p.stat）放 info 列最后一行 = 详情区内部最下面（用户 2026-10-25 第四轮）。
+  // 演员 / 工作室详情统计行：按「 · 」分段并在段内禁换行，窄屏折行时
+  // 日期不会被拆成「2026-」/「12-03」两截，分隔点也不会单独留在行尾。
+  function fillStatLine(node, text) {
+    if (!node) return;
+    node.textContent = "";
+    String(text || "").split(" · ").forEach(function (seg, i) {
+      if (i) node.appendChild(document.createTextNode(" "));
+      var sp = document.createElement("span");
+      sp.className = "ssd-dp-statseg";
+      sp.textContent = (i ? "· " : "") + seg;
+      node.appendChild(sp);
+    });
+  }
+
   function buildPerfHead(p) {
     var head = el("div", "ssd-dp-pfhead" + (p.modal ? " ssd-dp-modal-head" : ""));
     var av = el("div", "ssd-dp-pfav");
@@ -5878,17 +5892,7 @@
     var genderLine = el("div", "ssd-dp-pfmeta ssd-dp-pfgender");
     info.appendChild(genderLine);
     var statLine = el("div", "ssd-dp-pfmeta ssd-dp-pfstat");
-    if (p.stat) {
-      // 按「 · 」分段并在段内禁换行：窄屏折行时日期不会被拆成
-      // 「2026-」/「12-03」两截，分隔点也不会单独留在行尾（用户 2026-12-06）。
-      String(p.stat).split(" · ").forEach(function (seg, i) {
-        if (i) statLine.appendChild(document.createTextNode(" "));
-        var sp = document.createElement("span");
-        sp.className = "ssd-dp-statseg";
-        sp.textContent = (i ? "· " : "") + seg;
-        statLine.appendChild(sp);
-      });
-    }
+    if (p.stat) fillStatLine(statLine, p.stat);
     info.appendChild(statLine);
     head.appendChild(info);
     // 详情区右上角外链图标已移除：外部演员弹窗由按钮区「品牌名 + ↗」承担，
@@ -6258,8 +6262,8 @@
     head.appendChild(pic);
     var info = el("div", "ssd-dp-pfinfo");
     info.appendChild(el("div", "ssd-dp-pfname", studio.name || ""));
-    var meta = el("div", "ssd-dp-pfmeta");
-    meta.textContent = statMetaText(g);
+    var meta = el("div", "ssd-dp-pfmeta ssd-dp-pfstat");
+    fillStatLine(meta, statMetaText(g));
     info.appendChild(meta);
     head.appendChild(info);
     // 右上角返回（用户 2026-10-27）：进到工作室详情后比「去 stash-box」更常用的是

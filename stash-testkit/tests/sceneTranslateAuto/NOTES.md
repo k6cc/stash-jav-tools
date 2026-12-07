@@ -7,11 +7,11 @@
 
 | 位置 | 内容 |
 |---|---|
-| `scripts/` | 4 个离线单测 + worker 端到端 + 真实全链路；逐个用途/跑法/副作用见 [`SCRIPTS.md`](SCRIPTS.md) |
+| `scripts/` | 5 个离线单测 + worker 端到端 + 真实全链路；逐个用途/跑法/副作用见 [`SCRIPTS.md`](SCRIPTS.md) |
 
 ## 快速验证
 
-1. 离线（不碰实例）：`test_v123_optimizations.py`、`test_race_guard.py`、`test_guard_lang_delay.py`、`test_scan_all.py`、`test_openai_guard.py`。
+1. 离线（不碰实例）：`test_v123_optimizations.py`、`test_race_guard.py`、`test_guard_lang_delay.py`、`test_scan_all.py`、`test_openai_guard.py`、`test_log_budget.py`。
 2. 已部署插件：`worker_e2e.py` 验证空队列 / 到期任务 / 未到期等待三种 worker 行为（会写 `auto_state/pending`）。
 3. 全链路：`real_chain_v123.py --dir <已注册库子目录> --prefix STA-`，造唯一视频 + nfo → 增量扫描 → 钩子入队 → 译写回；结束后 `sceneDestroy` + `db_cleanup.py --prefix STA-`。
 

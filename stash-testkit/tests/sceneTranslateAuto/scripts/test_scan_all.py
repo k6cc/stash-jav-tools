@@ -108,8 +108,10 @@ def a1():
     m.merged_settings = lambda cfg: make_settings(batchSize=10, scanAllConcurrency=1)
     m.load_cache = lambda: {}
     m.save_cache = lambda c: None
-    m.log = lambda msg: None
+    m.log = lambda msg, page=True: None
     m.log_progress = lambda p: None
+    m.log_page = lambda msg: None
+    m.log_page_omitted = lambda: None
     m.log_audit = lambda msg: None
     translate_calls = []
     m.translate_entity = lambda gql, kind, eid, *a, **k: (
@@ -135,8 +137,10 @@ def a2():
     m.merged_settings = lambda cfg: make_settings()
     m.load_cache = lambda: {}
     m.save_cache = lambda c: None
-    m.log = lambda msg: None
+    m.log = lambda msg, page=True: None
     m.log_progress = lambda p: None
+    m.log_page = lambda msg: None
+    m.log_page_omitted = lambda: None
     m.log_audit = lambda msg: None
     m.translate_entity = lambda *a, **k: ok(title="译")
     r = m.scan_all(base_payload())
@@ -152,7 +156,7 @@ def a3():
     m.merged_settings = lambda cfg: make_settings()
     m.load_cache = lambda: {}
     m.save_cache = lambda c: None
-    m.log = lambda msg: None
+    m.log = lambda msg, page=True: None
     progress = []
     m.log_progress = lambda p: progress.append(p)
     m.log_audit = lambda msg: None
@@ -179,8 +183,10 @@ def a4():
     m.load_cache = lambda: {}
     m.save_cache = lambda c: None
     log_msgs = []
-    m.log = lambda msg: log_msgs.append(msg)
+    m.log = lambda msg, page=True: log_msgs.append(msg)
     m.log_progress = lambda p: None
+    m.log_page = lambda msg: None
+    m.log_page_omitted = lambda: None
     audit = []
     m.log_audit = lambda msg: audit.append(msg)
     tr_calls = []
@@ -193,6 +199,8 @@ def a4():
     check(r["title_need"] == 2, "expected title_need=2, got %d" % r["title_need"])
     check(r["details_need"] == 1, "expected details_need=1, got %d" % r["details_need"])
     check(r["galleries_need"] == 1, "expected galleries_need=1, got %d" % r["galleries_need"])
+    check(r.get("kanji_only") == 1,
+          "expected kanji_only=1 (scene 2 is kanji-only), got %r" % r.get("kanji_only"))
     check(tr_calls == [], "dry-run must not call translate_entity, got %d calls" % len(tr_calls))
     check(len(audit) >= 3, "expected audit log entries (2 scenes + 1 gallery), got %d" % len(audit))
     check(any("DRY-RUN audit" in msg for msg in log_msgs),
@@ -209,8 +217,10 @@ def a5():
     m.merged_settings = lambda cfg: make_settings(batchSize=2, scanAllConcurrency=1)
     m.load_cache = lambda: {}
     m.save_cache = lambda c: None
-    m.log = lambda msg: None
+    m.log = lambda msg, page=True: None
     m.log_progress = lambda p: None
+    m.log_page = lambda msg: None
+    m.log_page_omitted = lambda: None
     m.log_audit = lambda msg: None
 
     def fake_translate(gql, kind, eid, title, details, settings, cache, limiter):
@@ -237,8 +247,10 @@ def a6():
     # 缓存：scene 1 命中（title/details 与当前一致）
     m.load_cache = lambda: {"1": {"at": 9999999999, "title": CN_T, "details": CN_D}}
     m.save_cache = lambda c: None
-    m.log = lambda msg: None
+    m.log = lambda msg, page=True: None
     m.log_progress = lambda p: None
+    m.log_page = lambda msg: None
+    m.log_page_omitted = lambda: None
     m.log_audit = lambda msg: None
     translated = []
 
@@ -268,7 +280,7 @@ def a7():
     m.merged_settings = lambda cfg: make_settings(batchSize=2, scanAllConcurrency=1)
     m.load_cache = lambda: {}
     m.save_cache = lambda c: None
-    m.log = lambda msg: None
+    m.log = lambda msg, page=True: None
     progress = []
     m.log_progress = lambda p: progress.append(p)
     m.log_audit = lambda msg: None
@@ -290,8 +302,10 @@ def a8():
     m.merged_settings = lambda cfg: make_settings()
     m.load_cache = lambda: {}
     m.save_cache = lambda c: None
-    m.log = lambda msg: None
+    m.log = lambda msg, page=True: None
     m.log_progress = lambda p: None
+    m.log_page = lambda msg: None
+    m.log_page_omitted = lambda: None
     m.log_audit = lambda msg: None
     m.translate_entity = lambda *a, **k: ok(title="译")
     r = m.scan_all(base_payload())

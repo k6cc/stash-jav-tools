@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Scene Translate Auto v1.3.5: 自动翻译场景标题/简介为目标语言（sceneTranslate 的无 UI 版本）。
+Scene Translate Auto v1.3.6: 自动翻译场景标题/简介为目标语言（sceneTranslate 的无 UI 版本）。
 
 - 钩子 Scene.Create.Post / Scene.Update.Post：预检（语言启发式 + 番号/长度过滤）通过后，
   写入 pending 队列并 spawn 单例后台 worker 处理（hook 保持零网络、毫秒级返回）；
@@ -12,10 +12,12 @@ Scene Translate Auto v1.3.5: 自动翻译场景标题/简介为目标语言（sc
   + 限速 + 断点续扫（缓存跳过），不经过入队延迟。
 - 任务 "Full Scan (Preview)"（手动触发，dry-run）：仅扫描审计需翻译的场景/图库数量，
   不调用翻译 API、不写回；摘要输出到 Stash 任务日志，全量目标清单写入插件日志文件。
-- 进度可见：hook 入队、worker 每个任务的处理结果（成功/失败/跳过）各写一行到 Stash 日志页
-  （`[Plugin / Scene Translate Auto]`）。worker 是 detach 子进程，自己的 stderr 只进
-  worker.log，进不了 Stash 日志，因此靠 runPluginOperation(mode=report) 让 Stash 再拉起
-  一次本插件把报告打到 stderr。
+- 进度可见：Stash 日志页只留结果——钩子正常路径静默，worker 收尾写一行汇总（数量/耗时/
+  统计，任务少时带逐条结果，多时带前几个 id，末尾 `details: scene_translate_auto.log`
+  指向明细）；全量任务按 10% 台阶出合并统计、收尾一行总账；逐场景明细只进插件日志文件，
+  一次运行超过 30 行明细时日志页只留前 30 行并补一行说明。worker 是 detach 子进程，自己的
+  stderr 只进 worker.log，进不了 Stash 日志，因此靠 runPluginOperation(mode=report) 让
+  Stash 再拉起一次本插件把报告打到 stderr。
 - 失败台账：失败场景/图库写入 auto_state/dead_letter.jsonl（时间/id/原因），失败报告行末尾
   标注该文件；插件不自动重试，重跑靠重新触发钩子或全量任务。
 - 语言判断（预检与复检共用同一张 cls 表，见 classify / is_target_class）：番号全文匹配跳过；
@@ -240,16 +242,53 @@ def short(text, limit=80):
     return t if len(t) <= limit else t[:limit] + "…"
 
 
-def log(msg):
+# Stash 日志页（stderr）每次运行最多保留的逐条明细行数。长任务的逐场景明细只进插件日志
+# 文件，日志页按进度台阶出统计行，收尾给一行汇总并指向日志文件，避免把日志页刷满。
+PAGE_LOG_LIMIT = 30
+_page_lock = threading.Lock()
+_page_stat = {"lines": 0, "dropped": 0}
+
+
+def log(msg, page=True):
     line = "%s [sta-backend] %s" % (datetime.datetime.now().isoformat(), msg)
     _append_line(line)
     # stderr 是 Stash 官方插件日志通道：行首的「时间 + [Plugin / 插件名]」由 Stash 自己加，
-    # 这里只写正文，否则日志页会出现双份时间与两份插件名
+    # 这里只写正文，否则日志页会出现双份时间与两份插件名。
+    # page=False 只进插件日志文件（逐场景明细），日志页由统计行与收尾行代表。
+    if not page:
+        return
+    with _page_lock:
+        if _page_stat["lines"] >= PAGE_LOG_LIMIT:
+            _page_stat["dropped"] += 1
+            return
+        _page_stat["lines"] += 1
+    _page_write(msg)
+
+
+def log_page(msg):
+    """统计/收尾行：不受逐条明细上限约束（每次运行只发几行），用来承接被合并掉的明细。"""
+    _append_line("%s [sta-backend] %s" % (datetime.datetime.now().isoformat(), msg))
+    with _page_lock:
+        _page_stat["lines"] += 1
+    _page_write(msg)
+
+
+def log_page_omitted():
+    """有明细被上限挡掉时补一行，指向插件日志文件。"""
+    with _page_lock:
+        n = _page_stat["dropped"]
+    if n:
+        log_page("%d detail line(s) kept out of the Stash log, see %s"
+                 % (n, os.path.basename(LOG)))
+
+
+def _page_write(msg):
     try:
         sys.stderr.write(str(msg) + "\n")
         sys.stderr.flush()
     except Exception:
         pass
+
 
 def log_progress(p):
     # Stash 任务进度协议：stderr 输出 \x01p\x02<0~1>，任务页渲染进度条
@@ -567,6 +606,15 @@ def needs_translation(text, target_lang, code_pattern, min_length, cjk_always=Fa
 def is_target_language(text, target_lang, code_pattern):
     """复检：文本是否已是目标语言。番号不影响判定（ABC-123 中文标题 → 已是中文）。"""
     return is_target_class(classify(text, code_pattern), target_lang)
+
+
+def kanji_only(text, code_pattern, min_length):
+    """纯汉字、无假名、不是番号 → 判 zh。可能其实是不带假名的日文标题，启发式分不出来；
+    预览里用它统计「被当中文跳过」的量，供用户判断要不要开 alwaysTranslateCJK。"""
+    t = (text or "").strip()
+    if not t or len(t) < min_length:
+        return False
+    return classify(t, code_pattern) == "zh"
 
 
 def protect_codes(text, code_pattern):
@@ -952,10 +1000,11 @@ def translate_entity(gql, kind, eid, title, details, settings, cache, limiter):
         elif new == orig:
             skipped[f] = SKIP_UNCHANGED
         elif not is_target_language(new, target, code_pat):
-            # 引擎回了内容但不是目标语言：不写回，并留一行「原文 → 译文预览」便于定位
+            # 引擎回了内容但不是目标语言：不写回。原文 → 译文预览只进插件日志文件，
+            # 日志页（环形 30 行）只留「哪个字段、什么原因」。
             skipped[f] = SKIP_REJECTED
             log("%s %s %s rejected: result is not %s (%r -> %r)"
-                % (kind, eid, f, target, short(orig), short(new)))
+                % (kind, eid, f, target, short(orig), short(new)), page=False)
         else:
             updates[f] = new
     # 竞态保护：写回前重读当前实体（scene/gallery），若 title/details 已被其他插件/他人修改，
@@ -988,12 +1037,12 @@ def translate_entity(gql, kind, eid, title, details, settings, cache, limiter):
                         continue
                     if is_target_language(cur_v, target, code_pat):
                         log("%s %s %s changed since read (%r -> %r), field write dropped"
-                            % (kind, eid, f, short(origin[f]), short(cur_v)))
+                            % (kind, eid, f, short(origin[f]), short(cur_v)), page=False)
                         skipped[f] = SKIP_RACE
                         del updates[f]
                     else:
                         log("%s %s %s changed since read (%r -> %r), re-translating current value"
-                            % (kind, eid, f, short(origin[f]), short(cur_v)))
+                            % (kind, eid, f, short(origin[f]), short(cur_v)), page=False)
                         skipped[f] = SKIP_RETRANSLATE
                         del updates[f]
                         retranslate[f] = cur_v
@@ -1021,7 +1070,7 @@ def translate_entity(gql, kind, eid, title, details, settings, cache, limiter):
                             skipped.pop(f, None)
                         else:
                             log("%s %s %s re-translate rejected (%r -> %r)"
-                                % (kind, eid, f, short(orig2), short(new2)))
+                                % (kind, eid, f, short(orig2), short(new2)), page=False)
     if updates:
         if kind == "gallery":
             gql(M_GALLERY_UPDATE, {"i": {"id": str(eid), **updates}})
@@ -1198,7 +1247,7 @@ def process_task(conn, sid, settings, limiter):
         detail.append("%d gallery" % g_ok)
     text = "scene %s translated: %s" % (sid, ", ".join(detail))
     if updates.get("title"):
-        text += " 「%s」" % short(updates["title"], 40)
+        text += " 「%s」" % short(updates["title"], 30)
     if res["skipped"]:
         text += " [skipped %s]" % skip_summary(res["skipped"])
     if g_failed:
@@ -1220,6 +1269,7 @@ def worker_main():
     skip_sids = []
     fail_sids = []
     fail_lines = []
+    task_lines = []
     started_at = time.time()
     reporter = Reporter()
     last_conn = None
@@ -1300,6 +1350,7 @@ def worker_main():
                 processed += 1
                 if text:
                     (ok_sids if bucket == "translated" else skip_sids).append(str(sid))
+                    task_lines.append(text)
             except Exception as e:
                 failed += 1
                 log("scene %s error: %s" % (sid, e))
@@ -1327,16 +1378,22 @@ def worker_main():
     if usage:
         log("openai usage: %d call(s), prompt=%d tokens, completion=%d tokens"
             % (usage["calls"], usage["prompt"], usage["completion"]))
-    # 一波任务收尾只写一行汇总：明细在 worker.log，失败最多再跟 3 行
+    # 一波任务收尾只写一行汇总：明细在 worker.log，失败最多再跟 3 行。
+    # 少量任务（单条钩子最常见）直接把逐条结果并进这一行，日志页一眼看到翻没翻。
     if last_conn and (processed or failed):
         elapsed = max(1, int(time.time() - started_at))
+        total = processed + failed
         line = "SceneTranslateAuto: %d task(s) in %ds -> translated=%d, skipped=%d, failed=%d" % (
-            processed + failed, elapsed, len(ok_sids), len(skip_sids), failed)
-        total_shown = len(ok_sids) + len(skip_sids) + len(fail_sids)
-        shown = ok_sids[:3] + skip_sids[:3] + fail_sids[:3]
-        if shown:
-            line += " (" + ", ".join(shown) + (", +%d more" % (total_shown - len(shown))
-                                               if total_shown > len(shown) else "") + ")"
+            total, elapsed, len(ok_sids), len(skip_sids), failed)
+        if total <= 3 and task_lines:
+            line += " | " + "; ".join(short(t, 100) for t in task_lines)
+        else:
+            total_shown = len(ok_sids) + len(skip_sids) + len(fail_sids)
+            shown = ok_sids[:3] + skip_sids[:3] + fail_sids[:3]
+            if shown:
+                line += " (" + ", ".join(shown) + (", +%d more" % (total_shown - len(shown))
+                                                   if total_shown > len(shown) else "") + ")"
+        line += " | details: %s" % os.path.basename(LOG)
         send_report(last_conn, reporter, line)
         for extra in fail_lines[:3]:
             send_report(last_conn, reporter, extra)
@@ -1387,17 +1444,19 @@ def handle_hook(payload):
     # 正常入队刷新。旧格式任务文件视为无快照，按现有逻辑刷新一次（见 pending_task_matches）。
     if pending_task_matches(sid, title, details):
         if not spawn_worker():
-            log("worker already running, task queued")
+            log("worker already running, task queued", page=False)
         print(json.dumps({"output": "enqueued scene %s for translation" % sid}))
         return
     enqueue_task(conn, sid, title, details)
     if not spawn_worker():
-        log("worker already running, task queued")
+        log("worker already running, task queued", page=False)
     try:
         delay = int(float(settings.get("hookDelaySeconds") or 25))
     except Exception:
         delay = 25
-    log("scene %s queued, translating in %ds" % (sid, delay))
+    # 正常路径静默（规范见 docs/reference/background-plugin-hook-logging.md）：入队明细只进
+    # 插件日志文件，日志页由 worker 收尾那一行代表这一轮的结果。
+    log("scene %s queued, translating in %ds" % (sid, delay), page=False)
     print(json.dumps({"output": "enqueued scene %s for translation" % sid}))
 
 
@@ -1436,7 +1495,8 @@ def scan_all(payload):
     page = 1
     per_page = 500
     total = None
-    stat = {"scenes": 0, "title_need": 0, "details_need": 0, "galleries_need": 0, "cache_skip": 0}
+    stat = {"scenes": 0, "title_need": 0, "details_need": 0, "galleries_need": 0,
+            "cache_skip": 0, "kanji_only": 0}
     while True:
         try:
             data = gql(Q_SCENES_PAGE, {"filter": {"per_page": per_page, "page": page}})
@@ -1461,6 +1521,12 @@ def scan_all(payload):
                         if needs_translation((g.get("title") or "").strip(), target, code_pat, min_len, cjk_always) or
                            needs_translation((g.get("details") or "").strip(), target, code_pat, min_len, cjk_always)]
             if not title_need and not details_need and not gal_need:
+                # 被当成「已是中文」跳过：若不是中文库，这些纯汉字文本里可能混着无假名日文，
+                # 统计出来供预览提示开关（中文库开着开关等于白打请求，不适合默认建议打开）
+                if (target_classes(target) == TARGET_CLASSES["zh"]
+                        and (kanji_only(title, code_pat, min_len)
+                             or kanji_only(details, code_pat, min_len))):
+                    stat["kanji_only"] += 1
                 continue
             stat["scenes"] += 1
             stat["galleries_need"] += len(gal_need)
@@ -1490,9 +1556,13 @@ def scan_all(payload):
         # 需求」的场景）。曾经报 stat["scenes"]（扫到即计数、含被缓存跳过的），导致预览比
         # 正式扫描多出几十条，对不上账。
         log("scan_all DRY-RUN audit: total_scenes=%s, need_translate=%d (title=%d, details=%d), "
-            "galleries_need=%d, cache_skip=%d, detected=%d"
+            "galleries_need=%d, cache_skip=%d, detected=%d, kanji_only=%d"
             % (total, len(needed), stat["title_need"], stat["details_need"],
-               stat["galleries_need"], stat["cache_skip"], stat["scenes"]))
+               stat["galleries_need"], stat["cache_skip"], stat["scenes"], stat["kanji_only"]))
+        if stat["kanji_only"]:
+            log_page("scan_all DRY-RUN: %d scene(s) look Chinese but may be kana-less Japanese; "
+                     "set alwaysTranslateCJK in config.json to translate them"
+                     % stat["kanji_only"])
         for sid, title, details, gals in needed:
             log_audit("dry-run scene %s title=%r details_len=%d galleries=%d"
                       % (sid, title[:80], len(details), len(gals or [])))
@@ -1509,6 +1579,7 @@ def scan_all(payload):
             "galleries_need": stat["galleries_need"],
             "cache_skip": stat["cache_skip"],
             "detected": stat["scenes"],
+            "kanji_only": stat["kanji_only"],
         }
 
     # 3) 按 batchSize 分组并发翻译
@@ -1523,6 +1594,7 @@ def scan_all(payload):
     unchanged = 0
     _prog_lock = threading.Lock()
     done_count = [0]
+    _pct = [0]
 
     def work_batch(items):
         nonlocal scenes_ok, galleries_ok, scenes_failed
@@ -1562,11 +1634,11 @@ def scan_all(payload):
                             b_details_ok += 1
                         log("scan_all scene %s translated: %s [skipped %s]"
                             % (sid, ",".join(sorted(u["written"])),
-                               skip_summary(u["skipped"]) or "-"))
+                               skip_summary(u["skipped"]) or "-"), page=False)
                     else:
                         log("scan_all scene %s not written: %s%s"
                             % (sid, skip_summary(u["skipped"]) or "nothing to translate",
-                               " (cached)" if u.get("cache") else ""))
+                               " (cached)" if u.get("cache") else ""), page=False)
                     count_skips(u)
                 except Exception as e:
                     b_scenes_failed += 1
@@ -1582,7 +1654,8 @@ def scan_all(payload):
                         if gu["written"]:
                             gal_written += 1
                             b_galleries_ok += 1
-                            log("scan_all gallery %s translated: %s" % (gid, ",".join(gu["written"])))
+                            log("scan_all gallery %s translated: %s"
+                                % (gid, ",".join(gu["written"])), page=False)
                         count_skips(gu)
                     except Exception as ge:
                         log("scan_all gallery %s error: %s" % (gid, ge))
@@ -1602,12 +1675,18 @@ def scan_all(payload):
                 unchanged += b_unchanged
                 done_count[0] += len(items)
                 n = done_count[0]
+                pct = int(n * 10 / len(needed)) if needed else 10
+                emit_progress = pct != _pct[0]
+                _pct[0] = pct
             log_progress(n / len(needed) if needed else 1.0)
             if n % 50 == 0 or n == len(needed):
                 save_cache(cache)
-                log("scan_all progress: %d/%d (scenes_ok=%d galleries_ok=%d skipped=%d "
-                    "rejected=%d failed=%d)"
-                    % (n, len(needed), scenes_ok, galleries_ok, skipped_scenes, rejected, scenes_failed))
+            # 日志页只在跨过 10% 台阶时出一行合并统计，逐场景明细留在插件日志文件
+            if emit_progress and n != len(needed):
+                log_page("scan_all progress: %d/%d (scenes_ok=%d galleries_ok=%d skipped=%d "
+                         "rejected=%d failed=%d)"
+                         % (n, len(needed), scenes_ok, galleries_ok, skipped_scenes,
+                            rejected, scenes_failed))
 
     batches = [needed[i:i + batch] for i in range(0, len(needed), batch)] if batch > 1 else [[x] for x in needed]
     pool = ThreadPoolExecutor(max_workers=concurrency)
@@ -1616,14 +1695,14 @@ def scan_all(payload):
     pool.shutdown()
     save_cache(cache)
     log_progress(1.0)
-    log("scan_all done: needed=%d scenes_ok=%d (title=%d details=%d) galleries_ok=%d "
-        "skipped=%d rejected=%d unchanged=%d failed=%d"
-        % (len(needed), scenes_ok, title_ok, details_ok, galleries_ok,
-           skipped_scenes, rejected, unchanged, scenes_failed))
+    log_page("scan_all done: needed=%d scenes_ok=%d (title=%d details=%d) galleries_ok=%d "
+             "skipped=%d rejected=%d unchanged=%d failed=%d | details: %s"
+             % (len(needed), scenes_ok, title_ok, details_ok, galleries_ok,
+                skipped_scenes, rejected, unchanged, scenes_failed, os.path.basename(LOG)))
     usage = take_openai_usage()
     if usage:
-        log("scan_all openai usage: %d call(s), prompt=%d tokens, completion=%d tokens"
-            % (usage["calls"], usage["prompt"], usage["completion"]))
+        log_page("scan_all openai usage: %d call(s), prompt=%d tokens, completion=%d tokens"
+                 % (usage["calls"], usage["prompt"], usage["completion"]))
     return {"needed": len(needed), "scenes_translated": scenes_ok,
             "title_translated": title_ok, "details_translated": details_ok,
             "galleries_translated": galleries_ok, "scenes_skipped": skipped_scenes,
@@ -1661,10 +1740,12 @@ def main():
     if mode == "scan_all":
         try:
             r = scan_all(payload)
-            log("scan_all task result: %s" % r)
+            log("scan_all task result: %s" % r, page=False)
+            log_page_omitted()
             print(json.dumps({"output": r}))
         except Exception as e:
             log("scan_all error: %s" % e)
+            log_page_omitted()
             print(json.dumps({"output": "error", "error": str(e)}))
     else:
         try:

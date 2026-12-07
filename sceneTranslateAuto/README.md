@@ -1,6 +1,6 @@
 # sceneTranslateAuto
 
-> v1.3.5：语言判定重写——假名区间收窄到假名字母（`・` `ー` 等符号不算）、删除「汉字多于假名即视为已译」的占比规则（普通日文简介会被整体漏判）；预检与复检共用同一张 cls 表；字段级结局（`rejected` 等）单独计数并记录被拒译文；OpenAI 引擎检查 `finish_reason`/`refusal`/空返回并显式限定 `max_tokens`，新增 `alwaysTranslateCJK` 开关。
+> v1.3.6：Stash 日志页只留结果、不放翻译原文——逐条明细写插件日志文件，页面只留 10% 台阶进度、跨行收尾总账与 worker 收尾一行汇总（单任务带 ≤30 字译文标题），一次运行超过 30 行明细时补一行说明挡掉多少条；「Full Scan (Preview)」新增 `kanji_only` 计数，提示纯汉字文本可能是不带假名的日文。
 
 Stash 纯后台插件（`interface: raw`，不注入任何页面脚本/样式）：场景创建/更新时自动把标题（title）与简介（details）翻译为目标语言并写回，**其关联图库（gallery）同步翻译**；任务页可对存量场景全量执行同一管线。
 
@@ -41,7 +41,7 @@ Stash 纯后台插件（`interface: raw`，不注入任何页面脚本/样式）
 | `batchSize` | 10 | 全量任务并发分组大小：每 N 个场景一组，组内串行翻译、组间并行（上限 `scanAllConcurrency` 组）；非请求合并数，每场景 title+details 合并一次请求 |
 | `codePattern` | `[A-Za-z]{2,10}[-_ ]?\d{2,6}` | 番号正则：全文匹配=纯番号跳过；部分匹配=翻译后原样还原 |
 | `minLength` | 4 | 短于此字符数的标题/简介跳过（防番号/缩写/代词误翻） |
-| `alwaysTranslateCJK` | false | 纯 CJK 无假名也送翻：中文与「纯汉字日文」字形重合（`製品安全管理規程` / `機械設備取扱説明書`），启发式分不出来，默认按中文跳过。打开后每个纯汉字标题/简介各打一次请求，引擎原样返回的不写回、记 no-op 缓存，不会每轮重打。中文库保持 false |
+| `alwaysTranslateCJK` | false | 纯汉字、无假名的文本也送翻：中文与「纯汉字日文」字形重合（`製品安全管理規程` / `機械設備取扱説明書`），启发式分不出来，默认按中文跳过。打开后每个纯汉字标题/简介各打一次请求，引擎原样返回的不写回、记 no-op 缓存。只影响纯汉字文本，含假名的日文照常翻译；中文库保持 false |
 | `cacheHours` | 24 | 翻译缓存有效期（小时），内容一致且在有效期内不重复翻译 |
 
 ## 触发方式与行为
@@ -56,16 +56,22 @@ Stash 纯后台插件（`interface: raw`，不注入任何页面脚本/样式）
 
 | 位置 | 内容 |
 |---|---|
-| Stash 日志页（前缀 `[Plugin / Scene Translate Auto]`） | 钩子自己打印的入队信息（含延迟秒数）；worker 收尾时**一行汇总**本轮任务（数量 / 耗时 / translated / skipped / failed / 前几个场景 id），失败最多再跟 3 行明细并标注 `see dead_letter.jsonl`。逐场景结果只进插件日志文件。延迟期间被合并删掉的场景不报，那是正常收尾 |
-| 插件日志文件 `scene_translate_auto.log` | 排查信息：逐场景处理结果（翻译了什么 / 哪些字段没写及原因：`target` `unchanged` `rejected` `cache` `race` `read`）、写回被丢弃或重译、图库报错、全量任务进度与 dry-run 目标清单；全量任务收尾一行按字段计数（title/details 分别多少个写回、多少条被拒收/原样返回、多少个场景失败），有 OpenAI 调用时再跟一行 token 用量 |
+| Stash 日志页（前缀 `[Plugin / Scene Translate Auto]`） | 只放结果、不放过程，也不放翻译原文（日志页只有约 30 行环形缓冲）：钩子正常路径静默；worker 收尾**一行汇总**（数量 / 耗时 / translated / skipped / failed，任务少时带上逐条结果、最多 30 字译文标题，任务多时给前几个场景 id），失败最多再跟 3 行明细并标注 `see dead_letter.jsonl`；全量任务只在跨过 10% 台阶时出一行合并统计，收尾一行总账，两者都以 `details: scene_translate_auto.log` 指向明细；一次运行超过 30 行逐条明细时，多出的只进文件并补一行说明挡掉了多少条 |
+| 插件日志文件 `scene_translate_auto.log` | 排查信息：逐场景处理结果（翻译了什么 / 哪些字段没写及原因：`target` `unchanged` `rejected` `cache` `race` `read`）、被拒收与竞态重译的「原文 → 译文」预览（各截 80 字，只在这里出现）、图库报错、全量任务进度与 dry-run 目标清单；全量任务收尾一行按字段计数（title/details 分别多少个写回、多少条被拒收/原样返回、多少个场景失败），有 OpenAI 调用时再跟一行 token 用量 |
 | 失败台账 `auto_state/dead_letter.jsonl` | 翻译失败的场景/图库逐条留档（时间、id、原因）；插件不会自动重试——改回非目标语言触发钩子，或跑一次「Full Scan & Translate」即可重跑 |
 | 待补发汇总 `auto_state/report_pending.jsonl` | 汇总写不进日志页时重试一次，仍失败排进这里，下一轮 worker 开头以 `(delayed)` 前缀补发 |
 
 汇总行示例（一波 4 个任务：2 个写回、1 个无需翻译、1 个失败）：
 
 ```
-[Plugin / Scene Translate Auto] SceneTranslateAuto: 4 task(s) in 12s -> translated=2, skipped=1, failed=1 (530, 273, 250, 246)
+[Plugin / Scene Translate Auto] SceneTranslateAuto: 4 task(s) in 12s -> translated=2, skipped=1, failed=1 (530, 273, 250, 246) | details: scene_translate_auto.log
 [Plugin / Scene Translate Auto] scene 246 failed: translate failed [google_free]: HTTP Error 429 ... (see dead_letter.jsonl)
+```
+
+单条钩子任务（任务少时逐条结果直接并进汇总行）：
+
+```
+[Plugin / Scene Translate Auto] SceneTranslateAuto: 1 task(s) in 14s -> translated=1, skipped=0, failed=0 | scene 530 translated: title,details 「中文标题」 | details: scene_translate_auto.log
 ```
 
 队列静默：pending 目录见空后再等 3 秒（`DRAIN_GRACE_SECONDS`）复查一次，避免 worker 刚好退出、新任务没人认领；台账与 pending 文件都落盘，worker 被硬杀后下一次钩子会重新 spawn 续跑。
@@ -91,7 +97,7 @@ Stash 纯后台插件（`interface: raw`，不注入任何页面脚本/样式）
 
 - **预检与复检共用一张 cls 表**（`classify` + `is_target_class`）：预检「需不需要翻」= 复检「是不是目标语言」的反面，不会出现同一串文本一侧当已译、另一侧当非中文的矛盾。
 - **含假名即翻译**：日文天然汉字多于假名（`機械設備の安全管理` 8 汉字 : 1 假名），按汉字占比判「已译」会漏掉大量真日文，判定只看有没有假名字母。
-- **纯汉字日文与中文同形**（`製品安全管理規程`、`機械設備取扱説明書`）无假名可依，判为中文跳过；要覆盖这类标题，在 `config.json` 打开 `alwaysTranslateCJK`（引擎原样返回则不写回）。
+- **纯汉字日文与中文同形**（`製品安全管理規程`、`機械設備取扱説明書`）无假名可依，判为中文跳过；要覆盖这类标题，在 `config.json` 打开 `alwaysTranslateCJK`（引擎原样返回则不写回）。「Full Scan (Preview)」会报 `kanji_only` 数量，先看规模再决定要不要开。
 - `・` `ー` 这类符号不计入假名：中文标题里的「第一章・序章」不会被判成日文，中文译文里残留的「小仓・由衣」也不会被判成非中文。
 
 **写回语义**：

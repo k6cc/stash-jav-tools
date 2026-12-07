@@ -6,7 +6,7 @@
 预检跑完后断言「mutation 调用 0 次 + 汇总行齐全 + 样例行不超过 5 条」。
 同时会回归同一插件的正式任务路径（默认 dry=False），确保写入行为没被改坏。
 
-规范：docs/reference/background-plugin-logging-and-preview.md（第二部分 十～十五节）
+规范：docs/reference/background-plugin-logging-and-preview.md（第二部分 十一～十六节）
 
 用法：
     python stash-testkit/preview_dryrun.py                 # 跑全部用例

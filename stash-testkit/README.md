@@ -135,6 +135,7 @@ stash-testkit/
 
 - **op 参数里的布尔 `false` 不能写 `str(args.get(k,"") or "")`**：`False or ""` 得空串，开关变成只能开不能关；按 `is None` 判断参数是否传了。
 - **预检任务必须零 mutation**：给写函数加 `dry=True` 时，`__write_image` / `tagCreate` / `sceneUpdate` 这类写调用要走 `if dry: 计数 return`，别只在外面「读完再判断跳不跳」。改完跑 `preview_dryrun.py`（假 gql 记录 mutation，断言 0 次），并回归一次正式任务确认 wet 路径仍写。
+- **合并窗口的判据不能是「缓冲里已有多条」**：批量结果隔几秒才来一条，每个 worker 追加时缓冲里只有它自己，判据恒假、窗口等于没有。按任务类型给窗口（场景 10 秒、演员 5 秒），只发到期的那一类、未到期的回写缓冲；改完跑 `report_buffer_dryrun.py`。规范见 `docs/reference/background-plugin-logging-and-preview.md` 第一部分六节。
 
 ### 工具链
 
@@ -166,6 +167,7 @@ stash-testkit/
 | `plugin_op.py` | 任意插件跑 `runPluginOperation`，参数走 JSON 文件/串（多行规则与正则在 shell 里必被吃引号） |
 | `log_tail.py` | 读 Stash 服务器日志页（GraphQL `{ logs { time level message } }`）：按插件名/关键词过滤、`--since` 限时、`--wait <正则>` 轮询等新行。验证纯后台插件的日志页输出用它，不用登录 UI |
 | `preview_dryrun.py` | 五个纯后台插件（ImageMetaSync / tagMergeAuto / studioToolsAuto / javstashAutofill+ / JavShotsAuto）的预检任务离线守卫：假 gql 记录所有 mutation，断言「写调用 0 次 + 页面汇总行齐全 + 样例 ≤5 + 计数对得上」，顺带回归一次 wet 路径确认真的会写。`--list` 列用例、`--plugin <名>` 单跑；改完预检或发版前跑 |
+| `report_buffer_dryrun.py` | 钩子日志合并窗口的离线守卫（javstashAutofill+ / sceneGallerySync）：假时钟 + 假 stash，断言「一批合成一行汇总、单条原文、演员 5 秒先出而场景留到 10 秒、锁被占不抢、残留锁可抢、上报失败落 pending 并补发」。改完 `report_buffer` / `flush_report_buffer` 或发版前跑 |
 | `state_snapshot.py` | 插件 `plugin-data/<id>/state.json` 快照 / 还原 / 查看；`stats [--field k] [--top]` 看每层键的填充数或某字段取值分布（删「兼容旧值」分支前先确认命中 0） |
 | `deploy_plugin.py` | 同步插件源码到实例 → `reloadPlugins` → 轮询校验 `version`；同 id 旧副本报警。`--check` 只逐文件比 md5（源改过文档但没再同步会立刻报出来；Stash 生成的 `manifest` 已排除） |
 | `set_plugin_config.py` | 安全改插件配置：`configuration{plugins}` 读整份 → 合并 `key=value` / `--unset key` → 整份 `configurePlugin` → 回读校验。默认拒绝键数变少的写入（防整份替换丢配置）；`--dump` 看现状、`--dry-run` 只看差异。**切模式/改任何插件配置都用它** |

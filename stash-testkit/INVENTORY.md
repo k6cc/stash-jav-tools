@@ -29,6 +29,7 @@
 | 跑任意插件 op（参数复杂时必用） | `plugin_op.py` | `python plugin_op.py SceneBackfill '{"mode":"capture","lang":"zh"}'`（或 `--file args.json`；`--raw` 看 errors） |
 | **看服务器日志页 / 验证纯后台插件写进日志** | `log_tail.py` | `python stash-testkit/log_tail.py --grep JavShotsAuto --limit 10`；等新行：`... --grep JavShotsAuto --wait "scene\(s\) queued" --timeout 60`（走 GraphQL `logs`，不用登录 UI） |
 | **改完纯后台插件预检 / 发版前验「零写」** | `preview_dryrun.py` | `python stash-testkit/preview_dryrun.py`（5 个插件全跑，5/5 PASS 才算过）；`--plugin tagMergeAuto` 单跑、`--list` 看用例。断言写调用 0 + 汇总行/样例数对得上 |
+| **改钩子日志合并窗口 / 发版前验「一批一行」** | `report_buffer_dryrun.py` | `python stash-testkit/report_buffer_dryrun.py`（javstashAutofill+ / sceneGallerySync，26 条断言全绿才算过）；`--plugin sceneGallerySync` 单跑。假时钟 + 假 stash，断言「爆发合一行、单条原文、演员 5 秒先出、锁占用不抢、失败落 pending」 |
 | **改插件配置 / 临时切模式测试**（别手搓 `configurePlugin`） | `set_plugin_config.py` | `python set_plugin_config.py SceneBackfill --dump` 看整份；`... SceneBackfill pipeline=whisparr` 改一项（其余原样回传 + 回读校验）；`--unset pipeline` 还原；`--dry-run` 只看差异。默认拒绝键数变少的写入 |
 | 改插件状态做 UI 验证前存/还原 | `state_snapshot.py` | `snap` → 测 → `restore`（先停守护，否则 90 s 内被整份覆盖）；`stats [--field holdReason]` 看字段填充 / 取值分布 |
 | 多视口 UI 回归（对齐/列数/换行/横向溢出） | `ui_probe.py` | `python ui_probe.py --path /plugins/SceneBackfill --selector ".sb-check-name" --sizes 345,390,768,860,1024` |

@@ -1,6 +1,6 @@
 name: Studio Tools Auto
 description: Auto-scrape, merge and update studios from Stash-box instances. Hook on studio create, plus a manual task scanning studios without Stash IDs. No UI injection.
-version: 1.1.4
+version: 1.1.5
 url: https://discourse.stashapp.cc/t/studio-tools-auto/16203
 errLog: info
 exec:
@@ -17,6 +17,11 @@ tasks:
     description: "Scrape and update/merge all studios that have no Stash IDs, by configured source priority"
     defaultArgs:
       mode: scan_all
+  - name: "Scan Studios (Preview)"
+    description: "Dry run: counts the studios that would be looked up and how many source queries that means, without writing anything. Optional sample runs a few real lookups (still no writes)."
+    defaultArgs:
+      mode: scan_all_preview
+      sample: 0
 settings:
   sourcePriority:
     displayName: Source priority

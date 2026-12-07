@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Studio Tools Auto v1.1.4: 后台自动拉取/合并/更新工作室（studioTools 的无 UI 版本，由 studioToolsBackend 更名）。
+Studio Tools Auto v1.1.5: 后台自动拉取/合并/更新工作室（studioTools 的无 UI 版本，由 studioToolsBackend 更名）。
 
 - 钩子 Studio.Create.Post：新建工作室自动按优先级拉取 Stash-box 实例 →
   归一化精确匹配（无相似度阈值）→ canonical 名撞库（主名/别名交叉唯一）→
@@ -404,7 +404,8 @@ def set_image_mode(target_id, image_url):
     log("%s: image async gave up" % target_id)
 
 # ---------- 管线：单个工作室 拉取→匹配→合并/更新 ----------
-def process_studio(gql, conn, studio, index, sources, multi, timeout):
+def process_studio(gql, conn, studio, index, sources, multi, timeout, dry=False):
+    """dry=True 是预检：照常查源、照常算撞库，但不 merge、不 update、不写图。"""
     sid = str(studio["id"])
     name = studio.get("name") or ""
     if not name:
@@ -413,30 +414,31 @@ def process_studio(gql, conn, studio, index, sources, multi, timeout):
         return {"status": "skip", "reason": "no enabled sources"}
 
     hits = []
+    plog = (lambda *_a, **_k: None) if dry else log  # 预检只在汇总行与样例行里说话
     if multi:
         # 多源补齐：并发查询所有源，每个精确命中的源都贡献
         for s, cands in scrape_all(gql, name, sources, timeout):
             if cands is None:
-                log("%s: source %s failed, no contribution" % (sid, s["key"]))
+                plog("%s: source %s failed, no contribution" % (sid, s["key"]))
                 continue
             exact = find_exact(cands, name)
             if exact:
                 hits.append((exact, s))
-                log("%s: source %s exact match" % (sid, s["key"]))
+                plog("%s: source %s exact match" % (sid, s["key"]))
             else:
-                log("%s: source %s no exact match, no contribution" % (sid, s["key"]))
+                plog("%s: source %s no exact match, no contribution" % (sid, s["key"]))
     else:
         # 默认：按序查询，失败/未命中回退下一源，首个精确命中即停
         for s in sources:
             cands = scrape(gql, name, s["box"], timeout)
             if cands is None:
-                log("%s: source %s failed, fallback" % (sid, s["key"]))
+                plog("%s: source %s failed, fallback" % (sid, s["key"]))
                 continue
             exact = find_exact(cands, name)
             if exact:
                 hits.append((exact, s))
                 break
-            log("%s: source %s no exact match, fallback" % (sid, s["key"]))
+            plog("%s: source %s no exact match, fallback" % (sid, s["key"]))
 
     if not hits:
         return {"status": "skip", "reason": "no exact match in any source"}
@@ -457,6 +459,9 @@ def process_studio(gql, conn, studio, index, sources, multi, timeout):
             src_adds = [s for s in src_ids if s.get("endpoint") not in dst_eps]
             if src_adds:
                 values["stash_ids"] = list(dst.get("stash_ids") or []) + src_adds
+            if dry:
+                return {"status": "would_merge", "into": dup, "into_name": dst.get("name") or "",
+                        "fields": sorted(values.keys())}
             rel = merge_studio_into(gql, sid, dup, values)
             apply_image_async(conn, dup, dst, hit, overwrite=False)
             log("%s '%s': MERGED into %s '%s' (fields=%s, related=%s)" %
@@ -470,17 +475,20 @@ def process_studio(gql, conn, studio, index, sources, multi, timeout):
     # 无撞 → 补全自身（只填空 + 多候选并集；canonical 名作别名）
     try:
         values = build_update(studio, hits, index)
+        srcs = ",".join(s["key"] for _, s in hits)
+        if dry:
+            return {"status": "would_update" if values else "would_hit",
+                    "fields": sorted(values.keys()), "source": srcs}
         if values:
             gql(M_UPDATE, {"i": dict(values, id=sid)})
         apply_image_async(conn, sid, studio, hit, overwrite=False)
-        srcs = ",".join(s["key"] for _, s in hits)
         if values:
             log("%s '%s': updated (fields=%s, sources=%s)" % (sid, name, sorted(values.keys()), srcs))
             return {"status": "updated", "fields": sorted(values.keys()), "source": srcs}
         log("%s '%s': hit in %s, no new fields" % (sid, name, srcs))
         return {"status": "hit", "source": srcs}
     except Exception as e:
-        log("%s '%s': update error %s" % (sid, name, e))
+        log("%s '%s': %s error %s" % (sid, name, "preview" if dry else "update", e))
         return {"status": "error", "reason": str(e)}
 
 # ---------- 钩子：Studio.Create.Post ----------
@@ -531,6 +539,56 @@ def scan_all(gql, conn):
         summary[st] = sum(1 for r in results if r.get("status") == st)
     return summary, results
 
+# ---------- 任务（预检）：候选统计，可选采样 ----------
+def scan_all_preview(gql, conn, sample=0):
+    """预检分两段：先把「谁会被查」算清楚（纯本地，零网络）；再可选地对前 N 条真查一次
+    但不写库，让用户看效果。sample 默认 0，等于完全不碰网络。"""
+    settings = get_settings(gql)
+    sources, multi, timeout = resolve_sources(gql, settings)
+    data = gql("query { findStudios(filter:{per_page:-1}){ studios{"
+               " id name aliases urls details image_path stash_ids{ endpoint stash_id }"
+               " parent_studio{ id name } } } }")
+    studios = ((data or {}).get("findStudios") or {}).get("studios") or []
+    index = get_studio_index(gql, studios)
+    if not sources:
+        log("Preview: %d studios, no enabled source -> nothing would run" % len(studios))
+        return {"preview": True, "studios": len(studios), "candidates": 0, "note": "no enabled sources",
+                "sample": []}
+    primary_ep = (sources[0]["box"].get("endpoint") or "").lower()
+    todo, has_primary = [], 0
+    for s in studios:
+        if any((sid.get("endpoint") or "").lower() == primary_ep
+               for sid in (s.get("stash_ids") or [])):
+            has_primary += 1
+        else:
+            todo.append(s)
+    per = len(sources) if multi else 1
+    log("Preview: %d studios, %d already have '%s' id, %d candidate(s) | %d source(s) -> about %d scrape(s)"
+        % (len(studios), has_primary, sources[0]["key"], len(todo), len(sources), len(todo) * per))
+
+    results = []
+    for s in todo[:max(0, int(sample or 0))]:
+        r = process_studio(gql, conn, s, index, sources, multi, timeout, dry=True)
+        results.append({"id": s["id"], "name": s.get("name") or "", **r})
+        nm = s.get("name") or s["id"]
+        if r.get("status") == "would_merge":
+            log("Preview   '%s' -> would MERGE into %s '%s' (fields=%s)"
+                % (nm, r.get("into"), r.get("into_name"), ",".join(r.get("fields") or [])))
+        elif r.get("status") == "would_update":
+            log("Preview   '%s' -> would update (%s) [%s]"
+                % (nm, ",".join(r.get("fields") or []), r.get("source")))
+        elif r.get("status") == "would_hit":
+            log("Preview   '%s' -> hit in %s, no new fields" % (nm, r.get("source")))
+        else:
+            log("Preview   '%s' -> skip: %s" % (nm, r.get("reason") or r.get("status")))
+    if sample:
+        log("Preview: sampled %d of %d candidate(s); sample result is not a success rate for the whole set"
+            % (len(results), len(todo)))
+    return {"preview": True, "studios": len(studios), "has_primary": has_primary,
+            "candidates": len(todo), "sources": [s["key"] for s in sources],
+            "sample": results}
+
+
 # ---------- 入口 ----------
 def main():
     try:
@@ -548,7 +606,16 @@ def main():
     args = payload.get("args") or {}
     mode = args.get("mode") or payload.get("mode") or "hook"
     gql = make_gql(conn)
-    if mode == "scan_all":
+    if mode == "scan_all_preview":
+        try:
+            r = scan_all_preview(gql, conn, sample=args.get("sample") or 0)
+            log("scan_all_preview result: %s" % {k: v for k, v in r.items() if k != "sample"})
+            print(json.dumps({"output": {k: v for k, v in r.items() if k != "sample"},
+                              "sample": r.get("sample") or []}))
+        except Exception as e:
+            log("scan_all_preview error: %s" % e)
+            print(json.dumps({"output": "error", "error": str(e)}))
+    elif mode == "scan_all":
         try:
             summary, results = scan_all(gql, conn)
             log("scan_all done: %s" % summary)

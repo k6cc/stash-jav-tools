@@ -1,6 +1,6 @@
 # studioToolsAuto
 
-> v1.1.4：日志页不再重复时间戳与插件名（Stash 已加前缀），同一行只出现一次正文
+> v1.1.5：任务页新增「Scan Studios (Preview)」预检——先报缺首源 ID 的工作室数与要打的查询次数（纯本地、零网络），把 sample 改成 3–5 再跑会对前几条真查但不写库
 
 Stash 纯后台插件（`interface: raw`，不注入任何页面脚本/样式）：工作室创建时自动从已配置的 Stash-box 实例（JAVStash / StashDB / ThePornDB / 自定义）拉取资料，归一化精确匹配后**合并进已有工作室**或**补全新建工作室**；任务页手动触发可对缺少首个优先级源 Stash ID 的工作室批量执行同一管线。
 
@@ -31,6 +31,7 @@ Stash 纯后台插件（`interface: raw`，不注入任何页面脚本/样式）
 |---|---|---|
 | 钩子 `Studio.Create.Post` | 任意工作室创建 | 按优先级拉取 → 归一化精确匹配 → canonical 名撞库（主名/别名）则合并进已有，否则补全新建 |
 | 任务「Scan Studios Without Stash IDs」 | 任务列表页手动点击 | 扫描**缺少首个优先级源 Stash ID** 的工作室（已有该源 ID = 已完成，跳过），按同一管线更新（存量兜底） |
+| 任务「Scan Studios (Preview)」 | 任务列表页手动点击（默认 `sample: 0`） | 预检：先报「多少工作室缺首源 ID、要打多少次查询」（纯本地，零网络）；把任务的 `sample` 改成 3–5 后再跑，会对前几条真查一次但不写库，给出 `would update / would MERGE into … / no exact match`，用来看效果 |
 
 管线细节：
 

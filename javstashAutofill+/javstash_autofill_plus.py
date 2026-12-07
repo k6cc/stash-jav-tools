@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Javstash Autofill+ v1.3.6
+Javstash Autofill+ v1.3.7
 Stash plugin: Performer.Create.Post hook + Scene.Create.Post hook.
 Unified performer resolution (scene fill, backfill task and manual creation share it):
   - stash-id first: reverse-lookup the local performer carrying (endpoint, stash_id);
@@ -1155,6 +1155,105 @@ def handle_scene_backfill(payload, conn, gql):
     log_info(out)
     log_progress(1.0)
 
+def _preview_short(v, n=40):
+    s = str(v if v is not None else "").replace("\n", " ").strip()
+    return s if len(s) <= n else s[:n] + "…"
+
+
+def preview_scene_diff(scene, sc, ow=None):
+    """预检用：只对比标量字段（title/code/details/director/date/urls）与 studio/演员数量，
+    不解析 performer / studio / tag 实体、不创建任何东西。返回可读的差异行。"""
+    ow = ow or {}
+
+    def empty(v):
+        return v is None or (isinstance(v, str) and not v.strip()) or (isinstance(v, list) and not v)
+
+    def writable(f, owkey=None):
+        return empty(scene.get(f)) or bool(ow.get(owkey or f))
+
+    out = []
+    if writable("title") and sc.get("title"):
+        out.append("title: %r -> %r" % (_preview_short(scene.get("title")), _preview_short(sc["title"])))
+    for f in ("code", "details", "director", "date"):
+        if writable(f, "other") and sc.get(f):
+            out.append("%s: %r -> %r" % (f, _preview_short(scene.get(f)), _preview_short(sc[f])))
+    if ow.get("urls"):
+        if [u for u in (sc.get("urls") or []) if u] != [u for u in (scene.get("urls") or []) if u]:
+            out.append("urls: replace with %d from source" % len([u for u in (sc.get("urls") or []) if u]))
+    else:
+        have = {u.strip() for u in (scene.get("urls") or []) if u and u.strip()}
+        add = [u for u in (sc.get("urls") or []) if u and u.strip() and u.strip() not in have]
+        if add:
+            out.append("urls: +%d" % len(add))
+    st = ((sc.get("studio") or {}).get("name") or "").strip()
+    if st and ((not scene.get("studio")) or ow.get("other")):
+        out.append("studio: %s -> %r" % ("(empty)" if not scene.get("studio") else "(replace)", st))
+    if sc.get("performers"):
+        out.append("performers: %d from source (ids not resolved in preview)"
+                   % len(sc["performers"]))
+    if sc.get("tags"):
+        out.append("tags: %d from source (ids not resolved in preview)" % len(sc["tags"]))
+    return out
+
+
+def handle_scene_backfill_preview(payload, conn, gql, sample=5):
+    """任务（预检）：先数候选（纯本地），再对前 N 条真查一次但不写，标量字段给 before → after。"""
+    settings = get_settings(gql)
+    src = (settings.get("scraper") or JAV).strip()
+    if not src.startswith("http"):
+        log_info("scraper must be a stash-box URL"); return
+    todo = []
+    page = 1
+    while page <= 500:  # 兜底上限：预检不该因为异常分页无限转
+        q = ('{ findScenes(filter:{per_page:100,page:%d,sort:"id"}){ scenes{ id files{ id } stash_ids{ endpoint } custom_fields } } }' % page)
+        try:
+            rows = gql(q).get("findScenes", {}).get("scenes", [])
+        except Exception as e:
+            log_info(f"list error: {e}"); return
+        if not rows: break
+        for sc in rows:
+            eps = {s["endpoint"] for s in (sc.get("stash_ids") or [])}
+            if src in eps: continue
+            if not (sc.get("files") or []): continue
+            if pending_merge(sc): continue
+            todo.append(sc["id"])
+        page += 1
+    rc = payload.get("args") or {}
+    try:
+        n = int(rc.get("sample") if rc.get("sample") not in (None, "") else sample)
+    except (TypeError, ValueError):
+        n = sample
+    n = max(0, min(n, 20))
+    log_info("Preview: %d scene(s) without '%s' id | sampling %d (no writes)" % (len(todo), src, n))
+    matched = miss = err = 0
+    for sid in todo[:n]:
+        time.sleep(0.3)  # 与正式任务同一限速
+        try:
+            scene = get_scene_full(gql, sid)
+            if not scene:
+                miss += 1; continue
+            found = scrape_scene_full(gql, sid, src, scene,
+                                      settings.get("sceneCodeFallback") is not False)
+            if not found:
+                miss += 1
+                log(f"preview scene {sid}: no match in {src}")
+                continue
+            matched += 1
+            diff = preview_scene_diff(scene, found[0], build_scene_ow(settings))
+            log_info("Preview   scene %s '%s': %s"
+                     % (sid, _preview_short(scene.get("title"), 24),
+                        "; ".join(diff[:3]) if diff else "nothing to fill"))
+            for d in diff:
+                log(f"preview scene {sid}: {d}")
+        except Exception as e:
+            err += 1
+            log(f"preview scene {sid}: error {e}")
+    log_info("Preview: sampled %d/%d -> matched=%d no_match=%d error=%d | no fields written"
+             % (min(n, len(todo)), len(todo), matched, miss, err))
+    log("scene_backfill_preview: candidates=%d sampled=%d matched=%d no_match=%d error=%d"
+        % (len(todo), min(n, len(todo)), matched, miss, err))
+
+
 # ---------- performer create: async fill (stash-id reverse lookup first) ----------
 def _performer_fill_delay(settings):
     return _delay_setting(settings, "performerFillDelay", 2)
@@ -1341,6 +1440,9 @@ def main():
 
     if mode == "scene_backfill":
         handle_scene_backfill(payload, conn, gql); return
+
+    if mode == "scene_backfill_preview":
+        handle_scene_backfill_preview(payload, conn, gql); return
 
     if "Scene.Create" in htype:
         handle_scene_create(payload, conn, gql); return

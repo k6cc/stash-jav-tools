@@ -1,6 +1,6 @@
 name: Javstash Autofill+
 description: Autofills new scenes and performers from JAVStash, matching scenes by file hash. A manual task backfills existing scenes.
-version: 1.3.6
+version: 1.3.7
 url: https://discourse.stashapp.cc/t/javstash-autofill/17003
 errLog: info
 exec:
@@ -77,6 +77,11 @@ tasks:
     description: "For every scene without the stash-box ID, look it up by file hash and fill empty fields plus the stash_id."
     defaultArgs:
       mode: scene_backfill
+  - name: "Backfill stash-box ID (Preview)"
+    description: "Dry run: counts the scenes missing the stash-box ID and looks up a few of them, showing what would be filled. Writes nothing and creates no performers or studios."
+    defaultArgs:
+      mode: scene_backfill_preview
+      sample: 5
 
 hooks:
   - name: performer_create_autofill

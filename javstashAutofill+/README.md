@@ -1,6 +1,6 @@
 # Javstash Autofill+
 
-> v1.3.6：日志页上报失败会重试一次并排队，下一次延迟 worker 开头带 `(delayed)` 补发，报错不再丢失。
+> v1.3.7：任务页新增「Backfill stash-box ID (Preview)」预检——先报缺该源 ID 的场景数（纯本地），再按 sample（默认 5、上限 20）真查几条但不写库，给标量字段的现值 → 源值；演员/工作室/tag 只报数量、不解析实体
 
 新演员创建时自动从 JAVStash 补全元数据；新场景入库时按文件指纹（oshash）自动从 JAVStash 补空白字段与 stash_id。纯后台 Python，无 UI 注入。
 
@@ -11,6 +11,7 @@
 | `Performer.Create.Post` | 演员创建后钩子立即返回，后台进程延迟 `performerFillDelay`（默认 2s）再反查/匹配填充 |
 | `Scene.Create.Post` | 新场景按 oshash 查 JAVStash，延迟 `sceneFillDelay`（默认 20s）等 NFO 写入后填充空白字段与 stash_id |
 | Task「Backfill scenes stash-box ID」 | 扫全库缺 JAVStash ID 的场景，按 oshash 批量补全 |
+| Task「Backfill stash-box ID (Preview)」 | 预检：先报「多少场景缺该源 ID」（纯本地），再按 `sample`（默认 5，上限 20）真查几条但不写库，给标量字段的 `现值 → 源值`；演员/工作室/tag 只报数量、不解析实体也不创建 |
 
 ## 演员行为
 

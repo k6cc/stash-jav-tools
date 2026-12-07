@@ -41,6 +41,7 @@
 5. `git push; git push --tags`（分号分隔，勿用 `&&`）
 6. 验证：`gh run list --limit 1` 找 Release workflow → `gh run watch <id> --exit-status` 等待成功；`gh release view <tag> --json assets` 确认 zip 产物存在；`git status` 确认工作区干净
 7. **确认插件源（GitHub Pages）已换成新版本** —— Stash 读的是 `https://k6cc.github.io/stash-plugins/plugins/main/index.yml`，`raw.githubusercontent.com` 更新不代表它更新（v2.6.18 就卡在 Pages 部署失败，源上仍是上一版，用户点「更新插件」看不到新版）。查法：`curl -s "https://k6cc.github.io/stash-plugins/plugins/main/index.yml?cb=$(date +%s)" | grep -A4 "id: <插件>"` 看 version；`gh api repos/k6cc/stash-plugins/pages --jq .status` 应为 `built`。若 `errored`，看 `pages build and deployment` 那次 run 的 deploy 日志（常见 `updating_pages` 超时 / `Deployment cancelled`），重跑或在 stash-plugins 推一个空提交换 build version 重触发
+- **多 tag 一次 `git push --tags` 可能不触发 workflow**（2026-12-07 实测：远端 tag 全部更新成功、Actions 却 0 个 run，等 3 分钟也没有）：删掉再逐个重推即可 —— `git push origin :refs/tags/<tag>; git push origin refs/tags/<tag>`；推完用 `gh api "repos/k6cc/stash-jav-tools/actions/runs?head_sha=<sha>"` 看 `total_count` 不为 0，再进第 6 步验证
 - Windows：git 提示 LF→CRLF 属正常，不影响内容；commit 用 `-m "..."`、命令链用 `;`（勿用 `&&`/`||`，PowerShell 5.1 不支持）；**受限沙箱环境下 `git push` 可能因 schannel TLS 握手失败被拦**（`fatal: unable to access ... schannel: failed to receive handshake`）——push/tag 推送需在沙箱外执行，commit/add 等本地操作不受影响
 - **新插件首次发布**（仓库中无其发布条目时）另需 release.yml 白名单 + stash-plugins 占位符两步，见 `docs/reference/new-plugin-release.md`
 
@@ -120,7 +121,7 @@ return max(LO, min(HI, v))
 - **新插件首次发布前**：读 `docs/reference/new-plugin-release.md`（release.yml 白名单 + stash-plugins 占位符）。
 - **做主题适配 / 排查「这个色不跟主题」前**：读 `docs/reference/theme-follow.md`（`--sx-*` 三层结构、采样与派生规则、与主题 `!important` 抢样式的做法）。
 - **动导航栏入口、未读角标或未读口径前**：读 `docs/reference/nav-badge.md`（两条数据路、缓存键与口径版本、跨树事件、`<b>` + `data-n` 与 `data-nav` 的成因）。
-- **给纯后台插件加日志或加预检任务前**：读 `docs/reference/background-plugin-logging-and-preview.md`（钩子静默 + worker 静默窗口汇总、`runPluginOperation` 写日志页、上报失败补发、异常中断告警；预检的只读硬约束、全量/采样分流、`would …` 措辞与验证脚本）。
+- **给纯后台插件加日志或加预检任务前**：读 `docs/reference/background-plugin-logging-and-preview.md`（钩子静默 + worker 静默窗口汇总、合并窗口按任务类型分（场景 10 秒 / 演员 5 秒，别按缓冲条数判）、`runPluginOperation` 写日志页、上报失败补发、异常中断告警；预检的只读硬约束、全量/采样分流、`would …` 措辞与验证脚本）。
 
 ## 测试工具集（stash-testkit/）
 

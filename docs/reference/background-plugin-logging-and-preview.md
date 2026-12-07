@@ -1,7 +1,7 @@
 # 纯后台插件：钩子日志与预检规范
 
 > **读这文件的时机**：写/改一个 `interface: raw`（无页面注入）的纯后台插件，需要把「钩子收到事件 / 后台任务跑完 / 哪里出错」显示到 Stash 的 **Settings → Logs**，或者要给一个会批量写库的任务加「先看一眼会改什么」的预检任务时。发版流程不适用。
-> **现在还有效吗**：有效（日志部分 2026-12-05 定，来自 JavShotsAuto；预检部分 2026-12-07 定，来自 sceneTranslateAuto 与 ImageMetaSync / tagMergeAuto / studioToolsAuto / javstashAutofill+ / JavShotsAuto 五个任务的实现）。
+> **现在还有效吗**：有效（日志部分 2026-12-05 定，来自 JavShotsAuto；合并窗口一节 2026-12-07 定，来自 javstashAutofill+ 与 sceneGallerySync；预检部分 2026-12-07 定，来自 sceneTranslateAuto 与 ImageMetaSync / tagMergeAuto / studioToolsAuto / javstashAutofill+ / JavShotsAuto 五个任务的实现）。
 
 ## 一、要解决的问题
 
@@ -20,7 +20,7 @@
 |---|---|---|
 | 1. 钩子正常路径静默 | 钩子只做「入队 + 派生 worker」，不打日志 | 钩子进程活不过几百毫秒，它说不清这一轮结果 |
 | 2. 钩子异常必须当场说 | 入队失败、worker 派生失败 → 立刻写一行 | 这种失败没有 worker 会替它说话，漏掉就永远查不到 |
-| 3. worker 收尾汇总一行 | worker 把队列 drain 空后**再等一个静默窗口**（建议 10 秒）复查，没有新事件才收尾，输出一行：事件数、id（最多 5 个）、结果统计、耗时 | 天然把「一波钩子」合成一条，不需要定时器，也不需要常驻计时进程 |
+| 3. worker 收尾汇总一行 | worker 把队列 drain 空后**再等一个静默窗口**（按任务类型取，见第六节）复查，没有新事件才收尾，输出一行：事件数、id（最多 5 个）、结果统计、耗时 | 天然把「一波钩子」合成一条，不需要定时器，也不需要常驻计时进程 |
 | 4. 失败逐条，但要限量 | 汇总行之后最多再写 3 条原因，超出的写 `+N more, see worker.log` | 用户看日志页就能定位；不把页面刷爆 |
 
 ## 三、把行写进日志页的唯一正确姿势
@@ -56,7 +56,35 @@ worker 判断「队列空 → 准备退出」与「新钩子刚好入队」之�
 1. worker 在静默窗口结束后再 drain 一次，有东西就继续干（这也是聚合能成立的前提）。
 2. 抢不到锁的新 worker 不要立刻 return：短暂重试几次（约 3 秒），覆盖「老 worker 刚释放锁」的瞬间。
 
-## 六、反例
+## 六、合并窗口：按任务类型分窗口，不要按缓冲条数
+
+钩子派生 worker 的插件，一批事件会派出 N 个 worker，各自在几秒内先后写结果。判断「这一波结束了没有」只有一条靠得住的依据：**这一类任务最近一条结果距今多久**。
+
+| 任务类型 | 窗口 | 为什么 |
+|---|---|---|
+| 场景（扫描入库派生，天然成批） | 10 秒 | 一次 20 部会在十几秒内陆续到齐，窗口短了合不上 |
+| 演员（手动新建，通常只有一条） | 5 秒 | 单条任务不该被批量窗口拖住，但 3 秒太紧：导入时演员是几秒一个陆续建出来的，窗口过短会把一波拆成两行；5 秒对单条只多等 2 秒，感知不到 |
+
+落地要点：
+
+1. 缓冲每行带 `kind` 与时间戳，窗口按 `kind` 查表，缺省 10 秒。
+2. 一轮可以只发一部分：到期的 `kind` 发出去，没到期的**追加回缓冲**继续等；不要整文件清空，也不要因为有一条没到期就整批延后。
+3. 硬上限（建议 60 秒）防止长批量一直不发声；从「抢到锁」开始算，不是从「第一条入缓冲」算。
+4. 单条结果发原文；≥2 条发一行 `scene 3 / performer 1: filled 3, merged 1` + 最多 3 条明细（失败优先），其余指向 `.log`。
+5. 锁用 `O_CREAT | O_EXCL`，内容写 `pid 时间戳`，超过 120 秒视为硬杀残留可以抢；只有持锁的进程能取走缓冲。
+
+反例（都试过，都失效）：
+
+| 反例 | 为什么不行 |
+|---|---|
+| 「缓冲里已有 ≥2 条才等」 | 批量的结果不是同时到，是隔几秒到一条；每个 worker 追加时缓冲里通常只有它自己，判据恒假，等于没有窗口 |
+| 所有类型共用一个长窗口 | 手动新建一个演员也要等很久才出结果，单条任务被批量拖累 |
+| 窗口比钩子自身的延迟还长 | 用户看到结果的时间 = 钩子延迟 + 窗口；场景本来就要等 20 秒 NFO，再叠 20 秒窗口就像卡死 |
+| 每类任务各起常驻计时进程 | 纯后台插件不做常驻进程，重启即失效 |
+
+适用判断：只有「**钩子派生独立进程、每个进程各报各的**」这一类需要缓冲 + flusher。结果本来就在单例 worker 里产生的（队列 + 单例 worker + 静默窗口），直接汇总即可，不要再加一层。
+
+## 七、反例
 
 | 反例 | 问题 |
 |---|---|
@@ -66,7 +94,7 @@ worker 判断「队列空 → 准备退出」与「新钩子刚好入队」之�
 | 只在 worker.log 留痕 | 用户不登服务器就永远看不到；日志页是唯一的「前台」 |
 | 用 state.json 记录「已提醒过」 | 钩子与 worker 并发写同一文件，可能丢状态条目 |
 
-## 七、怎么验证（不看 UI）
+## 八、怎么验证（不看 UI）
 
 Stash 的 GraphQL 直接暴露日志环形缓冲，`logs { time level message }` 就能读到日志页的同一批行，插件行带 `[Plugin / <插件名>]` 前缀：
 
@@ -79,11 +107,13 @@ python stash-testkit/log_tail.py --grep JavShotsAuto --wait "scene\(s\) queued" 
 - 环形缓冲（约 30 行）会挤掉旧行，跑完立刻查；进程重启即清空。
 - 行首的 `时间 + [Plugin / 名]` 由 Stash 加，插件正文里不要再写一遍。
 
-## 八、落地样本
+## 九、落地样本
 
 `JavShotsAuto`：`config.DRAIN_GRACE_SECONDS`（静默窗口）、`run_worker()`（grace + 汇总）、`server_log()` / `flush_pending_reports()`（上报与补发）、`warn_abnormal_run()`（异常中断告警）、`log.ServerLine()`（纯文本行格式）；实测口径见 `stash-testkit/tests/JavShotsAuto/NOTES.md`。
 
-## 九、自查清单
+`javstashAutofill+` / `sceneGallerySync`（钩子派生 worker 各自上报，需要缓冲 + flusher）：`report_buffer.jsonl` + `_split_ready` / `flush_report_buffer`（按 `kind` 查窗口，场景 10 秒、演员 5 秒；只发到期的那一类，未到期的回写缓冲）+ `report_flush.lock`（TTL 120 秒）+ `report_pending.jsonl`（补发）；口径见各自 README 的「日志」节。
+
+## 十、自查清单
 
 - [ ] yml 有 `errLog: info`
 - [ ] 正常钩子不打日志；入队 / 派生失败当场打一行
@@ -93,14 +123,15 @@ python stash-testkit/log_tail.py --grep JavShotsAuto --wait "scene\(s\) queued" 
 - [ ] 上报失败有重试 + pending 补发
 - [ ] `run.start` / `run.end` 齐备，异常中断能在下一次事件时被报出来
 - [ ] 静默窗口内有新事件会继续处理，不丢队列
+- [ ] 窗口按任务类型分开；只发到期的那一类，未到期的留在缓冲，单条任务不被批量窗口拖慢
 
 ---
 
 # 第二部分：预检（Preview）规范
 
-适用：插件有一个「批量写库」的任务（改字段、合并 tag、建图库、下载文件），要提供「点之前先看会改什么」的只读预演。第一部分（一～九节）的日志口径在预检里照用，本节只写差异。
+适用：插件有一个「批量写库」的任务（改字段、合并 tag、建图库、下载文件），要提供「点之前先看会改什么」的只读预演。第一部分（一～十节）的日志口径在预检里照用，本节只写差异。
 
-## 十、预检的六条硬规则
+## 十一、预检的六条硬规则
 
 | 规则 | 做法 | 为什么 |
 |---|---|---|
@@ -111,7 +142,7 @@ python stash-testkit/log_tail.py --grep JavShotsAuto --wait "scene\(s\) queued" 
 | 5. 页面只留一行汇总 + ≤5 条样例 | 汇总写总量与分原因计数；样例行 `gallery 42 'T': 9 image(s) -> title,code,tags`；逐条明细进插件自己的 `.log`；长任务进度按 10% 台阶出，别按每 50 条 | 日志页是约 30 行环形缓冲，预检刷屏会把真正的失败挤掉（见第一部分四～五节的同类问题） |
 | 6. 样本必须自我说明 | 有 `sample` 的任务收尾补一句「sampled N of M，样本不代表全库成功率」 | 失败集中在意料之外的地方（哈希不匹配、源无条目、演员数 ≠1），只展示成功样本会把风险藏起来 |
 
-## 十一、两段式预检的落地形状
+## 十二、两段式预检的落地形状
 
 ```
 Preview: 512 studios, 300 already have 'javstash' id, 212 candidate(s) | 2 source(s) -> about 424 scrape(s)
@@ -124,7 +155,7 @@ Preview: sampled 5 of 212 candidate(s); sample result is not a success rate for 
 - 第二段（样本）走正式管线但 `dry=True`，逐条打印 `would …`；命中样本给字段名，不打印整段译文/整块 JSON。
 - 样本量建议 3–5，硬上限 20；每条之间保留正式任务的限速 sleep，别让预检变成打源站。
 
-## 十二、预检里怎么做「只算不写」
+## 十三、预检里怎么做「只算不写」
 
 三种通行改法，选一种，不要各写一套：
 
@@ -136,7 +167,7 @@ Preview: sampled 5 of 212 candidate(s); sample result is not a success rate for 
 
 静音：预检期间把「逐条跳过/逐源失败」这类明细日志关掉（正式任务照旧打），只留汇总与样例行，否则几百条 skip 会把页面刷满。
 
-## 十三、反例
+## 十四、反例
 
 | 反例 | 问题 |
 |---|---|
@@ -147,7 +178,7 @@ Preview: sampled 5 of 212 candidate(s); sample result is not a success rate for 
 | 预检把整段译文或整块 JSON 打到日志页 | 30 行环形被一条长行吃掉，且可能带出不该公开的文本 |
 | 预检不加 `sample` 上限 | 用户填 500，等于把正式任务跑了一遍还不写结果 |
 
-## 十四、怎么验证（不用实例）
+## 十五、怎么验证（不用实例）
 
 打桩跑一遍，断言三件事：写调用 0 次、样例行 ≤5、汇总字段齐全。模板脚本：`stash-testkit/preview_dryrun.py`（覆盖 ImageMetaSync / tagMergeAuto / studioToolsAuto / javstashAutofill+ / JavShotsAuto 五个预检任务）。
 
@@ -159,7 +190,7 @@ python stash-testkit/preview_dryrun.py --plugin ImageMetaSync
 - 每个插件段都用假 gql 记录 query/mutation；`preview_dryrun.py` 会在断言失败时打印实际调用，便于定位漏改的 mutation。
 - 改完预检必须回归正式任务：同一函数默认 `dry=False`，真实写入行为、进度行、汇总文案都要与改动前一致（ImageMetaSync 的 wet 路径就会断言「3 张图照写」）。
 
-## 十五、预检自查清单
+## 十六、预检自查清单
 
 - [ ] 任务名 `<原动作> (Preview)`，mode `<原 mode>_preview`，yml description 英文一句话说明「只读、看什么」
 - [ ] 全程零 mutation、零建实体、零下载、零入队、零 state 写入

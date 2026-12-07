@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-JavShotsAuto v1.0.4 — 给 JAV 场景自动补剧照、封面与合集，并建库关联。
+JavShotsAuto v1.0.5 — 给 JAV 场景自动补剧照、封面与合集，并建库关联。
 
 链路：番号 → r18.dev 详情（剧照清单 + 封面 URL + series_id）→ 下载剧照到 extrafanart/、
       下载封面（竖版 <base>-poster.jpg、横版 <base>-fanart.jpg）→ 增量扫描 → 确认图片已入库 →
@@ -249,6 +249,9 @@ class JavShotsAuto:
             self.warn_abnormal_run()
             return self.run_task_batch()
 
+        if mode in ("batch_preview", "scan_all_preview"):
+            return self.run_task_batch_preview()
+
         if mode == "scene":
             self.warn_abnormal_run()
             return self.run_task_scene()
@@ -283,21 +286,9 @@ class JavShotsAuto:
         log.LogInfo("worker runs outside the job queue; see %s for live output"
                     % os.path.basename(WORKER_LOG))
 
-    def run_task_batch(self):
-        pairs = self._stash.scenes_without_gallery()
-        if not pairs:
-            log.LogInfo("batch: every scene already has a gallery")
-            return
-
-        def has_folder(item):
-            return os.path.isdir(os.path.join(os.path.dirname(item[1]), self.folder_name))
-
-        total = len(pairs)
-        ready = sum(1 for it in pairs if has_folder(it))
-        log.LogInfo("batch: %d scene(s) without gallery, %d already have %s"
-                    % (total, ready, self.folder_name))
-
-        self.load_state()
+    def _batch_scan(self, pairs, cap=0):
+        """按状态缓存筛出这一轮能处理的场景，返回 ([(sid, 图是否已在 extrafanart)], skipped)。
+        预览与正式任务共用同一套规则，避免两处漂移；cap>0 时保持「扫到上限就停」的原行为。"""
         picked = []
         skipped = {}
         for sid, path, has_cast in pairs:
@@ -320,9 +311,55 @@ class JavShotsAuto:
             elif status and status not in (ST_DONE, ST_SHOTS_ONLY):
                 skipped[status] = skipped.get(status, 0) + 1
                 continue
-            picked.append(sid)
-            if self.batch_size and len(picked) >= self.batch_size:
+            picked.append((sid, os.path.isdir(os.path.join(scene_dir, self.folder_name))))
+            if cap and len(picked) >= cap:
                 break
+        return picked, skipped
+
+    def run_task_batch_preview(self):
+        """预检：只数缺口，不下载、不入队、不写 state。"""
+        pairs = self._stash.scenes_without_gallery()
+        if not pairs:
+            log.LogInfo("preview: every scene already has a gallery")
+            return {"preview": True, "scenes": 0}
+        self.load_state()
+        cands, skipped = self._batch_scan(pairs)
+        ready = sum(1 for _sid, has_folder in cands if has_folder)
+        need = len(cands) - ready
+        log.LogInfo("Preview: %d scene(s) without gallery | %d already have %s (link only), "
+                    "%d would download | skipped %s"
+                    % (len(pairs), ready, self.folder_name, need,
+                       ", ".join("%s=%d" % kv for kv in sorted(skipped.items())) or "none"))
+        cap = self.batch_size or 0
+        if cap and cands:
+            log.LogInfo("Preview: one run handles at most %d scene(s), so %d run(s) to cover %d"
+                        % (cap, (len(cands) + cap - 1) // cap, len(cands)))
+        last = (self._state or {}).get("last_run") or {}
+        if last.get("at"):
+            log.LogInfo("Preview: last real run %s, processed=%s"
+                        % (time.strftime("%Y-%m-%d %H:%M", time.localtime(float(last["at"]))),
+                           last.get("processed", 0)))
+        log.LogInfo("Preview: nothing downloaded, nothing queued")
+        return {"preview": True, "scenes": len(pairs), "eligible": len(cands),
+                "folder_ready": ready, "would_download": need, "skipped": skipped}
+
+    def run_task_batch(self):
+        pairs = self._stash.scenes_without_gallery()
+        if not pairs:
+            log.LogInfo("batch: every scene already has a gallery")
+            return
+
+        def has_folder(item):
+            return os.path.isdir(os.path.join(os.path.dirname(item[1]), self.folder_name))
+
+        total = len(pairs)
+        ready = sum(1 for it in pairs if has_folder(it))
+        log.LogInfo("batch: %d scene(s) without gallery, %d already have %s"
+                    % (total, ready, self.folder_name))
+
+        self.load_state()
+        cands, skipped = self._batch_scan(pairs, self.batch_size or 0)
+        picked = [sid for sid, _ready in cands]
 
         if not picked:
             log.LogInfo("batch: nothing eligible (%s)"

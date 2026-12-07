@@ -1,6 +1,6 @@
 name: JavShotsAuto
 description: Downloads screenshots for JAV scenes into extrafanart/, saves portrait and landscape jackets next to the file, scans them into Stash, then links a gallery and the series group. Requires Python 3.
-version: 1.0.4
+version: 1.0.5
 url: https://discourse.stashapp.cc/t/javshotsauto/22749
 errLog: info
 exec:
@@ -72,3 +72,7 @@ tasks:
     description: "Fill screenshots, poster, gallery and series group for scenes without a gallery. Resumable; one run handles at most Scenes per run."
     defaultArgs:
       mode: batch
+  - name: "Backfill Scene Shots (Preview)"
+    description: "Dry run: counts scenes without a gallery, splitting them into screenshots already on disk (link only) and would download. Downloads nothing and queues nothing."
+    defaultArgs:
+      mode: batch_preview

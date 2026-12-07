@@ -1,6 +1,6 @@
 # JavShotsAuto
 
-> v1.0.4：横版封面裁切改为贴右边缘按竖版比例取宽，剥掉中间中脊（2184 切出 1032×1468，与源站竖版同尺寸）；等演员的场景在演员落定后自动补建图库；封面按尺寸自动升级成大图；失败场景最多重试 3 次，批量可开 `Retry failed scenes` 重排；钩子日志队列静默 10 秒汇总，纯后台
+> v1.0.5：任务页新增「Backfill Scene Shots (Preview)」预检——只数缺口：多少场景没图库、其中剧照已落盘（只需建库关联）与需下载各多少，并按 Scenes per run 估算要跑几轮；不下载、不入队、不写 state
 
 Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给**有文件但缺剧照、缺图库、缺封面/合集**的 JAV 场景补齐三样东西 —— 番号 → r18.dev 详情 → 剧照下载到场景同目录 `extrafanart/`、竖版封面落到 `<场景文件>-poster.jpg`、横版封面落到 `<场景文件>-fanart.jpg` → 增量扫描入库 → 建库并关联场景（剧照 + 两版封面都进库，封面用竖版）→ 按 Series 建/复用合集 Group 并关联场景（front 竖版、back 横版）。图库由本插件自建，图片元数据交给 [ImageMetaSync](../ImageMetaSync/README.md) 接管。
 
@@ -45,6 +45,7 @@ Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给
 |---|---|---|
 | 钩子 `Scene.Create.Post` / `Scene.Update.Post` | 场景新建或更新 | 缺剧照/缺封面/缺图库/缺合集的场景进入队列，后台补齐；四样都齐的场景直接跳过。钩子本身不打日志，结果由 worker 收尾时汇总成一行写进 **Settings → Logs**（见「核心机制 · 日志」） |
 | 任务「Backfill Scene Shots」 | 任务列表页手动 | 列出所有没有图库的场景，最多 `Scenes per run` 个入队；队列处理完再点一次即可继续 |
+| 任务「Backfill Scene Shots (Preview)」 | 任务列表页手动 | 预检：只数缺口——多少场景没图库、其中多少剧照已落盘（只需建库关联）、多少需要下载，按状态缓存跳过的也一并计数；不下载、不入队、不写 state |
 
 ## 核心机制
 
@@ -64,7 +65,7 @@ Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给
 - **只补「建库这一趟」**：已经有图库的场景一律跳过 —— 封面与合集不会回头补到老库上（老库格式杂、回退分支太多，明确不做回填）。存量的「无图库」场景靠任务页批量跑一次即可：批量只挑状态库里没记录过的场景（外加「有演员的 deferred」），试过的不再重跑；网络/索引失败留给下一次场景更新的钩子去重试，最多 3 次，超过就转永久跳过，需要重来可以删 `.jsa_state/state.json` 或打开 `Retry failed scenes`
 - **横版封面的缺货**：素人向等片子源上只有竖版，拿不到横版就只落竖版并记进状态文件（`no_landscape`），以后不再为横版重查 r18、也不再探 CDN；这类场景的合集只挂 `front_image`，不会挂 404
 - **进度播报**：worker 是 detached 进程，自己的 stdout 进不了 Stash，所以每 `Progress every N scenes` 个场景就调一次 `runPluginOperation`，让 Stash 临时拉起本插件的 `report` 模式（不建作业记录），由它往 stderr 吐一行 `JavShotsAuto: 40/200 done (…)`，落进 **Settings → Logs**
-- **日志（钩子不刷屏、结果不丢）**：钩子正常时一声不吭；worker 把队列处理完后再等 10 秒复查，没有新事件才收尾，写一行 `JavShotsAuto: 3 scene(s) queued (532, 534, 535) -> done=2, skip_has_gallery=1, 12s`；失败原因最多再跟 3 条（其余指向 `worker.log`）。入队失败、worker 派生失败当场就写一行；上一轮 worker 被 kill / 容器重启（有 `run.start` 没 `run.end`、且单实例锁能抢到）时，下一次钩子先报 `previous run ended abnormally at …`。日志页写失败会重试一次，仍失败就排队到 `.jsa_state/report_pending.jsonl`，下次运行补发并标 `(delayed)`。规范见 `docs/reference/background-plugin-hook-logging.md`
+- **日志（钩子不刷屏、结果不丢）**：钩子正常时一声不吭；worker 把队列处理完后再等 10 秒复查，没有新事件才收尾，写一行 `JavShotsAuto: 3 scene(s) queued (532, 534, 535) -> done=2, skip_has_gallery=1, 12s`；失败原因最多再跟 3 条（其余指向 `worker.log`）。入队失败、worker 派生失败当场就写一行；上一轮 worker 被 kill / 容器重启（有 `run.start` 没 `run.end`、且单实例锁能抢到）时，下一次钩子先报 `previous run ended abnormally at …`。日志页写失败会重试一次，仍失败就排队到 `.jsa_state/report_pending.jsonl`，下次运行补发并标 `(delayed)`。规范见 `docs/reference/background-plugin-logging-and-preview.md`
 - **状态**：全部落插件目录 `.jsa_state/`，不写 `custom_fields`（写场景字段会再触发 `Scene.Update.Post`，钩子会自己套自己）
 
 ## 后台进程

@@ -44,10 +44,236 @@ def pending_merge(scene):
     return to
 
 
+# ---------- 日志页上报：结果缓冲 + 静默窗口 ----------
+# 一次扫描入库会派生几十个后台进程，一个场景一行会把日志页（约 30 行环形缓冲）
+# 冲干净，真正的失败也跟着被挤掉。每个进程把结果追加进缓冲，最后一个进程等这一批
+# 静默后合并成一行汇总上报。
+STATE_DIR = os.path.join(_PLUGIN_DIR, ".sgs_pending")
+REPORT_QUIET_SECONDS = 10
+REPORT_MAX_WAIT = 60
+REPORT_LOCK_TTL = 120
+REPORT_DETAIL_LOG = ".sgs_pending/scene_gallery_sync.log"
+
+
+def _report_buffer_file():
+    return os.path.join(STATE_DIR, "report_buffer.jsonl")
+
+
+def _report_lock_file():
+    return os.path.join(STATE_DIR, "report_flush.lock")
+
+
+def _pending_report_file():
+    return os.path.join(STATE_DIR, "report_pending.jsonl")
+
+
+def _send_report(stash, text):
+    """一行进日志页；失败重试一次，仍失败就落 pending，下一次后台进程补发。
+
+    后台进程被 Stash 拉起时 stderr 进了 .sgs_pending/<id>.log，日志页收不到，
+    所以统一走 runPluginOperation(mode=report) 让 Stash 再拉起一次自己。"""
+    if not text:
+        return
+    for attempt in range(2):
+        try:
+            stash.run_plugin_operation("sceneGallerySync", {"mode": "report", "text": text})
+            return
+        except Exception as e:
+            log.LogWarning(f"report to log page failed (attempt {attempt + 1}/2): {repr(e)}")
+            time.sleep(2)
+    _append_pending_report(text)
+
+
+def _append_pending_report(text):
+    path = _pending_report_file()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": int(time.time()), "text": text}, ensure_ascii=False) + "\n")
+    except Exception as e:
+        log.LogWarning(f"pending report write failed: {repr(e)}")
+
+
+def _take_pending_reports():
+    path = _pending_report_file()
+    taken = path + ".flush"
+    try:
+        os.rename(path, taken)
+    except OSError:
+        return []
+    rows = []
+    try:
+        with open(taken, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rows.append((json.loads(line) or {}).get("text"))
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    try:
+        os.unlink(taken)
+    except OSError:
+        pass
+    return [r for r in rows if r]
+
+
+def flush_pending_reports(stash):
+    """补发上一次没送进日志页的行。后台进程开头调用一次。"""
+    for text in _take_pending_reports():
+        _send_report(stash, "(delayed) " + text)
+
+
+def _read_report_buffer(path):
+    rows = []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    return rows
+
+
+def _take_report_buffer():
+    path = _report_buffer_file()
+    taken = path + ".flush"
+    try:
+        if os.path.exists(taken):
+            os.unlink(taken)
+        os.rename(path, taken)
+    except OSError:
+        return []
+    rows = _read_report_buffer(taken)
+    try:
+        os.unlink(taken)
+    except OSError:
+        pass
+    return rows
+
+
+def _acquire_report_lock():
+    path = _report_lock_file()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    except OSError:
+        return False
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, ("%d %d" % (os.getpid(), int(time.time()))).encode())
+            os.close(fd)
+            return True
+        except FileExistsError:
+            try:
+                stamp = int(open(path, "r", encoding="utf-8").read().split()[1])
+            except Exception:
+                stamp = 0
+            if time.time() - stamp > REPORT_LOCK_TTL:  # 残留锁（进程被硬杀）
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+                continue
+            return False
+        except OSError as e:
+            log.LogWarning(f"report lock failed: {repr(e)}")
+            return False
+    return False
+
+
+def _release_report_lock():
+    try:
+        os.unlink(_report_lock_file())
+    except OSError:
+        pass
+
+
+def _summarize_report_rows(rows):
+    """一条结果照原文发；一批结果发一行汇总 + 最多 3 条明细。"""
+    if len(rows) == 1:
+        return [rows[0].get("text") or ""]
+    kinds = {}
+    counts = {}
+    for r in rows:
+        kind = r.get("kind") or "?"
+        ok = r.get("ok") or "?"
+        kinds[kind] = kinds.get(kind, 0) + 1
+        counts[(kind, ok)] = counts.get((kind, ok), 0) + 1
+    head = " / ".join("%s %d" % (k, n) for k, n in sorted(kinds.items()))
+    parts = ", ".join("%s %d" % (ok, n) for (_kind, ok), n
+                      in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+    lines = ["%s: %s" % (head, parts)]
+    rank = {"failed": 0, "appended": 1, "created": 2}
+    shown = 0
+    for r in sorted(rows, key=lambda r: rank.get(r.get("ok"), 3)):
+        text = (r.get("text") or "").strip()
+        if not text:
+            continue
+        if shown >= 3:
+            break
+        lines.append(text if len(text) <= 160 else text[:157] + "...")
+        shown += 1
+    rest = len(rows) - shown
+    if rest > 0:
+        lines.append("%d more in %s" % (rest, REPORT_DETAIL_LOG))
+    return lines
+
+
+def report_result(stash, kind, ok, text):
+    """记一条结果；最后离开的这个进程负责把这一批合成一行。"""
+    if not text:
+        return
+    path = _report_buffer_file()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": int(time.time()), "kind": kind, "ok": ok,
+                                "text": text}, ensure_ascii=False) + "\n")
+    except Exception as e:
+        log.LogWarning(f"report buffer write failed: {repr(e)}")
+        _send_report(stash, text)  # 缓冲写不进就别丢这一条
+        return
+    flush_report_buffer(stash)
+
+
+def flush_report_buffer(stash):
+    """这一批静默满 REPORT_QUIET_SECONDS（或已等满 60 秒）就合并上报。"""
+    if not _acquire_report_lock():
+        return
+    try:
+        started = time.time()
+        while True:
+            rows = _read_report_buffer(_report_buffer_file())
+            if not rows:
+                return
+            if time.time() - float(rows[-1].get("t") or 0) < REPORT_QUIET_SECONDS \
+                    and time.time() - started < REPORT_MAX_WAIT:
+                time.sleep(1)
+                continue
+            rows = _take_report_buffer()
+            if not rows:
+                return
+            for line in _summarize_report_rows(rows):
+                if line:
+                    _send_report(stash, line)
+    finally:
+        _release_report_lock()
+
+
 class SceneGallerySync:
 
     MULTIPART_RE = re.compile(r'[-_](?:(?:cd|disc|part|pt)\d+|[a-z])$', re.IGNORECASE)
-    PENDING_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".sgs_pending")
+    PENDING_DIR = STATE_DIR
 
     def __init__(self, stash):
         self._stash = stash
@@ -181,17 +407,8 @@ class SceneGallerySync:
         finally:
             log_fh.close()
 
-    def __report(self, text):
-        """后台进程往日志页写一行；失败只记本地日志，不重试刷屏。"""
-        try:
-            self._stash.run_plugin_operation("sceneGallerySync", {"mode": "report", "text": text})
-            return True
-        except Exception as e:
-            log.LogWarning(f"report to log page failed: {repr(e)}")
-            return False
-
-
     def __run_background(self, scene_id):
+        flush_pending_reports(self._stash)
 
         sleep_time = 3
         for attempt in range(12):
@@ -211,9 +428,11 @@ class SceneGallerySync:
         skip_reasons = ("No extrafanart folder", "No images in extrafanart folder",
                         "Extrafanart images not indexed in Stash")
         if result and result not in skip_reasons:
-            self.__report(f"scene {scene_id} gallery sync failed: {result}")
+            report_result(self._stash, "scene", "failed",
+                          f"scene {scene_id} gallery sync failed: {result}")
         elif action.get("kind") == "created":
-            self.__report(f"scene {scene_id} -> gallery {action.get('gid')} created "
+            report_result(self._stash, "scene", "created",
+                          f"scene {scene_id} -> gallery {action.get('gid')} created "
                           f"({action.get('images')} image(s), title={action.get('title')})")
         elif action.get("kind") == "appended":
             parts = []
@@ -222,7 +441,8 @@ class SceneGallerySync:
             if action.get("linked"):
                 parts.append("linked scene")
             if parts:
-                self.__report(f"scene {scene_id} -> gallery {action.get('gid')} "
+                report_result(self._stash, "scene", "appended",
+                              f"scene {scene_id} -> gallery {action.get('gid')} "
                               f"{', '.join(parts)}")
 
     def __get_base_filename(self, scene_filename):

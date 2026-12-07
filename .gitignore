@@ -19,6 +19,7 @@ auto_state/
 .jsa_state/
 .tgm_state/
 .ims_pending/
+.sgs_pending/
 
 # 备份/临时文件
 *_original.js

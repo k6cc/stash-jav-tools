@@ -121,6 +121,7 @@ return max(LO, min(HI, v))
 - **新插件首次发布前**：读 `docs/reference/new-plugin-release.md`（release.yml 白名单 + stash-plugins 占位符）。
 - **做主题适配 / 排查「这个色不跟主题」前**：读 `docs/reference/theme-follow.md`（`--sx-*` 三层结构、采样与派生规则、与主题 `!important` 抢样式的做法）。
 - **动导航栏入口、未读角标或未读口径前**：读 `docs/reference/nav-badge.md`（两条数据路、缓存键与口径版本、跨树事件、`<b>` + `data-n` 与 `data-nav` 的成因）。
+- **不许动「源」的定义**（用户 2026-12-08 锁定）：yml `preferredBox` 管演员页/工作室页的发现 tab，并只作为发现页首次打开（`prefs.source` 为空）时的默认源；发现页源下拉 `prefs.source` 管发现页查询。顺序都是 `prefs.source` → `preferredBox` → 第一个源。**一律按域名（endpoint）比**：`prefs.source` 全等、`preferredBox` 子串；box 名只用于下拉展示，不参与匹配。别再合并两处口径、别再加名字匹配、别把角标改成「匹配不上就换源」。
 - **给纯后台插件加日志或加预检任务前**：读 `docs/reference/background-plugin-logging-and-preview.md`（钩子静默 + worker 静默窗口汇总、合并窗口按任务类型分（场景 10 秒 / 演员 5 秒，别按缓冲条数判）、`runPluginOperation` 写日志页、上报失败补发、异常中断告警；预检的只读硬约束、全量/采样分流、`would …` 措辞与验证脚本）。
 
 ## 测试工具集（stash-testkit/）

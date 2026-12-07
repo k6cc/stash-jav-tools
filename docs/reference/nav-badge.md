@@ -32,6 +32,26 @@
 6. 轮询侧的本地拥有/链接过滤靠页面写的 `SSD:dp:<host>:owned.v1`、`linked.v1`；**任一份缺失就不过滤**（宁可多报，不能把角标压成 0）。
 7. `SSD:dp:notify === "0"`（静音）时轮询直接返回 0 且不写缓存，角标隐藏。
 
+### 🔒 源的口径（锁定，用户 2026-12-08 明确「以后绝对不碰」）
+
+这两件事已经调好，别再「统一」、别再改匹配规则：
+
+| 谁 | 管什么 |
+|---|---|
+| yml `preferredBox` | **演员页 / 工作室页的发现 tab**；另外作为**发现页首次打开**（`prefs.source` 还没值）时的默认源 |
+| 发现页源下拉（`prefs.source`） | **发现页的查询源**；用户选过之后一律以它为准 |
+
+- 发现页侧：`resolveSource()` 的顺序固定为 `prefs.source` → `yml.preferredBox` → `boxes[0]`（第一个源只兜「yml 也没填」这一种）。
+- **一律按域名（endpoint）比，不看 box 名**：`prefs.source` 存的是 endpoint，全等比；`yml.preferredBox` 存的是域名片段（`javstash.org`），按 endpoint **子串**比 —— 和演员/工作室 tab 同一套。box 名只用于发现页下拉展示（`brandNameForEndpoint` 映射，没有映射就显示 box 名）。
+- 轮询侧：`prefs.source` 有值就只认它，匹配不上（换实例 / 删源）→ **不发请求、不写 `poll.v1`、角标保持**；`prefs.source` 为空时才看 `preferredBox`，还没有就用 `boxes[0]`。不回退查全部 box，也不用别的源顶替。
+- `prefs.source` 会走 `SHARED_PREF_KEYS` 同步到 `meta-prefs.json`（服务器为准），所以它不是「本机随手写的小状态」。
+- **两个下拉（工具栏 / 设置面板）显示品牌名，写入的一定是 endpoint**；用户随便改 box 名不影响选源与查询。`prefs.source` 只有这两个写入点（外加服务器 `meta-prefs.json` 的镜像同步）。
+- **不做名字迁移**：老版本工具栏曾把 box 名写进 `prefs.source`（如 `javastash`），这种值现在按「源不存在」处理 —— 轮询不发请求、不写 `poll.v1`、角标保持；用户在下拉里重选一次即恢复。代码里没有任何「按名字回填」的分支。
+
+### 取数前先对一次服务器（2026-12-08）
+
+角标是用浏览器缓存跑的，但「源」和「关注名单」都可能被另一台设备改过（A 设了源 X，B 改成 Y）。所以 `dpPollFollowed()` 过了 6h 节流、真要发请求之前，先 `sharedPrefsSync()`（`meta-prefs.json`）+ `dpMetaGet("follow")`（`meta-follow.json`）各读一次并写回本地镜像，再算角标 —— 每 6 小时最多两次小请求，不是「每次开页面都读」。读失败沿用本机缓存，不把角标算成 0。
+
 ## 缓存与节流
 
 | 键 | 内容 |

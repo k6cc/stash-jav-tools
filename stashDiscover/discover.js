@@ -279,19 +279,24 @@
   }
 
 
-  // 活动数据源：localStorage 持久化值（若仍有效）→ yml preferredBox → 第一个
+  // 活动数据源：prefs.source（下拉存的 endpoint）→ yml preferredBox（域名片段，
+  // 和演员/工作室 tab 同一套 endpoint 子串）→ 第一个源。
+  // 一律按 endpoint（域名）比，**不看 box 名** —— 名字只用于下拉展示
+  // （brandNameForEndpoint，没有映射就显示 box 名）。
   function resolveSource(boxes, ymlSettings) {
     var prefs = dpPrefs();
-    var wanted = prefs.source || (ymlSettings && ymlSettings.preferredBox) || "";
+    var wanted = String(prefs.source || "").trim().toLowerCase();
     var pick = null;
     if (wanted) {
-      // endpoint 才是唯一键；name 分支服务 yml preferredBox（那里写的是域名片段）
       for (var i = 0; i < boxes.length; i++) {
-        if (boxes[i].endpoint === wanted) { pick = boxes[i]; break; }
+        if (String(boxes[i].endpoint).toLowerCase() === wanted) { pick = boxes[i]; break; }
       }
-      if (!pick) {
+    }
+    if (!pick) {
+      var frag = String((ymlSettings && ymlSettings.preferredBox) || "").trim().toLowerCase();
+      if (frag) {
         for (var j = 0; j < boxes.length; j++) {
-          if (boxes[j].name === wanted) { pick = boxes[j]; break; }
+          if (String(boxes[j].endpoint).toLowerCase().indexOf(frag) !== -1) { pick = boxes[j]; break; }
         }
       }
     }
@@ -1401,6 +1406,8 @@
     return Promise.all([SSD.getStashBoxes(), SSD.getPluginSettings()]).then(function (r) {
       var boxes = (r[0] || []).filter(function (b) { return b && b.endpoint; });
       var yml = r[1] || {};
+      // 设置面板在数据未就绪时要按 yml 回显，缓存一份
+      _dp.yml = yml;
       var src = resolveSource(boxes, yml);
       if (!src) throw { ssdKind: "no-box", message: "no stash-box configured" };
       var recentDays = dpRecentDays();
@@ -2150,6 +2157,9 @@
     tagUi: null,      // TF.newUi()：面板开合/搜索词/焦点/滚动
     tagBase: [],      // 本帧的 [{sc, ...}]，只在 render 里填
     boxes: [],        // 已配置 stash-box（数据源下拉）
+    // 最近一次读到的 yml 插件设置（resolveBase 落一份）：设置面板在数据集还没
+    // 就绪时靠它按 preferredBox 回显，避免闪成「第一个源」
+    yml: null,
     refreshing: false,
     // 本轮刷新的进度与结果（页头文案 + 模块降暗都读这三个）
     refreshKeys: [],     // 本轮要重取的数据集：四族主数据集 + 当前视图的次级榜单
@@ -8005,13 +8015,13 @@
       srcSel.appendChild(op);
     });
     var dNow = _dp.d.latest;
-    // 回显：数据就绪用实际源；未就绪（切换后重载中/失败）回显持久化选择，
-    // 避免误导性地跳回下拉第一项
-    if (dNow && dNow.source) srcSel.value = dNow.source.endpoint || dNow.source.name || "";
+    // 回显三档：数据就绪 → 实际用的源；未就绪但存着源 → 按同一套解析（含 yml
+    // preferredBox 片段）落回下拉里的那一项；都没有 → 保持第一项。
+    // 第二档用 resolveSource 是为了「存的源已被删掉」时也落在真正会用的那个源上。
+    if (dNow && dNow.source) srcSel.value = dNow.source.endpoint;
     else if (prefs.source) {
-      // 回显成下拉里的那一项（prefs.source 可能是 yml preferredBox 那种域名片段）
-      var chosen = resolveSource(_dp.boxes || [], null);
-      srcSel.value = (chosen && chosen.endpoint) || prefs.source;
+      var chosen = resolveSource(_dp.boxes || [], _dp.yml || null);
+      srcSel.value = (chosen && chosen.endpoint) || "";
     }
     srcSel.addEventListener("change", function () {
       if (!dpSetPrefs({ source: srcSel.value })) {
@@ -8925,7 +8935,9 @@
     // 数据源下拉（§4.5：仅多源时显示；与设置弹窗同一持久化值）
     if ((_dp.boxes || []).length < 2) { refs.srcWrap.innerHTML = ""; return; }
     var d = _dp.d.latest;
-    var cur = d ? d.source.name : "";
+    // value 一律用 endpoint（和设置面板同一口径）：显示的是品牌名，存的是域名，
+    // 用户怎么改 box 名都不影响选源与查询。
+    var curEp = d && d.source ? String(d.source.endpoint || "") : "";
     if (!refs.srcWrap.firstChild) {
       var sel = document.createElement("select");
       // 同 §13.4：不占文字标签，当前源名自己就是标签，补无障碍文案
@@ -8947,12 +8959,12 @@
       sel.innerHTML = "";
       _dp.boxes.forEach(function (b) {
         var op = document.createElement("option");
-        op.value = b.name;
+        op.value = b.endpoint;
         op.textContent = SSD.brandNameForEndpoint(b.endpoint, b.name);
         sel.appendChild(op);
       });
     }
-    if (sel && cur && sel.value !== cur) sel.value = cur;
+    if (sel && curEp && sel.value !== curEp) sel.value = curEp;
   }
 
   function doRefresh() {

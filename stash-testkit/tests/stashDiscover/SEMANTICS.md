@@ -306,8 +306,14 @@ Jackett 版本不输出，所以老的 `tracker` 字段恒为空串 —— 前�
 
 - 角标 = 当前数据源 + 窗口（`prefs.recentDays`，缺省 30 天）+ 关注演员的场景，按**场景×关注演员**计数；剔除预告（开关关时）、已读 `marks`、`ownedKeys` 与 `code:` 命中、未链接演员、忽略记录（`pollFollowed`）。
 - 本地快照两条键：`SSD:dp:<host>:owned.v1` = `{fetchedAt, keys:{key:1}}`、`SSD:dp:<host>:linked.v1` = `{fetchedAt, performers:[{stashId}]}`（旧版单键 `local.v1` 会被 `migrateLocalV1` 拆开并删除）。**`performers` 是数组**，`pollLocalSnap` 按元素 `p.stashId` 转映射；当成对象读会得到空集 → 所有场景被剔除、角标恒 0（2026-11-03 踩过）。
-- 每源每轮先拉 1 页 100 条；被截断且预告占名额时按需续页（上限 3 页，累计有效条数够 100 即停）。判定用的 `skipPrev` 必须在**查询前**算好，计数阶段复用同一变量，否则续页口径与计数口径会不一致。
+- **两份快照 2026-12-02 起住在 IndexedDB**（`ssdDiscoverCache` / store `cache`，payload 是 gzip 的 ArrayBuffer，写入成功后删掉 localStorage 副本）。所以 `pollLocalSnap` 必须读 IDB 并用 `DecompressionStream("gzip")` 解；只读 localStorage 会恒为 null → 「已拥有 / 未关联」两道过滤实际全关，角标只会在打开发现页时被纠正（2026-12-08 确认并修）。轮询这边**不套**页面的 TTL（owned 10min / linked 1h）：6h 一次必然过期，读旧快照仍比不过滤准。`indexedDB.open` 不带版本号，避免页面升 `IDB_VER` 后这里 `VersionError`。
+- **源的口径（🔒 2026-12-08 锁定）**：yml `preferredBox` 管演员页/工作室页的发现 tab，并作为发现页首次打开（`prefs.source` 空）时的默认源；发现页源下拉 `prefs.source` 管发现页查询。**一律按域名比**：`prefs.source` = endpoint 全等；`preferredBox` = endpoint 子串（同演员 tab）。box 名只用于下拉展示（`brandNameForEndpoint`），不参与匹配。轮询：source 有值但匹配不上 → 不发请求、不写 `poll.v1`、角标保持；source 空 → preferredBox → `boxes[0]`。
+- **轮询前先对一次服务器**（2026-12-08）：过 6h 节流、发请求之前先 `sharedPrefsSync()` + `dpMetaGet("follow")`，把别的设备改过的源和关注名单拉到本地再算 —— 每 6 小时最多两次小请求；失败沿用本机缓存。实测：本地删掉 `follow.v1` 后开 `/scenes`，轮询从服务器取回 5 位关注，角标回到 20。
+- 每源每轮最多 **5 页 × 100 条**，累计有效条数够 500 即停；`POLL_PER_PAGE=100` 是写死口径（TPDB REST 上限就是 100），要更多只加页不加条。判定用的 `skipPrev` 必须在**查询前**算好，计数阶段复用同一变量，否则续页口径与计数口径会不一致。
+- TPDB 只发 **1 次逻辑调用**：`tpdbSinceScenes` 自己从第 1 页翻到窗口边界（内部 `TPDB_MAX_PAGES_BATCH=5` 页 / 8 秒预算），且**不认调用方传的 `page`**；外层再要第 2/3 页只会把同一批重拉（2026-12-08 修）。GQL 源才是真分页。
 - 实测（2026-11-03，javstash 4 位关注，30 天窗口）：10 条 = 预告 3 + 已上映 7；开关关 → 角标 7，开 → 10。临时把 `POLL_PER_PAGE` 压到 4：关 → 5（第一页只有 1 条已上映，续页补齐），开 → 4（首页 4 条全算，不续页）。
+- 实测（2026-12-08，本地 javstash 5 位关注）：`/scenes` 只 1 条 `queryScenes`（`per_page:100`）；`recentDays=0` 时发出 page 1~5 后停在 5 页、`unread.n=478`；角标 20 与关注页「5 位关注 · 20 部未读」一致；`prefs.source` 改成不存在的值 → 0 条查询、`poll.v1` 不写、角标保持。
+- 实测（2026-12-08，源整体不通）：CDP 的 `Network.setBlockedURLs` 拦不住浏览器直连的 box 请求（仍 200），改用注入 `fetch` 包装让 box host 一律 reject —— box 侧试 2 次后放弃，`poll.v1` 仍 `lastAt:0`、`unread.v1` 的 `n` 不变，`Storage.setItem` 追踪显示这两条键**零次写入**；网络恢复后下一次刷新自动重算并写入。
 
 ## 外部插件对照（2026-10-29）
 - **tagMerge**（源码可读，同作者）：`normalize` 用 **NFKC** + 小写 + 剔分隔符 `\s·、，,。/-—_・`，比本插件的 `normalizedName`（NFC + 去空白）强，能命中全角与 `A / B` 写法；`candidateWords` + `filterTagHits` 是「本地主名/别名 ↔ 远端 name/aliases 归一化全等」的双向精确匹配，可直接搬。fill 缓存 `tgm.fillCache.v1.<endpoint>` **只存命中词**，未命中跨会话重查（能捕捉源站新增实体）。

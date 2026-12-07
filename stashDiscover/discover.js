@@ -1410,6 +1410,15 @@
       _dp.yml = yml;
       var src = resolveSource(boxes, yml);
       if (!src) throw { ssdKind: "no-box", message: "no stash-box configured" };
+      // 存着的源解析不出来（源已被删 / 老版本写进去的 box 名）→ 按 resolveSource
+      // 既有的顺序回退（yml preferredBox，其次第一个还存在的源），并把**实际使用
+      // 的这个源**记回去：后台轮询才不会一直按「源不存在」整轮跳过、角标永久冻住。
+      // prefs.source 为空（从没选过）时不动，仍交给 yml / 第一个源决定。
+      // 不读名字、不做猜测；写回走 dpSetPrefs，本地 + meta-prefs.json 一起落。
+      var storedSrc = String(dpPrefs().source || "").trim();
+      if (storedSrc && storedSrc.toLowerCase() !== String(src.endpoint).toLowerCase()) {
+        dpSetPrefs({ source: src.endpoint });
+      }
       var recentDays = dpRecentDays();
       var since = recentDays > 0 ? SSD.recentCutoffDate(recentDays) : null;
       // previewDays/previewCutoff 只透出给数据面（控制台核对、测试脚本），

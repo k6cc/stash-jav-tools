@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Scene Translate Auto v1.3.4: 自动翻译场景标题/简介为目标语言（sceneTranslate 的无 UI 版本）。
+Scene Translate Auto v1.3.5: 自动翻译场景标题/简介为目标语言（sceneTranslate 的无 UI 版本）。
 
 - 钩子 Scene.Create.Post / Scene.Update.Post：预检（语言启发式 + 番号/长度过滤）通过后，
   写入 pending 队列并 spawn 单例后台 worker 处理（hook 保持零网络、毫秒级返回）；
@@ -18,8 +18,9 @@ Scene Translate Auto v1.3.4: 自动翻译场景标题/简介为目标语言（sc
   一次本插件把报告打到 stderr。
 - 失败台账：失败场景/图库写入 auto_state/dead_letter.jsonl（时间/id/原因），失败报告行末尾
   标注该文件；插件不自动重试，重跑靠重新触发钩子或全量任务。
-- 语言判断：番号全文匹配跳过；含假名文本按汉字/假名占比判定——假名占优/纯日文判日文，
-  汉字占优（汉字数 > 假名数 且 汉字 ≥ 2）判已译（中文）；含 CJK 无假名判已译（中文）；
+- 语言判断（预检与复检共用同一张 cls 表，见 classify / is_target_class）：番号全文匹配跳过；
+  出现假名判日文（只认假名字母，・ー 等符号不算）；含 CJK 无假名判中文（纯汉字日文与中文
+  字形重合、启发式分不开，需要时用 config.json 的 alwaysTranslateCJK 强行送翻）；
   含谚文判韩语；
   含西里尔文判俄语；含阿拉伯文判阿拉伯语；含拉丁扩展变音符判拉丁语族（法/德/西/葡/意共用）；
   纯 ASCII 判英文；其余 other。目标语言支持 zh-CN/zh-TW/en/ja/ko/ru/ar/fr/de/es/pt/it。
@@ -80,6 +81,9 @@ DEFAULTS = {
     "gallerySync": True,
     "codePattern": r"(?:FC2[-_ ]?PPV[-_ ]?\d{5,7}|FC2[-_ ]?\d{5,7}|[A-Za-z]{2,10}[-_ ]?\d{2,6}|\d{6}[-_ ]?\d{2,5}|[A-Za-z]\d{4})",
     "minLength": 4,
+    # 纯 CJK 无假名（中文与「纯汉字日文」字形重合）也送翻：默认关，开了会对每个纯汉字
+    # 标题/简介各打一次请求（引擎原样返回不写回，结果进 no-op 缓存）
+    "alwaysTranslateCJK": False,
     "cacheHours": 24,
     # Stash 插件页默认（GraphQL 未读到设置时兜底）
     "translateTool": "google_free",
@@ -467,9 +471,10 @@ def update_scene(gql, sid, fields):
 
 # ─── 语言检测（启发式，无网络）────────────────────────────────────────────────
 
-# 中文占优阈值（目标语言 zh）：含假名文本中「汉字数 > 假名数 且 汉字数 ≥ 此阈值」视为中文
-# 跳过翻译（中文读者已可读）；阈值 2 防单字噪声，更短标题由 minLength（默认 4）先行拦截。
-ZH_DOMINANT_HANZI_MIN = 2
+# 假名字母区：平假名 U+3041-U+3096、片假名 U+30A1-U+30FA。**不含** ・(U+30FB 片假名中点)、
+# ー(U+30FC 长音)、゠(U+30A0)、ゝゞ(U+309D/9E)、ヽヾ(U+30FD/FE)——这些是符号/标点，
+# 中文标题里也常见（「第一章・序章」），算作假名会把中文判成日文、把中文译文判成非中文。
+KANA_RE = re.compile(r"[\u3041-\u3096\u30a1-\u30fa]")
 
 
 def classify(text, code_pattern):
@@ -481,7 +486,7 @@ def classify(text, code_pattern):
             return "code"
     except Exception:
         pass
-    if re.search(r"[\u3040-\u30ff]", t):
+    if KANA_RE.search(t):
         return "ja"
     if re.search(r"[\u4e00-\u9fff]", t):
         return "zh"
@@ -500,70 +505,68 @@ def classify(text, code_pattern):
     return "other"
 
 
-def needs_translation(text, target_lang, code_pattern, min_length):
+# 目标语言 → 「已是目标语言」的 cls 集合。预检与复检共用这一张表：不在表里 = 需要翻译，
+# 在表里 = 已是目标语言。两处各写一套判据会让同一串文本在预检与复检中得出相反结论。
+TARGET_CLASSES = {
+    "zh": ("zh",),
+    "en": ("en",),
+    "ja": ("ja",),
+    "ko": ("ko",),
+    "ru": ("ru",),
+    "ar": ("ar",),
+    "latin": ("latin_ext",),   # 法/德/西/葡/意共用变音符判据，互相视为已译
+}
+
+
+def target_classes(target_lang):
+    tl = (target_lang or "zh-CN").lower()
+    if tl.startswith("zh"):
+        return TARGET_CLASSES["zh"]
+    if tl.startswith("en"):
+        return TARGET_CLASSES["en"]
+    if tl.startswith("ja"):
+        return TARGET_CLASSES["ja"]
+    if tl.startswith("ko"):
+        return TARGET_CLASSES["ko"]
+    if tl.startswith("ru"):
+        return TARGET_CLASSES["ru"]
+    if tl.startswith("ar"):
+        return TARGET_CLASSES["ar"]
+    if tl in ("fr", "de", "es", "pt", "it"):
+        return TARGET_CLASSES["latin"]
+    return ()
+
+
+def is_target_class(cls, target_lang):
+    """cls 是否已属目标语言。empty/code 不承载语言信息，视为无需处理。"""
+    if cls in ("empty", "code"):
+        return True
+    return cls in target_classes(target_lang)
+
+
+def needs_translation(text, target_lang, code_pattern, min_length, cjk_always=False):
+    """预检：是否需要翻译。
+
+    判据 = 不属于目标语言的 cls，两个例外是短文本（minLength）与 cjk_always 开关。
+    必须与 is_target_language 同源（共用 is_target_class），否则同一串文本会在预检判
+    「已译、跳过」、在复检判「非目标语言、不许写回」，译文被丢掉。
+    """
     if not text or not text.strip():
         return False
     if len(text.strip()) < min_length:
         return False
     cls = classify(text, code_pattern)
-    if cls in ("empty", "code"):
-        return False
-    tl = (target_lang or "zh-CN").lower()
-    if tl.startswith("zh"):
-        if cls == "ja":
-            # 组合判据（v1.2.3）：含假名 ≠ 无条件日文。汉字数 > 假名数 且 汉字数 ≥ 阈值 →
-            # 中文为主（中文读者已可读），跳过翻译；假名占优 / 纯日文 → 判 ja 翻译。
-            # 番号前缀是 ASCII/数字，不计入汉字或假名，不影响判定。
-            hanzi = sum(1 for c in text if "\u4e00" <= c <= "\u9fff")
-            kana = sum(1 for c in text if "\u3040" <= c <= "\u30ff")
-            if hanzi > kana and hanzi >= ZH_DOMINANT_HANZI_MIN:
-                return False
-            return True
-        if cls in ("en", "ko", "ru", "latin_ext", "ar", "other"):
-            return True
-        # cls == "zh"（无假名的汉字文本）：视为已译（中文），跳过翻译。
-        # v1.2.3 起移除旧规则「番号+汉字（无假名）视为日文需翻译」：中文读者已可读，
-        # 番号前缀不影响判定（与混合判据一致）。
-        return False
-    if tl.startswith("en"):
-        return cls in ("ja", "zh", "ko", "ru", "latin_ext", "ar", "other")
-    if tl.startswith("ja"):
-        return cls in ("zh", "en", "ko", "ru", "latin_ext", "ar", "other")
-    if tl.startswith("ko"):
-        return cls in ("zh", "ja", "en", "ru", "latin_ext", "ar", "other")
-    if tl.startswith("ru"):
-        return cls in ("zh", "ja", "en", "ko", "latin_ext", "ar", "other")
-    if tl.startswith("ar"):
-        return cls in ("zh", "ja", "en", "ko", "ru", "latin_ext", "other")
-    # 拉丁扩展语族（法/德/西/葡/意）：含变音符视为已译（跳过）；纯 ASCII 英文/其他语种需翻译
-    if tl in ("fr", "de", "es", "pt", "it"):
-        return cls in ("zh", "ja", "ko", "ru", "ar", "en", "other")
-    return True
+    if cjk_always and cls == "zh" and target_classes(target_lang) == TARGET_CLASSES["zh"]:
+        # 纯 CJK 无假名：字形与中文重合，启发式分不出日文（製品安全管理規程）。开关打开时
+        # 一律送翻——引擎原样返回则不写回（new != orig 拦截），代价是每个纯汉字文本一次请求，
+        # 结果由 no-op 缓存兜住，不会每轮全量扫描都重打。
+        return True
+    return not is_target_class(cls, target_lang)
 
 
 def is_target_language(text, target_lang, code_pattern):
-    """复检判据（与预检 needs_translation 分离）：文本是否已是目标语言。
-    番号不影响判定（ABC-123 中文标题 → 已是中文）。"""
-    cls = classify(text, code_pattern)
-    if cls in ("empty", "code"):
-        return True
-    tl = (target_lang or "zh-CN").lower()
-    if tl.startswith("zh"):
-        return cls == "zh"
-    if tl.startswith("en"):
-        return cls == "en"
-    if tl.startswith("ja"):
-        return cls == "ja"
-    if tl.startswith("ko"):
-        return cls == "ko"
-    if tl.startswith("ru"):
-        return cls == "ru"
-    if tl.startswith("ar"):
-        return cls == "ar"
-    # 拉丁扩展语族（法/德/西/葡/意）：含变音符即视为已是目标语言
-    if tl in ("fr", "de", "es", "pt", "it") and cls == "latin_ext":
-        return True
-    return False
+    """复检：文本是否已是目标语言。番号不影响判定（ABC-123 中文标题 → 已是中文）。"""
+    return is_target_class(classify(text, code_pattern), target_lang)
 
 
 def protect_codes(text, code_pattern):
@@ -710,10 +713,36 @@ def baidu_translate(text, target_lang, app_id, secret_key):
     return data["trans_result"][0]["dst"]
 
 
+# OpenAI 用量累计：按批次汇总写一行，不按请求刷日志（见 take_openai_usage）
+_usage_lock = threading.Lock()
+_usage = {"calls": 0, "prompt": 0, "completion": 0}
+
+
+def _usage_add(u):
+    if not isinstance(u, dict):
+        return
+    with _usage_lock:
+        _usage["calls"] += 1
+        _usage["prompt"] += int(u.get("prompt_tokens") or 0)
+        _usage["completion"] += int(u.get("completion_tokens") or 0)
+
+
+def take_openai_usage():
+    """取走并清零本轮累计用量；没有调用过返回 None。"""
+    with _usage_lock:
+        snap = dict(_usage)
+        for k in _usage:
+            _usage[k] = 0
+    return snap if snap["calls"] else None
+
+
 def openai_translate(text, target_lang, api_key, model="", base_url=""):
     if not api_key:
         raise TranslateError("OpenAI API Key is required")
     url = (base_url.rstrip("/") if base_url else "https://api.openai.com") + "/v1/chat/completions"
+    # 显式给输出上限：OpenAI 兼容网关的默认值常常偏小（DeepSeek 系 4096），长简介会被
+    # 悄悄截断。按输入长度放宽，封顶 8192。
+    max_tokens = min(8192, max(1024, len(text) * 2))
     body = json.dumps({
         "model": model or "gpt-4o-mini",
         "messages": [
@@ -721,6 +750,7 @@ def openai_translate(text, target_lang, api_key, model="", base_url=""):
             {"role": "user", "content": text},
         ],
         "temperature": 0.3,
+        "max_tokens": max_tokens,
     }).encode("utf-8")
     req = Request(url, data=body, headers={
         "Authorization": "Bearer %s" % api_key,
@@ -728,7 +758,23 @@ def openai_translate(text, target_lang, api_key, model="", base_url=""):
     })
     with urlopen(req, timeout=30) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-    return data["choices"][0]["message"]["content"].strip()
+    _usage_add(data.get("usage"))
+    choices = data.get("choices") or []
+    if not choices:
+        raise TranslateError("OpenAI returned no choices: %s" % short(str(data), 200))
+    choice = choices[0] or {}
+    msg = choice.get("message") or {}
+    if msg.get("refusal"):
+        raise TranslateError("OpenAI refused: %s" % short(str(msg["refusal"]), 120))
+    content = (msg.get("content") or "").strip()
+    finish = choice.get("finish_reason") or ""
+    if finish == "length":
+        # 截断的结果语言是中文、能过复检，会被当正常译文写回（标题/简介被砍半且无痕迹），
+        # 所以必须在这里当失败抛出，交给 dead_letter 记录。
+        raise TranslateError("OpenAI output truncated (finish_reason=length, max_tokens=%d)" % max_tokens)
+    if not content:
+        raise TranslateError("OpenAI returned empty content (finish_reason=%s)" % (finish or "none"))
+    return content
 
 
 def dispatch_translate_multi(texts, target_lang, engine, settings):
@@ -831,34 +877,59 @@ def log_dead(sid, reason):
 
 # ─── 单实体翻译 + 写回 ───────────────────────────────────────────────────────
 
+# 字段级结局（translate_entity 返回的 skipped 取值）。分开记是为了让「没写回」这件事可归因：
+# 本来就不用翻、太短、引擎原样返回、结果被拒、写回前被改写……日志与统计各按原因计数。
+SKIP_TARGET = "target"            # 预检判为目标语言，本来就不用翻
+SKIP_SHORT = "short"              # 短于 minLength
+SKIP_UNCHANGED = "unchanged"      # 引擎原样返回（内容已是引擎认可的目标语言）
+SKIP_EMPTY = "empty"              # 引擎返回空串
+SKIP_REJECTED = "rejected"        # 结果未通过目标语言复检
+SKIP_RACE = "race"                # 写回前被改写，且新值已是目标语言
+SKIP_READ = "read"                # 写回前重读失败 / 实体消失
+SKIP_RETRANSLATE = "retranslate"  # 写回前被改写，用新值重译后仍不合规
+
+
+def skip_summary(skipped):
+    """{字段: 原因} → 'title=target, details=rejected'（日志与统计共用）。"""
+    return ", ".join("%s=%s" % (f, r) for f, r in (skipped or {}).items() if r)
+
+
 def translate_entity(gql, kind, eid, title, details, settings, cache, limiter):
     """翻译单实体 title/details（kind: scene|gallery，eid 为该实体 id）。
-    成功写回返回 {field: new_value}；无需处理返回 None。
+
+    返回 {"written": {字段: 新值}, "skipped": {字段: 原因}, "cache": "hit"|None,
+    "noop": bool}。written 为空不等于出错：原因看 skipped（SKIP_*），调用方据此区分
+    「本来就不用翻」「引擎原样返回」「翻出来没通过复检」。
     缓存键区分实体：scene 用裸 id，gallery 用 'g:'+id（互不冲突）。"""
     title = (title or "").strip()
     details = (details or "").strip()
     target = settings.get("targetLanguage") or "zh-CN"
     code_pat = settings.get("codePattern") or DEFAULTS["codePattern"]
+    cjk_always = bool(settings.get("alwaysTranslateCJK"))
     min_len = 0
     try:
         min_len = int(settings.get("minLength") or 0)
     except Exception:
         pass
-    title_need = needs_translation(title, target, code_pat, min_len)
-    details_need = needs_translation(details, target, code_pat, min_len)
-    if not title_need and not details_need:
-        return None
+    skipped = {}
+    needs = []
+    for f, v in (("title", title), ("details", details)):
+        if not v:
+            continue
+        if len(v) < min_len:
+            skipped[f] = SKIP_SHORT
+        elif needs_translation(v, target, code_pat, min_len, cjk_always):
+            needs.append(f)
+        else:
+            skipped[f] = SKIP_TARGET
+    if not needs:
+        return {"written": {}, "skipped": skipped, "cache": None, "noop": False}
     ckey = ("g:" if kind == "gallery" else "") + str(eid)
     with _cache_lock:
         if cache_hit(cache, ckey, title, details, settings.get("cacheHours") or 24):
-            return None
-    texts, fields = [], []
-    if title_need:
-        texts.append(title)
-        fields.append("title")
-    if details_need:
-        texts.append(details)
-        fields.append("details")
+            return {"written": {}, "skipped": skipped, "cache": "hit", "noop": False}
+    origin = {"title": title, "details": details}
+    texts = [origin[f] for f in needs]
     protected, tokens = [], []
     for t in texts:
         p, toks = protect_codes(t, code_pat)
@@ -873,78 +944,101 @@ def translate_entity(gql, kind, eid, title, details, settings, cache, limiter):
     restored = [ensure_codes(restore_codes(tr or "", toks), toks)
                 for tr, toks in zip(translated, tokens)]
     updates = {}
-    for f, orig, new in zip(fields, texts, restored):
+    for f, orig, new in zip(needs, texts, restored):
         new = (new or "").strip()
         # 只写回「已是目标语言」且「与原文不同」的结果（防循环 + 防引擎原样/半吊子返回）
-        if new and new != orig and is_target_language(new, target, code_pat):
+        if not new:
+            skipped[f] = SKIP_EMPTY
+        elif new == orig:
+            skipped[f] = SKIP_UNCHANGED
+        elif not is_target_language(new, target, code_pat):
+            # 引擎回了内容但不是目标语言：不写回，并留一行「原文 → 译文预览」便于定位
+            skipped[f] = SKIP_REJECTED
+            log("%s %s %s rejected: result is not %s (%r -> %r)"
+                % (kind, eid, f, target, short(orig), short(new)))
+        else:
             updates[f] = new
-    if not updates:
-        return None
     # 竞态保护：写回前重读当前实体（scene/gallery），若 title/details 已被其他插件/他人修改，
     # 按语言判据处理——已是目标语言 → 放弃写回（尊重 nfo 加工标题等新内容）；仍非目标语言 →
     # 以当前值重译写回（最多重译一次），保证"一切非目标语言最终翻译为目标语言"且不覆盖目标
     # 语言内容。重读失败/实体消失时保守跳过写回（字段保持现状，下次 hook/全量任务可重试）。
-    try:
-        if kind == "gallery":
-            cur = find_gallery(gql, str(eid))
-        else:
-            cur = find_scene(gql, str(eid))
-    except Exception as e:
-        log("%s %s re-read before write failed, write skipped: %s" % (kind, eid, e))
-        return None
-    if not cur:
-        log("%s %s re-read before write returned empty, write skipped" % (kind, eid))
-        return None
-    retranslate = {}
-    for f in list(updates.keys()):
-        cur_v = (cur.get(f) or "").strip()
-        orig_v = (title if f == "title" else details) or ""
-        if cur_v != orig_v:
-            if is_target_language(cur_v, target, code_pat):
-                log("%s %s %s changed since read (%r -> %r), field write dropped"
-                    % (kind, eid, f, short(orig_v), short(cur_v)))
-                del updates[f]
-            else:
-                log("%s %s %s changed since read (%r -> %r), re-translating current value"
-                    % (kind, eid, f, short(orig_v), short(cur_v)))
-                del updates[f]
-                retranslate[f] = cur_v
-    # 重译一轮（限 1 次：用当前值重新翻译，不再重读；结果校验后写回，失败则放弃该字段）
-    if retranslate:
-        engine = settings.get("translateTool") or "google_free"
-        texts2, fields2 = [], []
-        for f in retranslate:
-            texts2.append(retranslate[f])
-            fields2.append(f)
-        protected2, tokens2 = [], []
-        for t in texts2:
-            p, toks = protect_codes(t, code_pat)
-            protected2.append(p)
-            tokens2.append(toks)
-        limiter.acquire()
+    if updates:
+        cur = None
         try:
-            translated2 = dispatch_translate_multi(protected2, target, engine, settings)
-        except Exception as e:
-            log("%s %s re-translate failed: %s" % (kind, eid, e))
-            translated2 = [None] * len(texts2)
-        restored2 = [ensure_codes(restore_codes(tr or "", toks), toks)
-                     for tr, toks in zip(translated2, tokens2)]
-        for f, orig2, new2 in zip(fields2, texts2, restored2):
-            new2 = (new2 or "").strip()
-            if new2 and new2 != orig2 and is_target_language(new2, target, code_pat):
-                updates[f] = new2
+            if kind == "gallery":
+                cur = find_gallery(gql, str(eid))
             else:
-                log("%s %s %s re-translate rejected (%r -> %r)"
-                    % (kind, eid, f, short(orig2), short(new2)))
-    if not updates:
-        return None
-    if kind == "gallery":
-        gql(M_GALLERY_UPDATE, {"i": {"id": str(eid), **updates}})
-    else:
-        update_scene(gql, str(eid), updates)
-    with _cache_lock:
-        cache[ckey] = {"at": time.time(), "title": title, "details": details}
-    return updates
+                cur = find_scene(gql, str(eid))
+        except Exception as e:
+            log("%s %s re-read before write failed, write skipped: %s" % (kind, eid, e))
+            for f in list(updates):
+                skipped[f] = SKIP_READ
+            updates = {}
+        if cur is not None:
+            if not cur:
+                log("%s %s re-read before write returned empty, write skipped" % (kind, eid))
+                for f in list(updates):
+                    skipped[f] = SKIP_READ
+                updates = {}
+            else:
+                retranslate = {}
+                for f in list(updates.keys()):
+                    cur_v = (cur.get(f) or "").strip()
+                    if cur_v == origin[f]:
+                        continue
+                    if is_target_language(cur_v, target, code_pat):
+                        log("%s %s %s changed since read (%r -> %r), field write dropped"
+                            % (kind, eid, f, short(origin[f]), short(cur_v)))
+                        skipped[f] = SKIP_RACE
+                        del updates[f]
+                    else:
+                        log("%s %s %s changed since read (%r -> %r), re-translating current value"
+                            % (kind, eid, f, short(origin[f]), short(cur_v)))
+                        skipped[f] = SKIP_RETRANSLATE
+                        del updates[f]
+                        retranslate[f] = cur_v
+                # 重译一轮（限 1 次：用当前值重新翻译，不再重读；结果校验后写回，失败则放弃该字段）
+                if retranslate:
+                    texts2 = [retranslate[f] for f in retranslate]
+                    fields2 = list(retranslate.keys())
+                    protected2, tokens2 = [], []
+                    for t in texts2:
+                        p, toks = protect_codes(t, code_pat)
+                        protected2.append(p)
+                        tokens2.append(toks)
+                    limiter.acquire()
+                    try:
+                        translated2 = dispatch_translate_multi(protected2, target, engine, settings)
+                    except Exception as e:
+                        log("%s %s re-translate failed: %s" % (kind, eid, e))
+                        translated2 = [None] * len(texts2)
+                    restored2 = [ensure_codes(restore_codes(tr or "", toks), toks)
+                                 for tr, toks in zip(translated2, tokens2)]
+                    for f, orig2, new2 in zip(fields2, texts2, restored2):
+                        new2 = (new2 or "").strip()
+                        if new2 and new2 != orig2 and is_target_language(new2, target, code_pat):
+                            updates[f] = new2
+                            skipped.pop(f, None)
+                        else:
+                            log("%s %s %s re-translate rejected (%r -> %r)"
+                                % (kind, eid, f, short(orig2), short(new2)))
+    if updates:
+        if kind == "gallery":
+            gql(M_GALLERY_UPDATE, {"i": {"id": str(eid), **updates}})
+        else:
+            update_scene(gql, str(eid), updates)
+        with _cache_lock:
+            cache[ckey] = {"at": time.time(), "title": title, "details": details}
+        return {"written": updates, "skipped": skipped, "cache": None, "noop": False}
+    # 引擎原样返回 = 这条内容目前无需翻译。只在「没有可重试结局」时记 no-op 缓存（noop 标记
+    # 只为可读性），免得每轮全量扫描重打；被拒收/空返回/重读失败的字段仍留给下次重试。
+    retryable = any(r in (SKIP_REJECTED, SKIP_EMPTY, SKIP_READ, SKIP_RETRANSLATE)
+                    for r in skipped.values())
+    if not retryable and any(r == SKIP_UNCHANGED for r in skipped.values()):
+        with _cache_lock:
+            cache[ckey] = {"at": time.time(), "title": title, "details": details, "noop": True}
+        return {"written": {}, "skipped": skipped, "cache": None, "noop": True}
+    return {"written": {}, "skipped": skipped, "cache": None, "noop": False}
 
 
 # ─── pending 队列 + 单例 worker ──────────────────────────────────────────────
@@ -1046,21 +1140,26 @@ def spawn_worker():
 
 
 def process_task(conn, sid, settings, limiter):
-    """处理一个待翻译场景（含关联图库），返回一行给人看的报告文本。"""
+    """处理一个待翻译场景（含关联图库），返回 (报告文本, 归类)。
+
+    归类取 "translated"（至少一个字段写回）/ "skipped"（一个字段都没写回）。
+    场景在延迟期间被删除时返回 ("", "skipped")，不占日志页。"""
     gql = make_gql(conn)
     scene = find_scene(gql, sid)
     if not scene:
         # 场景在延迟期间被删了：扫描入库的临时场景被 SceneBackfill 合并进原场景，
         # 是这条链路的正常结局，不该占日志页一行。
         log("scene %s gone before translation, dropped" % sid)
-        return ""
+        return "", "skipped"
     merge_to = pending_merge(scene)
     if merge_to:
         log("scene %s pending merge into scene %s, skipped" % (sid, merge_to))
-        return "scene %s skipped: waiting for merge into scene %s" % (sid, merge_to)
+        return "scene %s skipped: waiting for merge into scene %s" % (sid, merge_to), "skipped"
     cache = load_cache()
-    updates = translate_entity(gql, "scene", sid, scene.get("title"), scene.get("details"),
-                               settings, cache, limiter)
+    res = translate_entity(gql, "scene", sid, scene.get("title"), scene.get("details"),
+                           settings, cache, limiter)
+    updates = res["written"]
+    noop = bool(res.get("noop"))
     if updates:
         log("scene %s translated: %s" % (sid, ",".join(updates.keys())))
     g_ok = 0
@@ -1071,23 +1170,27 @@ def process_task(conn, sid, settings, limiter):
             if not gid:
                 continue
             try:
-                gu = translate_entity(gql, "gallery", gid, g.get("title"), g.get("details"),
-                                      settings, cache, limiter)
-                if gu:
+                gres = translate_entity(gql, "gallery", gid, g.get("title"), g.get("details"),
+                                        settings, cache, limiter)
+                if gres["written"]:
                     g_ok += 1
-                    log("gallery %s translated: %s" % (gid, ",".join(gu.keys())))
+                    log("gallery %s translated: %s" % (gid, ",".join(gres["written"].keys())))
+                noop = noop or bool(gres.get("noop"))
             except Exception as e:
                 g_failed += 1
                 log("gallery %s error: %s" % (gid, e))
                 log_dead("g:%s" % gid, e)
-    if updates or g_ok:
+    if updates or g_ok or noop:
         save_cache(cache)
     if not updates and not g_ok:
-        log("scene %s nothing to translate" % sid)
-        text = "scene %s skipped: nothing to translate" % sid
+        why = skip_summary(res["skipped"]) or "nothing to translate"
+        log("scene %s not written: %s" % (sid, why))
+        text = "scene %s skipped: %s" % (sid, why)
+        if res.get("cache"):
+            text += " (cached)"
         if g_failed:
             text += " (%d gallery failed, see dead_letter.jsonl)" % g_failed
-        return text
+        return text, "skipped"
     detail = []
     if updates:
         detail.append(",".join(sorted(updates)))
@@ -1096,9 +1199,11 @@ def process_task(conn, sid, settings, limiter):
     text = "scene %s translated: %s" % (sid, ", ".join(detail))
     if updates.get("title"):
         text += " 「%s」" % short(updates["title"], 40)
+    if res["skipped"]:
+        text += " [skipped %s]" % skip_summary(res["skipped"])
     if g_failed:
         text += " (%d gallery failed, see dead_letter.jsonl)" % g_failed
-    return text
+    return text, "translated"
 
 
 def worker_main():
@@ -1112,6 +1217,7 @@ def worker_main():
     processed = 0
     failed = 0
     ok_sids = []
+    skip_sids = []
     fail_sids = []
     fail_lines = []
     started_at = time.time()
@@ -1188,11 +1294,12 @@ def worker_main():
             conn = task.get("server_connection") or {}
             last_conn = conn
             text = None
+            bucket = "skipped"
             try:
-                text = process_task(conn, sid, settings, limiter)
+                text, bucket = process_task(conn, sid, settings, limiter)
                 processed += 1
                 if text:
-                    ok_sids.append(str(sid))
+                    (ok_sids if bucket == "translated" else skip_sids).append(str(sid))
             except Exception as e:
                 failed += 1
                 log("scene %s error: %s" % (sid, e))
@@ -1216,15 +1323,20 @@ def worker_main():
     except OSError:
         pass
     log("worker finished, processed %d task(s)" % processed)
+    usage = take_openai_usage()
+    if usage:
+        log("openai usage: %d call(s), prompt=%d tokens, completion=%d tokens"
+            % (usage["calls"], usage["prompt"], usage["completion"]))
     # 一波任务收尾只写一行汇总：明细在 worker.log，失败最多再跟 3 行
     if last_conn and (processed or failed):
         elapsed = max(1, int(time.time() - started_at))
-        line = "SceneTranslateAuto: %d task(s) in %ds -> done=%d, failed=%d" % (
-            processed + failed, elapsed, len(ok_sids), failed)
-        shown = ok_sids[:5] + fail_sids[:5]
+        line = "SceneTranslateAuto: %d task(s) in %ds -> translated=%d, skipped=%d, failed=%d" % (
+            processed + failed, elapsed, len(ok_sids), len(skip_sids), failed)
+        total_shown = len(ok_sids) + len(skip_sids) + len(fail_sids)
+        shown = ok_sids[:3] + skip_sids[:3] + fail_sids[:3]
         if shown:
-            line += " (" + ", ".join(shown) + (", +%d more" % (len(ok_sids) + len(fail_sids) - len(shown))
-                                               if len(ok_sids) + len(fail_sids) > len(shown) else "") + ")"
+            line += " (" + ", ".join(shown) + (", +%d more" % (total_shown - len(shown))
+                                               if total_shown > len(shown) else "") + ")"
         send_report(last_conn, reporter, line)
         for extra in fail_lines[:3]:
             send_report(last_conn, reporter, extra)
@@ -1255,14 +1367,15 @@ def handle_hook(payload):
         min_len = int(settings.get("minLength") or 0)
     except Exception:
         pass
-    need = needs_translation(title, target, code_pat, min_len) or \
-        needs_translation(details, target, code_pat, min_len)
+    cjk_always = bool(settings.get("alwaysTranslateCJK"))
+    need = needs_translation(title, target, code_pat, min_len, cjk_always) or \
+        needs_translation(details, target, code_pat, min_len, cjk_always)
     if not need:
         # 场景无需翻译时仍检查关联图库（场景已译但图库日文 → 入队补齐）；gallerySync 关闭时跳过
         if settings.get("gallerySync"):
             for g in scene.get("galleries") or []:
-                if needs_translation((g.get("title") or "").strip(), target, code_pat, min_len) or \
-                   needs_translation((g.get("details") or "").strip(), target, code_pat, min_len):
+                if needs_translation((g.get("title") or "").strip(), target, code_pat, min_len, cjk_always) or \
+                   needs_translation((g.get("details") or "").strip(), target, code_pat, min_len, cjk_always):
                     need = True
                     break
     if not need:
@@ -1304,6 +1417,7 @@ def scan_all(payload):
         min_len = int(settings.get("minLength") or 0)
     except Exception:
         pass
+    cjk_always = bool(settings.get("alwaysTranslateCJK"))
     batch = 1
     try:
         batch = max(1, int(settings.get("batchSize") or 1))
@@ -1341,18 +1455,14 @@ def scan_all(payload):
             details = (sc.get("details") or "").strip()
             galleries = [g for g in (sc.get("galleries") or []) if g and g.get("id")] \
                 if settings.get("gallerySync") else []
-            title_need = needs_translation(title, target, code_pat, min_len)
-            details_need = needs_translation(details, target, code_pat, min_len)
+            title_need = needs_translation(title, target, code_pat, min_len, cjk_always)
+            details_need = needs_translation(details, target, code_pat, min_len, cjk_always)
             gal_need = [g for g in galleries
-                        if needs_translation((g.get("title") or "").strip(), target, code_pat, min_len) or
-                           needs_translation((g.get("details") or "").strip(), target, code_pat, min_len)]
+                        if needs_translation((g.get("title") or "").strip(), target, code_pat, min_len, cjk_always) or
+                           needs_translation((g.get("details") or "").strip(), target, code_pat, min_len, cjk_always)]
             if not title_need and not details_need and not gal_need:
                 continue
             stat["scenes"] += 1
-            if title_need:
-                stat["title_need"] += 1
-            if details_need:
-                stat["details_need"] += 1
             stat["galleries_need"] += len(gal_need)
             with _cache_lock:
                 if cache_hit(cache, sid, title, details, settings.get("cacheHours") or 24):
@@ -1362,6 +1472,11 @@ def scan_all(payload):
                         continue
                     needed.append((sid, title, details, gal_need))
                     continue
+            # title/details 只在真正进入翻译队列时计数，与返回的 need_translate 同口径
+            if title_need:
+                stat["title_need"] += 1
+            if details_need:
+                stat["details_need"] += 1
             needed.append((sid, title, details, galleries))
         page += 1
         if total is not None and (page - 1) * per_page >= total:
@@ -1371,10 +1486,13 @@ def scan_all(payload):
 
     # 2) dry-run：输出审计结果，不调用翻译 API、不写回
     if dry_run:
+        # need_translate 用 len(needed)：与正式扫描的返回值同口径（已排除「缓存命中且无图库
+        # 需求」的场景）。曾经报 stat["scenes"]（扫到即计数、含被缓存跳过的），导致预览比
+        # 正式扫描多出几十条，对不上账。
         log("scan_all DRY-RUN audit: total_scenes=%s, need_translate=%d (title=%d, details=%d), "
-            "galleries_need=%d, cache_skip=%d"
-            % (total, stat["scenes"], stat["title_need"], stat["details_need"],
-               stat["galleries_need"], stat["cache_skip"]))
+            "galleries_need=%d, cache_skip=%d, detected=%d"
+            % (total, len(needed), stat["title_need"], stat["details_need"],
+               stat["galleries_need"], stat["cache_skip"], stat["scenes"]))
         for sid, title, details, gals in needed:
             log_audit("dry-run scene %s title=%r details_len=%d galleries=%d"
                       % (sid, title[:80], len(details), len(gals or [])))
@@ -1385,11 +1503,12 @@ def scan_all(payload):
         return {
             "dry_run": True,
             "total_scenes": total,
-            "need_translate": stat["scenes"],
+            "need_translate": len(needed),
             "title_need": stat["title_need"],
             "details_need": stat["details_need"],
             "galleries_need": stat["galleries_need"],
             "cache_skip": stat["cache_skip"],
+            "detected": stat["scenes"],
         }
 
     # 3) 按 batchSize 分组并发翻译
@@ -1397,22 +1516,58 @@ def scan_all(payload):
     scenes_ok = 0
     galleries_ok = 0
     scenes_failed = 0
+    title_ok = 0
+    details_ok = 0
+    skipped_scenes = 0
+    rejected = 0
+    unchanged = 0
     _prog_lock = threading.Lock()
     done_count = [0]
 
     def work_batch(items):
         nonlocal scenes_ok, galleries_ok, scenes_failed
+        nonlocal title_ok, details_ok, skipped_scenes, rejected, unchanged
         b_scenes_ok = 0
         b_galleries_ok = 0
         b_scenes_failed = 0
+        b_title_ok = 0
+        b_details_ok = 0
+        b_skipped = 0
+        b_rejected = 0
+        b_unchanged = 0
+
+        def count_skips(res):
+            """字段级结局计数：拒收与引擎原样返回分开记，别都混进 skipped。"""
+            nonlocal b_rejected, b_unchanged
+            for reason in res["skipped"].values():
+                if reason == SKIP_REJECTED:
+                    b_rejected += 1
+                elif reason == SKIP_UNCHANGED:
+                    b_unchanged += 1
+
         try:
             for sid, title, details, galleries in items:
                 # 单场景异常隔离（v1.3.0）：翻译 API 报错只影响当前场景，
                 # 不再中断整个 batch、不再把整组计入 failed
+                scene_written = False
+                gal_written = 0
                 try:
                     u = translate_entity(gql, "scene", sid, title, details, settings, cache, limiter)
-                    if u:
+                    if u["written"]:
+                        scene_written = True
                         b_scenes_ok += 1
+                        if "title" in u["written"]:
+                            b_title_ok += 1
+                        if "details" in u["written"]:
+                            b_details_ok += 1
+                        log("scan_all scene %s translated: %s [skipped %s]"
+                            % (sid, ",".join(sorted(u["written"])),
+                               skip_summary(u["skipped"]) or "-"))
+                    else:
+                        log("scan_all scene %s not written: %s%s"
+                            % (sid, skip_summary(u["skipped"]) or "nothing to translate",
+                               " (cached)" if u.get("cache") else ""))
+                    count_skips(u)
                 except Exception as e:
                     b_scenes_failed += 1
                     log_dead(sid, e)
@@ -1424,24 +1579,35 @@ def scan_all(payload):
                     try:
                         gu = translate_entity(gql, "gallery", gid, g.get("title"), g.get("details"),
                                               settings, cache, limiter)
-                        if gu:
+                        if gu["written"]:
+                            gal_written += 1
                             b_galleries_ok += 1
-                            log("scan_all gallery %s translated: %s" % (gid, ",".join(gu.keys())))
+                            log("scan_all gallery %s translated: %s" % (gid, ",".join(gu["written"])))
+                        count_skips(gu)
                     except Exception as ge:
                         log("scan_all gallery %s error: %s" % (gid, ge))
                         log_dead("g:%s" % gid, ge)
+                # 场景与它的图库一个字段都没写回才算 skipped（场景已译但图库刚补上不算）
+                if not scene_written and not gal_written:
+                    b_skipped += 1
         finally:
             with _prog_lock:
                 scenes_ok += b_scenes_ok
                 galleries_ok += b_galleries_ok
                 scenes_failed += b_scenes_failed
+                title_ok += b_title_ok
+                details_ok += b_details_ok
+                skipped_scenes += b_skipped
+                rejected += b_rejected
+                unchanged += b_unchanged
                 done_count[0] += len(items)
                 n = done_count[0]
             log_progress(n / len(needed) if needed else 1.0)
             if n % 50 == 0 or n == len(needed):
                 save_cache(cache)
-                log("scan_all progress: %d/%d (scenes_ok=%d galleries_ok=%d scenes_failed=%d)"
-                    % (n, len(needed), scenes_ok, galleries_ok, scenes_failed))
+                log("scan_all progress: %d/%d (scenes_ok=%d galleries_ok=%d skipped=%d "
+                    "rejected=%d failed=%d)"
+                    % (n, len(needed), scenes_ok, galleries_ok, skipped_scenes, rejected, scenes_failed))
 
     batches = [needed[i:i + batch] for i in range(0, len(needed), batch)] if batch > 1 else [[x] for x in needed]
     pool = ThreadPoolExecutor(max_workers=concurrency)
@@ -1450,10 +1616,18 @@ def scan_all(payload):
     pool.shutdown()
     save_cache(cache)
     log_progress(1.0)
-    log("scan_all done: needed=%d scenes_ok=%d galleries_ok=%d scenes_failed=%d"
-        % (len(needed), scenes_ok, galleries_ok, scenes_failed))
+    log("scan_all done: needed=%d scenes_ok=%d (title=%d details=%d) galleries_ok=%d "
+        "skipped=%d rejected=%d unchanged=%d failed=%d"
+        % (len(needed), scenes_ok, title_ok, details_ok, galleries_ok,
+           skipped_scenes, rejected, unchanged, scenes_failed))
+    usage = take_openai_usage()
+    if usage:
+        log("scan_all openai usage: %d call(s), prompt=%d tokens, completion=%d tokens"
+            % (usage["calls"], usage["prompt"], usage["completion"]))
     return {"needed": len(needed), "scenes_translated": scenes_ok,
-            "galleries_translated": galleries_ok, "scenes_failed": scenes_failed}
+            "title_translated": title_ok, "details_translated": details_ok,
+            "galleries_translated": galleries_ok, "scenes_skipped": skipped_scenes,
+            "rejected": rejected, "unchanged": unchanged, "scenes_failed": scenes_failed}
 
 
 # ─── 入口 ────────────────────────────────────────────────────────────────────

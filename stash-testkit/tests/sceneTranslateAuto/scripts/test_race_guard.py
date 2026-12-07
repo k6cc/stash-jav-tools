@@ -79,18 +79,29 @@ def check(cond, msg):
     if not cond:
         raise AssertionError(msg)
 
+
+def written(r):
+    """translate_entity 返回的写回字段（新契约：始终返回 dict，不再用 None 表示没写）。"""
+    return r["written"]
+
+
+def why(r):
+    """translate_entity 返回的字段级原因。"""
+    return r["skipped"]
+
 # 1. title changed since snapshot -> dropped
 def t1():
     g = FakeGql({"id": "10", "title": CN_T, "details": ""})
     r = m.translate_entity(g, "scene", "10", JP_T, "", SETTINGS, {}, LIMITER)
-    check(r is None, "expected None return")
+    check(written(r) == {}, "expected nothing written, got %r" % r)
+    check(why(r).get("title") == m.SKIP_RACE, "expected race reason, got %r" % why(r))
     check(g.writes == [], "expected no sceneUpdate, got %r" % g.writes)
 
 # 2. title unchanged -> normal write
 def t2():
     g = FakeGql({"id": "11", "title": JP_T, "details": ""})
     r = m.translate_entity(g, "scene", "11", JP_T, "", SETTINGS, {}, LIMITER)
-    check(r == {"title": "TESC-002 场景测试冲突"}, "unexpected updates %r" % r)
+    check(written(r) == {"title": "TESC-002 场景测试冲突"}, "unexpected updates %r" % r)
     check(len(g.writes) == 1 and g.writes[0][0] == "sceneUpdate"
           and g.writes[0][1]["title"] == "TESC-002 场景测试冲突", "bad write %r" % g.writes)
 
@@ -98,7 +109,8 @@ def t2():
 def t3():
     g = FakeGql({"id": "12", "title": JP_T, "details": CN_D})
     r = m.translate_entity(g, "scene", "12", JP_T, JP_D, SETTINGS, {}, LIMITER)
-    check(r == {"title": "TESC-002 场景测试冲突"}, "unexpected updates %r" % r)
+    check(written(r) == {"title": "TESC-002 场景测试冲突"}, "unexpected updates %r" % r)
+    check(why(r).get("details") == m.SKIP_RACE, "expected details race reason, got %r" % why(r))
     check(len(g.writes) == 1 and "details" not in g.writes[0][1]
           and g.writes[0][1]["title"] == "TESC-002 场景测试冲突",
           "bad write %r" % g.writes)
@@ -107,32 +119,33 @@ def t3():
 def t4():
     g = FakeGql({})
     r = m.translate_entity(g, "scene", "13", JP_T, "", SETTINGS, {}, LIMITER)
-    check(r is None and g.writes == [], "expected skip, got %r / %r" % (r, g.writes))
+    check(written(r) == {} and g.writes == [], "expected skip, got %r / %r" % (r, g.writes))
+    check(why(r).get("title") == m.SKIP_READ, "expected read reason, got %r" % why(r))
 
 # 5. re-read raises -> fail closed
 def t5():
     g = FakeGql(None, fail_reread=True)
     r = m.translate_entity(g, "scene", "14", JP_T, "", SETTINGS, {}, LIMITER)
-    check(r is None and g.writes == [], "expected skip, got %r / %r" % (r, g.writes))
+    check(written(r) == {} and g.writes == [], "expected skip, got %r / %r" % (r, g.writes))
 
 # 6. gallery: title changed -> no galleryUpdate
 def t6():
     g = FakeGql(None, {"id": "20", "title": CN_T, "details": ""})
     r = m.translate_entity(g, "gallery", "20", JP_T, "", SETTINGS, {}, LIMITER)
-    check(r is None and g.writes == [], "expected skip, got %r / %r" % (r, g.writes))
+    check(written(r) == {} and g.writes == [], "expected skip, got %r / %r" % (r, g.writes))
 
 # 7. gallery: title unchanged -> galleryUpdate happens
 def t7():
     g = FakeGql(None, {"id": "21", "title": JP_T, "details": ""})
     r = m.translate_entity(g, "gallery", "21", JP_T, "", SETTINGS, {}, LIMITER)
-    check(r == {"title": "TESC-002 场景测试冲突"}, "unexpected updates %r" % r)
+    check(written(r) == {"title": "TESC-002 场景测试冲突"}, "unexpected updates %r" % r)
     check(len(g.writes) == 1 and g.writes[0][0] == "galleryUpdate", "bad write %r" % g.writes)
 
 # 8. details changed, title also changed -> both dropped (race on both fields)
 def t8():
     g = FakeGql({"id": "15", "title": CN_T, "details": CN_D})
     r = m.translate_entity(g, "scene", "15", JP_T, JP_D, SETTINGS, {}, LIMITER)
-    check(r is None and g.writes == [], "expected skip, got %r / %r" % (r, g.writes))
+    check(written(r) == {} and g.writes == [], "expected skip, got %r / %r" % (r, g.writes))
 
 run("t1 title-race dropped", t1)
 run("t2 normal title write", t2)

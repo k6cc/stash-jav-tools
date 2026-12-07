@@ -4,7 +4,9 @@
 → worker 延迟翻译 → 写回验证。
 
 场景 A（假名占优日文 title+details）→ title+details 均被翻译成中文（验证优化2 逐 q 写回 + 全链路）
-场景 B（汉字占优、含少量假名）→ 保持原样不被翻译（验证优化3 跳过侧真实行为）
+场景 B（纯中文、无假名）→ 保持原样不被翻译（验证「无需翻译」侧：不写回、不打接口）
+「汉字占优就跳过」规则已删除（issue #3：日文天然汉字多于假名，会被漏判），
+故场景 B 改为纯中文文本——含假名的日文一律翻译，不再有"汉字占优保持原样"的用例。
 
 用法：
   python real_chain_v123.py --dir "E:/Temp/测试库/STA-123" --prefix STA- [--timeout 200]
@@ -42,8 +44,8 @@ def main():
         print("prefix 过短（<3 字符）"); sys.exit(1)
 
     os.makedirs(args.dir, exist_ok=True)
-    # 场景 A：假名占优（title hanzi 4 < kana 6；details hanzi 8 < kana 11）
-    # 场景 B：汉字占优（title hanzi 7 > kana 1；details hanzi 7 > kana 1）
+    # 场景 A：日文（含假名，汉字 4 : 假名 6）
+    # 场景 B：纯中文（无假名，判 zh → 不翻译、不写回）
     jobs = [
         ("%s001.mp4" % args.prefix, "testsrc2=size=1024x576:rate=30", random.randint(20, 24)),
         ("%s002.mp4" % args.prefix, "smptehdbars=size=960x540:rate=24", random.randint(16, 20)),
@@ -64,8 +66,8 @@ def main():
             '<plot>なまなかだしの物語。温泉で美少女のシーンが続く。</plot>'
             '<num>%s001</num></movie>' % (args.prefix, args.prefix),
         "%s002.nfo" % args.prefix:
-            '<movie><title>%s002 美少女 と温泉旅行</title>'
-            '<plot>美少女温泉旅行の記録。</plot>'
+            '<movie><title>%s002 美少女温泉旅行</title>'
+            '<plot>美少女温泉旅行的记录。</plot>'
             '<num>%s002</num></movie>' % (args.prefix, args.prefix),
     }
     for name, body in nfos.items():
@@ -88,9 +90,11 @@ def main():
         for x in scenes:
             print("  id=%s title=%r" % (x["id"], (x.get("title") or "")[:50]))
         sys.exit(1)
+    B_TITLE = "%s002 美少女温泉旅行" % args.prefix
+    B_PLOT = "美少女温泉旅行的记录。"
     by_title = {x["title"]: x for x in scenes}
     a = by_title.get("%s001 なまなかだし 温泉旅行" % args.prefix)
-    b = by_title.get("%s002 美少女 と温泉旅行" % args.prefix)
+    b = by_title.get(B_TITLE)
     if not a or not b:
         print("FAIL: nfo titles not applied; found:", [x["title"] for x in scenes])
         sys.exit(1)
@@ -102,7 +106,8 @@ def main():
         sa = s.find_scene(a["id"])
         sb = s.find_scene(b["id"])
         if (sa and sb and not has_kana(sa.get("title")) and not has_kana(sa.get("details"))
-                and has_kana(sb.get("title"))):
+                and (sb.get("title") or "").strip() == B_TITLE
+                and (sb.get("details") or "").strip() == B_PLOT):
             ok = True
             break
         time.sleep(8)
@@ -112,7 +117,7 @@ def main():
     print("A(%s) details: %r" % (a["id"], (sa.get("details") or "")[:70]))
     print("B(%s) title:   %r" % (b["id"], (sb.get("title") or "")[:70]))
     print("B(%s) details: %r" % (b["id"], (sb.get("details") or "")[:70]))
-    print("RESULT A translated both fields:", ok)
+    print("RESULT A translated both fields / B (中文) left untouched:", ok)
     print("cleanup: sceneDestroy %s %s -> 删 %s -> db_cleanup.py --prefix %s"
           % (a["id"], b["id"], args.dir, args.prefix))
     sys.exit(0 if ok else 1)

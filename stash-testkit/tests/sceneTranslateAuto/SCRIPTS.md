@@ -10,6 +10,7 @@
 | `test_race_guard.py` | 写前重读守卫：nfo 竞态丢字段、实体消失、重读异常 fail-closed、图库分支 | `python test_race_guard.py` | 不需要；离线 |
 | `test_guard_lang_delay.py` | 守卫语言判据（目标语言已变则不重译）+ worker 入队延迟/坏文件 | `python test_guard_lang_delay.py` | 不需要；离线 + 临时目录 |
 | `test_scan_all.py` | Full Scan & Translate：分页聚合、语言预检、dry-run 审计、单场景异常隔离、进度与计数拆细 | `python test_scan_all.py` | 不需要；离线 |
+| `test_openai_guard.py` | OpenAI 分支响应守卫：`finish_reason=length` / `refusal` / 空 content / choices 空 / max_tokens / 用量累计；Auto 与 proxy 两边用同一组用例 | `python test_openai_guard.py` | 不需要；离线打桩 |
 | `worker_e2e.py` | 已部署插件的 worker 端到端：空队列退出、到期任务处理、未到期等待 | `python worker_e2e.py` | 需要实例 + 已部署；**写插件 `auto_state/pending` 与 pid 文件** |
 | `real_chain_v123.py` | 全链路：造唯一视频 + nfo → 增量扫描 → 钩子入队 → worker 译写回 | `python real_chain_v123.py --dir <已注册库子目录> --prefix STA-` | 需要实例 + 已部署；**写库与测试目录**，需手动 `db_cleanup.py --prefix STA-` |
 

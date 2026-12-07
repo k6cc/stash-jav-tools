@@ -43,6 +43,16 @@ def check(cond, msg):
         raise AssertionError(msg)
 
 
+def ok(**fields):
+    """translate_entity 成功写回的返回形状。"""
+    return {"written": dict(fields), "skipped": {}, "cache": None, "noop": False}
+
+
+def not_written(skipped=None, cache=None):
+    """translate_entity 一个字段都没写回的返回形状。"""
+    return {"written": {}, "skipped": skipped or {}, "cache": cache, "noop": False}
+
+
 def make_settings(**over):
     s = dict(m.DEFAULTS)
     s.update(over)
@@ -103,7 +113,7 @@ def a1():
     m.log_audit = lambda msg: None
     translate_calls = []
     m.translate_entity = lambda gql, kind, eid, *a, **k: (
-        translate_calls.append((kind, eid)) or {"title": "译"})
+        translate_calls.append((kind, eid)) or ok(title="译"))
     r = m.scan_all(base_payload())
     check(g.calls == 2, "expected 2 page queries (page 3 empty breaks), got %d" % g.calls)
     check(r["needed"] == 4, "expected needed=4, got %d" % r["needed"])
@@ -128,7 +138,7 @@ def a2():
     m.log = lambda msg: None
     m.log_progress = lambda p: None
     m.log_audit = lambda msg: None
-    m.translate_entity = lambda *a, **k: {"title": "译"}
+    m.translate_entity = lambda *a, **k: ok(title="译")
     r = m.scan_all(base_payload())
     check(r["needed"] == 3, "expected needed=3 (scenes 1,3,4), got %d" % r["needed"])
 
@@ -147,7 +157,7 @@ def a3():
     m.log_progress = lambda p: progress.append(p)
     m.log_audit = lambda msg: None
     tr_calls = []
-    m.translate_entity = lambda *a, **k: (tr_calls.append(1) or {"title": "译"})
+    m.translate_entity = lambda *a, **k: (tr_calls.append(1) or ok(title="译"))
     r = m.scan_all(base_payload())
     check(r["needed"] == 0, "expected needed=0, got %d" % r["needed"])
     check(tr_calls == [], "expected no translate calls, got %d" % len(tr_calls))
@@ -174,7 +184,7 @@ def a4():
     audit = []
     m.log_audit = lambda msg: audit.append(msg)
     tr_calls = []
-    m.translate_entity = lambda *a, **k: (tr_calls.append(1) or {"title": "译"})
+    m.translate_entity = lambda *a, **k: (tr_calls.append(1) or ok(title="译"))
     payload = base_payload()
     payload["args"]["dry_run"] = True
     r = m.scan_all(payload)
@@ -206,7 +216,7 @@ def a5():
     def fake_translate(gql, kind, eid, title, details, settings, cache, limiter):
         if str(eid) == "999":
             raise RuntimeError("translate boom")
-        return {"title": "译" + title}
+        return ok(title="译" + title)
 
     m.translate_entity = fake_translate
     r = m.scan_all(base_payload())
@@ -233,11 +243,11 @@ def a6():
     translated = []
 
     def fake_translate(gql, kind, eid, title, details, settings, cache, limiter):
-        # 模拟 translate_entity 内部缓存检查：缓存命中的场景返回 None（不写回）
+        # 模拟 translate_entity 内部缓存检查：缓存命中的场景一个字段都不写回
         if kind == "scene" and str(eid) == "1":
-            return None
+            return not_written({}, cache="hit")
         translated.append((kind, eid))
-        return {"title": "译" + title}
+        return ok(title="译" + title)
 
     m.translate_entity = fake_translate
     r = m.scan_all(base_payload())
@@ -262,7 +272,7 @@ def a7():
     progress = []
     m.log_progress = lambda p: progress.append(p)
     m.log_audit = lambda msg: None
-    m.translate_entity = lambda *a, **k: {"title": "译"}
+    m.translate_entity = lambda *a, **k: ok(title="译")
     m.scan_all(base_payload())
     check(len(progress) >= 3, "expected >=3 progress calls (3 batches), got %d" % len(progress))
     check(progress[-1] == 1.0, "expected final progress 1.0, got %r" % progress[-1])
@@ -283,7 +293,7 @@ def a8():
     m.log = lambda msg: None
     m.log_progress = lambda p: None
     m.log_audit = lambda msg: None
-    m.translate_entity = lambda *a, **k: {"title": "译"}
+    m.translate_entity = lambda *a, **k: ok(title="译")
     r = m.scan_all(base_payload())
     check("scenes_translated" in r, "missing scenes_translated")
     check("galleries_translated" in r, "missing galleries_translated")

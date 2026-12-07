@@ -81,7 +81,8 @@ def a1():
     CALLS.clear()
     g = FakeGql({"id": "30", "title": CN_T, "details": ""})
     r = m.translate_entity(g, "scene", "30", JP_A, "", SETTINGS, {}, LIMITER)
-    check(r is None, "expected None, got %r" % r)
+    check(r["written"] == {}, "expected nothing written, got %r" % r)
+    check(r["skipped"].get("title") == m.SKIP_RACE, "expected race reason, got %r" % r["skipped"])
     check(g.writes == [], "expected no write, got %r" % g.writes)
     check(len(CALLS) == 1, "expected single dispatch, got %r" % CALLS)
 
@@ -90,7 +91,7 @@ def a2():
     CALLS.clear()
     g = FakeGql({"id": "31", "title": JP_B, "details": ""})
     r = m.translate_entity(g, "scene", "31", JP_A, "", SETTINGS, {}, LIMITER)
-    check(r == {"title": CN_B_TR}, "expected retranslate write, got %r" % r)
+    check(r["written"] == {"title": CN_B_TR}, "expected retranslate write, got %r" % r)
     check(len(CALLS) == 2 and CALLS[0] == [JP_A] and CALLS[1] == [JP_B],
           "expected two dispatches (snapshot then current), got %r" % CALLS)
     check(len(g.writes) == 1 and g.writes[0][1]["title"] == CN_B_TR,
@@ -104,7 +105,7 @@ def a3():
     try:
         g = FakeGql({"id": "32", "title": JP_B, "details": ""})
         r = m.translate_entity(g, "scene", "32", JP_A, "", SETTINGS, {}, LIMITER)
-        check(r is None, "expected None, got %r" % r)
+        check(r["written"] == {}, "expected nothing written, got %r" % r)
         check(g.writes == [], "expected no write, got %r" % g.writes)
     finally:
         m.dispatch_translate_multi = orig
@@ -114,7 +115,7 @@ def a4():
     CALLS.clear()
     g = FakeGql({"id": "33", "title": JP_A, "details": ""})
     r = m.translate_entity(g, "scene", "33", JP_A, "", SETTINGS, {}, LIMITER)
-    check(r == {"title": "TESC-002 场景测试冲突"}, "unexpected %r" % r)
+    check(r["written"] == {"title": "TESC-002 场景测试冲突"}, "unexpected %r" % r)
     check(len(CALLS) == 1, "expected single dispatch, got %r" % CALLS)
     check(len(g.writes) == 1, "expected one write, got %r" % g.writes)
 
@@ -132,6 +133,7 @@ m.DEAD_FILE = os.path.join(tmp, "dead.jsonl")
 PROCESSED = []
 def fake_process(conn, sid, settings, limiter):
     PROCESSED.append(sid)
+    return ("scene %s translated: title" % sid, "translated")
 m.process_task = fake_process
 m.read_stash_plugin_config = lambda gql: {"hookDelaySeconds": "0.1"}
 m.make_gql = lambda conn: (lambda *a, **k: {})

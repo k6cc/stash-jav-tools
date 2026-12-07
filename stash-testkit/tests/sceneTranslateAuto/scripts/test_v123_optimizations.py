@@ -14,12 +14,13 @@
  G3. 请求持续失败 -> 3 次重试后抛 TranslateError
  G4. title+details 同时需翻译 -> 端到端写回两条字段
 
-优化3（needs_translation zh 分支组合判据）：
- Z1. 混合标题汉字占优 -> 跳过（False）
+优化3（语言判据；「汉字占优跳过」已删除，见 issue #3）：
+ Z1. 汉字占优的日文 -> 必须翻译（True）
  Z2. 假名占优 / 纯日文 -> 判 ja 翻译（True）
  Z3. 纯中文（含番号前缀）-> 跳过（False）
- Z4. 边界：汉字==假名 -> True；番号前缀不影响判定；details 同理
+ Z4. 边界：・ー 不算假名；预检与复检互为反面
  Z5. 其他目标语言分支不受影响
+ Z6. alwaysTranslateCJK：纯 CJK 无假名也送翻（默认关）
 """
 import importlib.util, sys, os, json, tempfile, time as _time
 from urllib.parse import parse_qs, urlparse
@@ -236,7 +237,7 @@ def g4():
         g = FakeGql({"id": "41", "title": "TESC-100 タイトル", "details": "詳細テスト"})
         r = m.translate_entity(g, "scene", "41", "TESC-100 タイトル", "詳細テスト",
                                settings, {}, m.RateLimiter(1000))
-        check(r == {"title": "场景测试标题中文", "details": "详细测试中文"},
+        check(r["written"] == {"title": "场景测试标题中文", "details": "详细测试中文"},
               "both fields must be written, got %r" % r)
         check(len(g.writes) == 1
               and g.writes[0].get("title") == "场景测试标题中文"
@@ -249,16 +250,18 @@ def g4():
         m.find_scene = orig_find
 
 
-# ═══ 优化 3：needs_translation zh 分支组合判据 ════════════════════════════════
+# ═══ 语言判据：出现假名即翻译，纯 CJK 无假名判中文（issue #3 修复起，issue #3）════════
+# 旧规则「汉字数 > 假名数就跳过」已删除：日文天然汉字多于假名，会把大量真日文判成已译。
 
 m.needs_translation = real_needs_translation  # 恢复真实实现（S 组曾打桩为恒 True）
 
-# Z1. 混合标题汉字占优 -> 跳过（False）
+# Z1. 汉字占优的日文 -> 必须翻译（issue #3 的三条 + 普通日文句子）
 def z1():
-    check(m.needs_translation("SSIS-200 美少女 と温泉旅行", "zh-CN", CODE, 4) is False,
-          "hanzi-dominant mixed must skip")
-    check(m.needs_translation("美少女 と温泉旅行", "zh-CN", CODE, 4) is False,
-          "hanzi-dominant mixed (no code) must skip")
+    for t in ("機械設備の安全管理", "SSIS-200 美少女 と温泉旅行", "美少女 と温泉旅行",
+              "本作は、人気シリーズの最新作。美人OLが上司と出張先で過ごす。",
+              "彼女はいつも、僕の知らない顔を見せる。"):
+        check(m.needs_translation(t, "zh-CN", CODE, 4) is True,
+              "hanzi-dominant Japanese must translate: %r" % t)
 
 # Z2. 假名占优 / 纯日文 -> 翻译（True）
 def z2():
@@ -276,16 +279,20 @@ def z3():
     check(m.needs_translation("美少女温泉旅行", "zh-CN", CODE, 4) is False,
           "pure hanzi must skip")
 
-# Z4. 边界：汉字==假名 -> True；番号前缀不影响判定；details 同理
+# Z4. 边界：・ー 等符号不算假名；番号前缀不影响判定；预检与复检结论互为反面
 def z4():
-    check(m.needs_translation("夫の目の前で", "zh-CN", CODE, 4) is True,
-          "hanzi==kana must translate")
-    check(m.needs_translation("ABP-551 美少女 と", "zh-CN", CODE, 4) is False,
-          "code prefix must not flip hanzi-dominant verdict")
+    check(m.needs_translation("第一章・序章", "zh-CN", CODE, 4) is False,
+          "CJK middle dot must not count as kana")
+    check(m.needs_translation("第一章・序章・終", "zh-CN", CODE, 4) is False,
+          "multiple middle dots must not count as kana")
+    check(m.classify("第一章・序章", CODE) == "zh", "middle dot must not classify as ja")
     check(m.needs_translation("詳細です", "zh-CN", CODE, 4) is True,
-          "details-style hanzi==kana must translate")
+          "details-style kana must translate")
     check(m.needs_translation("測試詳細", "zh-CN", CODE, 4) is False,
           "details-style pure hanzi must skip")
+    for t in ("機械設備の安全管理", "第一章・序章", "美少女温泉旅行", "詳細です"):
+        check(m.needs_translation(t, "zh-CN", CODE, 4) != m.is_target_language(t, "zh-CN", CODE),
+              "precheck/recheck must be mirror images: %r" % t)
 
 # Z5. 其他目标语言分支不受影响
 def z5():
@@ -295,6 +302,15 @@ def z5():
           "en text must translate for zh target")
     check(m.needs_translation("美少女", "zh-TW", CODE, 4) is False,
           "zh-TW target must skip pure hanzi")
+
+# Z6. alwaysTranslateCJK：纯汉字也送翻；只对 zh 目标生效
+def z6():
+    check(m.needs_translation("製品安全管理規程", "zh-CN", CODE, 4) is False,
+          "pure kanji skipped by default")
+    check(m.needs_translation("製品安全管理規程", "zh-CN", CODE, 4, True) is True,
+          "alwaysTranslateCJK must send pure kanji")
+    check(m.needs_translation("製品安全管理規程", "ja", CODE, 4, True) is True,
+          "ja target unaffected by the switch")
 
 
 run("S1 same-snapshot keeps enqueued_at", s1)
@@ -306,11 +322,12 @@ run("G1 per-q requests in order", g1)
 run("G2 empty response falls back", g2)
 run("G3 failure raises TranslateError", g3)
 run("G4 title+details both written back", g4)
-run("Z1 hanzi-dominant mixed skipped", z1)
+run("Z1 hanzi-dominant Japanese translated", z1)
 run("Z2 kana-dominant/pure-ja translated", z2)
 run("Z3 pure hanzi (with code) skipped", z3)
 run("Z4 boundary samples", z4)
 run("Z5 other targets unaffected", z5)
+run("Z6 alwaysTranslateCJK switch", z6)
 
 for s, n in results:
     print(f"{s}  {n}")

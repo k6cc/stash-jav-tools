@@ -1,6 +1,6 @@
 # Javstash Autofill+
 
-> v1.3.7：任务页新增「Backfill stash-box ID (Preview)」预检——先报缺该源 ID 的场景数（纯本地），再按 sample（默认 5、上限 20）真查几条但不写库，给标量字段的现值 → 源值；演员/工作室/tag 只报数量、不解析实体
+> v1.3.8：日志页合并结果——钩子派生的延迟 worker 把结果写进缓冲，按任务类型静默后统一上报（场景 10 秒、演员 5 秒），一批结果一行汇总（含失败/合并明细，其余指向插件日志）；演员钩子的结果以前进不了日志页，这次一并接上
 
 新演员创建时自动从 JAVStash 补全元数据；新场景入库时按文件指纹（oshash）自动从 JAVStash 补空白字段与 stash_id。纯后台 Python，无 UI 注入。
 
@@ -64,8 +64,10 @@
 
 | 位置 | 内容 |
 |---|---|
-| Stash 日志页（前缀 `[Plugin / Javstash Autofill+]`） | 入队、填充成功（写了哪些字段）、失败原因、等合并而跳过 |
-| 插件目录 `javstash_autofill_plus.log` | 全部过程，含没上报的跳过（无指纹匹配、场景已被合并删除） |
+| Stash 日志页（前缀 `[Plugin / Javstash Autofill+]`） | 一批结果合并成一行汇总（`scene 3 / performer 1: filled 3, merged 1, skipped 1`）+ 最多 3 条明细（失败/合并优先，其余指向插件日志）；只有一条结果时直接原文一行。场景与演员各自到期，不会互相拖；批量入库不再一个场景一行 |
+| 插件目录 `javstash_autofill_plus.log` | 全部过程：入队、逐条结果，含没上报的跳过（无指纹匹配、场景已被合并删除） |
+| 插件目录 `auto_state/report_buffer.jsonl` | 结果暂存区。延迟 worker 各写一条，最后一个按**任务类型**静默后统一上报：场景 10 秒（扫描入库天然成批）、演员 5 秒（手动新建通常只有一条，不该被场景窗口拖着）；同一批最多等 60 秒先出一批 |
+| 插件目录 `auto_state/report_flush.lock` | 上报互斥锁，保证同时只有一个 worker 在汇总；worker 被硬杀留下的锁超过 120 秒自动作废 |
 | 插件目录 `auto_state/report_pending.jsonl` | 上报失败（重试 1 次仍失败）的行先排队，下一次延迟 worker 开头以 `(delayed)` 前缀补发，队列随后清空；报错不丢 |
 
 ## 备注

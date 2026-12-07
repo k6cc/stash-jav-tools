@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Javstash Autofill+ v1.3.7
+Javstash Autofill+ v1.3.8
 Stash plugin: Performer.Create.Post hook + Scene.Create.Post hook.
 Unified performer resolution (scene fill, backfill task and manual creation share it):
   - stash-id first: reverse-lookup the local performer carrying (endpoint, stash_id);
@@ -133,6 +133,213 @@ def flush_pending_reports(conn):
     """Replay lines whose report failed last time. Called at worker start."""
     for text in _take_pending_reports():
         report_to_stash(conn, "(delayed) " + text)
+
+
+# ---------- result buffer: one line per burst, quiet window per task kind ----------
+# 场景钩子天然成批（一次扫描入库 20 部），窗口要够长才合得上；演员钩子通常一次
+# 只有一个（手动新建），窗口短才不拖单条任务的体验。统一用一个窗口时二者必伤其一。
+REPORT_QUIET_SECONDS = {"scene": 10, "performer": 5}
+REPORT_DEFAULT_QUIET = 10
+REPORT_MAX_WAIT = 60
+REPORT_LOCK_TTL = 120
+
+def _report_buffer_file():
+    return os.path.join(os.path.dirname(__file__), "auto_state", "report_buffer.jsonl")
+
+def _report_lock_file():
+    return os.path.join(os.path.dirname(__file__), "auto_state", "report_flush.lock")
+
+def report_result(conn, kind, ok, text):
+    """Queue one result line and let the last worker flush the burst.
+
+    Workers are detached with stderr on DEVNULL, so a burst (a scan import
+    creates N scenes, one worker each) can neither print per event - the log
+    page is a ~30 line ring buffer - nor stay silent. Every worker appends its
+    result here and then tries to become the flusher; the flusher waits for
+    this kind's own quiet window (scene 10 s, performer 5 s; hard cap 60 s so a
+    long burst still reports) and sends the batch as one summary plus a few
+    details."""
+    if not text:
+        return
+    path = _report_buffer_file()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": int(time.time()), "kind": kind, "ok": ok,
+                                "text": text}, ensure_ascii=False) + "\n")
+    except Exception as e:
+        log(f"report buffer write failed: {e}")
+        report_to_stash(conn, text)  # 缓冲写不进就别丢这一条
+        return
+    flush_report_buffer(conn)
+
+def _read_report_buffer(path):
+    rows = []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    return rows
+
+def _take_report_buffer():
+    path = _report_buffer_file()
+    taken = path + ".flush"
+    try:
+        if os.path.exists(taken):
+            os.unlink(taken)
+        os.rename(path, taken)
+    except OSError:
+        return []
+    rows = _read_report_buffer(taken)
+    try:
+        os.unlink(taken)
+    except OSError:
+        pass
+    return rows
+
+def _acquire_report_lock():
+    path = _report_lock_file()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    except OSError:
+        return False
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, ("%d %d" % (os.getpid(), int(time.time()))).encode())
+            os.close(fd)
+            return True
+        except FileExistsError:
+            try:
+                stamp = int(open(path, "r", encoding="utf-8").read().split()[1])
+            except Exception:
+                stamp = 0
+            if time.time() - stamp > REPORT_LOCK_TTL:  # 残留锁（worker 被硬杀）
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+                continue
+            return False
+        except OSError as e:
+            log(f"report lock failed: {e}")
+            return False
+    return False
+
+def _release_report_lock():
+    try:
+        os.unlink(_report_lock_file())
+    except OSError:
+        pass
+
+def _put_back_report_buffer(rows, conn):
+    """Return the rows that are not due yet to the buffer.
+
+    Only the kinds whose window elapsed are sent; the rest must survive this
+    pass, otherwise a performer result arriving during a scene burst would be
+    delayed by the scene window. New arrivals keep appending behind them."""
+    if not rows:
+        return
+    path = _report_buffer_file()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            for r in rows:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    except Exception as e:
+        log(f"report buffer rewrite failed: {e}; reporting now")
+        for r in rows:  # 回写失败宁可提前发，也不丢这一条
+            text = (r.get("text") or "").strip()
+            if text:
+                report_to_stash(conn, text)
+
+def _split_ready(rows, started):
+    """Split the buffer into rows whose kind is due and rows still waiting.
+
+    Due = that kind's newest result has been quiet for the kind's window, or the
+    flusher has been waiting for REPORT_MAX_WAIT. Judging by row count instead
+    does not work: a burst arrives a few seconds apart, so each worker usually
+    sees only its own row in the buffer and would never merge."""
+    now = time.time()
+    newest = {}
+    for r in rows:
+        kind = r.get("kind") or "?"
+        t = float(r.get("t") or 0)
+        if t > newest.get(kind, 0):
+            newest[kind] = t
+    ready, waiting = [], []
+    for r in rows:
+        kind = r.get("kind") or "?"
+        window = REPORT_QUIET_SECONDS.get(kind, REPORT_DEFAULT_QUIET)
+        if now - newest.get(kind, 0) >= window or now - started >= REPORT_MAX_WAIT:
+            ready.append(r)
+        else:
+            waiting.append(r)
+    return ready, waiting
+
+def _summarize_report_rows(rows):
+    """One result is reported verbatim; a burst becomes a summary + <=3 details."""
+    if len(rows) == 1:
+        return [rows[0].get("text") or ""]
+    kinds = {}
+    counts = {}
+    for r in rows:
+        kind = r.get("kind") or "?"
+        ok = r.get("ok") or "?"
+        kinds[kind] = kinds.get(kind, 0) + 1
+        counts[(kind, ok)] = counts.get((kind, ok), 0) + 1
+    head = " / ".join("%s %d" % (k, n) for k, n in sorted(kinds.items()))
+    parts = ", ".join("%s %d" % (ok, n) for (_kind, ok), n
+                      in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+    lines = ["%s: %s" % (head, parts)]
+    rank = {"failed": 0, "merged": 1, "skipped": 2, "filled": 3}
+    details = sorted(rows, key=lambda r: rank.get(r.get("ok"), 4))
+    shown = 0
+    for r in details:
+        if shown >= 3:
+            break
+        text = (r.get("text") or "").strip()
+        if not text:
+            continue
+        lines.append(text if len(text) <= 160 else text[:157] + "...")
+        shown += 1
+    rest = len(rows) - shown
+    if rest > 0:
+        lines.append("%d more in javstash_autofill_plus.log" % rest)
+    return lines
+
+def flush_report_buffer(conn):
+    """Send each kind once that kind has been quiet for its own window."""
+    if not _acquire_report_lock():
+        return
+    try:
+        started = time.time()
+        while True:
+            rows = _read_report_buffer(_report_buffer_file())
+            if not rows:
+                return
+            ready, _waiting = _split_ready(rows, started)
+            if not ready:
+                time.sleep(1)
+                continue
+            taken = _take_report_buffer()
+            if not taken:
+                return
+            ready, waiting = _split_ready(taken, started)  # 以取走的快照为准
+            _put_back_report_buffer(waiting, conn)
+            for line in _summarize_report_rows(ready):
+                if line:
+                    report_to_stash(conn, line)
+    finally:
+        _release_report_lock()
 
 # ---------- Stash GraphQL ----------
 def make_gql(conn):
@@ -1076,7 +1283,7 @@ def fill_scene_later_mode(sid):
     merge_to = pending_merge(scene)
     if merge_to:
         log(f"scene {sid}: pending merge into scene {merge_to}, skip")
-        report_to_stash(conn, f"scene {sid} skipped: waiting for merge into scene {merge_to}")
+        report_result(conn, "scene", "skipped", f"scene {sid} skipped: waiting for merge into scene {merge_to}")
         return
     rows = scrape_scene_full(gql, sid, src, scene, settings.get("sceneCodeFallback") is not False)
     if not rows:
@@ -1086,10 +1293,10 @@ def fill_scene_later_mode(sid):
         upd = apply_scene_fill(gql, sid, scene, sc, src, ow=build_scene_ow(settings))
         keys = sorted(k for k in upd if k != "id")
         log(f"scene {sid}: filled {keys}")
-        report_to_stash(conn, f"scene {sid}: filled {', '.join(keys) if keys else 'nothing'}")
+        report_result(conn, "scene", "filled", f"scene {sid}: filled {', '.join(keys) if keys else 'nothing'}")
     except Exception as e:
         log(f"scene {sid}: delayed fill error: {e}")
-        report_to_stash(conn, f"scene {sid} failed: {str(e)[:160]}")
+        report_result(conn, "scene", "failed", f"scene {sid} failed: {str(e)[:160]}")
 
 def handle_scene_create(payload, conn, gql):
     ctx = (payload.get("args", {}) or {}).get("hookContext", {}) or {}
@@ -1105,7 +1312,8 @@ def handle_scene_create(payload, conn, gql):
     # immediately would race it; the delayed worker re-reads the scene after a
     # short wait and fills empty-only.
     spawn_fill_later(conn, sid)
-    log_info(f"scene {sid}: queued delayed fill ({_scene_fill_delay(settings)}s)")
+    # 入队行只进文件：规范要求钩子正常路径静默，结果由 buffered flusher 汇总上报
+    log(f"scene {sid}: queued delayed fill ({_scene_fill_delay(settings)}s)")
 
 def handle_scene_backfill(payload, conn, gql):
     """Task: scan all scenes missing the configured stash-box endpoint, look them up by file hash and fill."""
@@ -1275,7 +1483,7 @@ def handle_performer_create(payload, conn, gql):
                          env=env, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
-        log_info(f"performer {pid}: queued delayed fill")
+        log(f"performer {pid}: queued delayed fill")
     except Exception as e:
         log_info(f"performer {pid}: delayed fill spawn failed ({e})")
 
@@ -1285,12 +1493,13 @@ def fill_performer_later_mode(pid):
     gql = make_gql(conn)
     settings = get_settings(gql)
     if settings.get("performerFill") is False:
-        log_info(f"performer {pid}: performer fill disabled"); return
+        report_result(conn, "performer", "skipped", f"performer {pid}: fill disabled in settings"); return
     time.sleep(_performer_fill_delay(settings))
     try:
         fill_performer(gql, conn, pid)
     except Exception as e:
         log(f"performer {pid}: delayed fill error: {e}")
+        report_result(conn, "performer", "failed", f"performer {pid} failed: {str(e)[:160]}")
 
 def fill_performer(gql, conn, pid):
     """Unified performer fill (async worker). Origin is decided by the performer's
@@ -1304,9 +1513,10 @@ def fill_performer(gql, conn, pid):
     try:
         perf = get_performer(gql, pid)
     except Exception as e:
-        log(f"get_performer error {pid}: {e}"); log_info(f"performer {pid}: fetch error, skip"); return
+        log(f"get_performer error {pid}: {e}")
+        report_result(conn, "performer", "failed", f"performer {pid}: fetch error, skip"); return
     if not perf or not perf.get("name"):
-        log_info(f"performer {pid}: no name, skip"); return
+        report_result(conn, "performer", "skipped", f"performer {pid}: no name yet, skip"); return
     name = perf["name"]
     targets = [name] + list(perf.get("alias_list") or [])
     settings = get_settings(gql)
@@ -1322,13 +1532,15 @@ def fill_performer(gql, conn, pid):
         ep = (sids[0].get("endpoint") or "").strip()
         rid = (sids[0].get("stash_id") or "").strip()
         if not ep or not rid:
-            log(f"performer {pid} '{name}': bad stash_ids, skip"); return
+            log(f"performer {pid} '{name}': bad stash_ids, skip")
+            report_result(conn, "performer", "skipped", f"performer {pid} '{name}': bad stash_ids, skip"); return
         # ① reverse lookup: the same stash-id already lives on another local performer
         dup = find_by_stash_id(gql, ep, rid, exclude_id=pid)
         if dup:
             dest = get_performer(gql, dup)
             if not dest:
-                log(f"performer {pid} '{name}': reverse-hit {dup} unreadable, skip"); return
+                log(f"performer {pid} '{name}': reverse-hit {dup} unreadable, skip")
+                report_result(conn, "performer", "skipped", f"performer {pid} '{name}': reverse-hit {dup} unreadable, skip"); return
             extra = [name] + list(perf.get("alias_list") or [])
             cand = fetch_performer_by_id(gql, ep, rid)
             if cand:
@@ -1343,19 +1555,20 @@ def fill_performer(gql, conn, pid):
             if cand:
                 apply_image_async(conn, dup, dest, cand, overwrite=ow.get("image"))
             log(f"performer {pid} '{name}': MERGED into {dup} (stash-id match, fields={sorted(values.keys())})")
-            log_info(f"performer {pid} '{name}': merged into {dup} (stash-id match)")
+            report_result(conn, "performer", "merged", f"performer {pid} '{name}': merged into {dup} (stash-id match)")
             return
         # ② no local reverse-hit -> fill directly by stash-id (bypasses name matching)
         cand = fetch_performer_by_id(gql, ep, rid)
         if not cand:
             log(f"performer {pid} '{name}': stash-id fetch failed ({ep}/{rid}), skip")
-            log_info(f"performer {pid} '{name}': stash-id fetch failed, skip"); return
+            report_result(conn, "performer", "failed", f"performer {pid} '{name}': stash-id fetch failed, skip"); return
         values = build_update(perf, cand, primary_name=name, extra_aliases=[], set_name=False, ow=ow)
         if values:
             performer_update(gql, pid, values)
         apply_image_async(conn, pid, perf, cand, overwrite=ow.get("image"))
         log(f"performer {pid} '{name}': filled by stash-id {rid} ({sorted(values.keys())})")
-        log_info(f"performer {pid} '{name}': filled by stash-id")
+        report_result(conn, "performer", "filled",
+                      f"performer {pid} '{name}': filled {sorted(values.keys())} (by stash-id)")
         return
 
     # ---------- no stash-id: 0.9 name match on the manual source ----------
@@ -1364,13 +1577,13 @@ def fill_performer(gql, conn, pid):
     cands = scrape_source(gql, name, source_input)
     if not cands:
         log(f"performer {pid} '{name}': no candidate ({source_input}), keep blank")
-        log_info(f"performer {pid} '{name}': no candidate, skip"); return
+        report_result(conn, "performer", "skipped", f"performer {pid} '{name}': no candidate, skip"); return
     scored = sorted(((match_score(targets, [c.get("name")] + split_aliases(c.get("aliases"))), c)
                      for c in cands), key=lambda x: x[0], reverse=True)
     top_score, top = scored[0]
     if top_score < threshold:
         log(f"performer {pid} '{name}': best score {top_score:.2f} < {threshold}, keep blank")
-        log_info(f"performer {pid} '{name}': score {top_score:.2f} too low, skip"); return
+        report_result(conn, "performer", "skipped", f"performer {pid} '{name}': score {top_score:.2f} too low, skip"); return
     cand_name = (top.get("name") or "").strip()
     cand_ep = (source_input.get("stash_box_endpoint") or "").strip()
     cand_rid = (top.get("remote_site_id") or "").strip()
@@ -1379,13 +1592,15 @@ def fill_performer(gql, conn, pid):
     if dup:
         dup_perf = get_performer(gql, dup)
         if not dup_perf:
-            log(f"performer {pid} '{name}': candidate-name hit {dup} unreadable, keep blank"); return
+            log(f"performer {pid} '{name}': candidate-name hit {dup} unreadable, keep blank")
+            report_result(conn, "performer", "skipped", f"performer {pid} '{name}': candidate {dup} unreadable, skip"); return
         dup_sids = {s.get("stash_id") for s in (dup_perf.get("stash_ids") or []) if s.get("stash_id")}
         if dup_sids and cand_rid not in dup_sids:
             # the candidate identity is anchored to another performer -> conservative:
             # never merge (irreversible) nor attach the id; keep the new one blank.
             log(f"performer {pid} '{name}': '{cand_name}' exists as {dup} with other stash ids, keep blank (conservative)")
-            log_info(f"performer {pid} '{name}': candidate identity conflict, keep blank"); return
+            report_result(conn, "performer", "skipped",
+                          f"performer {pid} '{name}': '{cand_name}' exists as {dup} with other stash ids, keep blank"); return
         extra = [name] + list(perf.get("alias_list") or [])
         values = build_update(dup_perf, top, primary_name=dup_perf["name"],
                               extra_aliases=extra, set_name=False, ow=ow)
@@ -1400,7 +1615,8 @@ def fill_performer(gql, conn, pid):
         apply_image_async(conn, dup, dup_perf, top, overwrite=ow.get("image"))
         log(f"performer {pid} '{name}': MERGED into {dup} '{dup_perf['name']}' "
             f"(name/alias match, fields={sorted(values.keys())}, score={top_score:.2f})")
-        log_info(f"performer {pid} '{name}': merged into {dup}"); return
+        report_result(conn, "performer", "merged", f"performer {pid} '{name}': merged into {dup} '{dup_perf['name']}'")
+        return
     # no duplicate: created name stays primary (default); scraper name becomes an alias
     use_scraper_name = settings.get("owPerformerName")
     if use_scraper_name is None: use_scraper_name = False
@@ -1419,7 +1635,7 @@ def fill_performer(gql, conn, pid):
         performer_update(gql, pid, values)
     apply_image_async(conn, pid, perf, top, overwrite=ow.get("image"))
     log(f"performer {pid} '{name}' [{mode}]: filled {sorted(values.keys())} (score={top_score:.2f})")
-    log_info(f"performer {pid} '{name}': filled {sorted(values.keys())}")
+    report_result(conn, "performer", "filled", f"performer {pid} '{name}': filled {sorted(values.keys())}")
 
 # ---------- main ----------
 def main():

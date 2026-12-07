@@ -1,13 +1,13 @@
 # tagMergeAuto
 
-> v1.2.6：钩子日志改队列静默 + 一次性汇总——10 秒静默窗口内的事件合并成一行写日志页，上报失败排进 `.tgm_state/pending.jsonl` 下次补发；文件日志保留逐条明细
+> v1.2.7：任务页新增「Full Scan (Preview)」全库预演——走同一套映射与防链式规则，只报「几组会合并、几个目标 tag 会新建、吸收多少源 tag」，不建 tag 不合并
 
 Stash 纯后台插件（`interface: raw`，不注入任何页面脚本/样式）：按优先级链读取插件目录的映射库（`tag_merge_map_<界面语言>.custom.json` → `tag_merge_map.custom.json` → `tag_merge_map_<界面语言>.json` → `tag_merge_map.json`），把名称相似的 tags（英文/日文/中文变体）自动合并为规范中文 tag。
 
 与 UI 版 [tagMerge](../tagMerge/README.md) 使用**同一套解析与合并逻辑**（归一化精确匹配、防链式、幂等、源名补写进目标别名），但触发方式完全自动化：
 
 - **钩子（自动）**：新 tag 创建（`Tag.Create.Post`）时立即查映射库，命中即合并进目标；目标 tag 不存在时先创建再合并；合并成功后若开关开（默认），自动给目标 tag 补 stash_id
-- **任务（手动）**：任务列表页「Full Scan & Merge」全库合并存量源 tag；「Fill Stash IDs」批量为存量 tag 补 stash_id
+- **任务（手动）**：任务列表页「Full Scan & Merge」全库合并存量源 tag；「Full Scan (Preview)」只读预演（会合并多少组、会新建几个目标 tag、吸收多少源 tag，不合并任何东西）；「Fill Stash IDs」批量为存量 tag 补 stash_id
 
 ## 依赖
 
@@ -39,6 +39,7 @@ Stash 纯后台插件（`interface: raw`，不注入任何页面脚本/样式）
 |---|---|---|
 | 钩子 `Tag.Create.Post` | 任意 tag 创建 | 归一化查映射库 sources → 命中则合并进目标（目标不存在先建）→ 源名补写目标别名 → 自动补 stash_id |
 | 任务「Full Scan & Merge」 | 任务列表页手动点击 | 全库扫描，按映射库合并全部可合并分组（源数降序），存量兜底 |
+| 任务「Full Scan (Preview)」 | 任务列表页手动点击 | 全库预演：同样走映射与防链式规则，只报「几组会合并、几个目标 tag 会新建、吸收多少源 tag」，不建 tag、不合并 |
 | 任务「Fill Stash IDs」 | 任务列表页手动点击 | 按候选词从 stash-box 为存量 tag 批量补写（已写入词自动跳过） |
 
 合并行为与 UI 版一致：

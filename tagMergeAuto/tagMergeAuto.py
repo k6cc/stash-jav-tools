@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Tag Merge Auto v1.2.6: 后台自动合并 tag（tagMerge 的无 UI 版本，零网络、零设置，由 tagMergeBackend 更名）。
+Tag Merge Auto v1.2.7: 后台自动合并 tag（tagMerge 的无 UI 版本，零网络、零设置，由 tagMergeBackend 更名）。
 
 - 钩子 Tag.Create.Post：新 tag 创建时立即查本地映射库 tag_merge_map.json，
   命中（归一化精确匹配）则合并进目标 tag；目标不存在时先创建再合并。
@@ -32,7 +32,7 @@ MAP_FILE = os.path.join(PLUGIN_DIR, "tag_merge_map.json")
 LOG = os.path.join(PLUGIN_DIR, "tag_merge_auto.log")
 FILL_CACHE_FILE = os.path.join(PLUGIN_DIR, "fill_cache.json")
 
-# 钩子日志聚合（规范见 docs/reference/background-plugin-hook-logging.md）：
+# 钩子日志聚合（规范见 docs/reference/background-plugin-logging-and-preview.md）：
 # 钩子把「合并/跳过/失败」写成事件行，由一次性 summary worker 在静默窗口后汇总成一行送日志页。
 STATE_DIR = os.path.join(PLUGIN_DIR, ".tgm_state")
 EVENTS_FILE = os.path.join(STATE_DIR, "events.jsonl")
@@ -491,6 +491,50 @@ def fill_all(gql, box_name, force=False):
 
 
 # ---------- 任务：全量扫描合并 ----------
+# ---------- 任务（预检）：只读映射，报「会合并多少组」 ----------
+def scan_all_preview(gql, lang, samples=5):
+    """预检：与 scan_all 同一套分组与防链式规则，但不建 tag、不合并、不写别名。
+    零网络、零写入，全量跑一遍的成本只有读一次 tag 列表。"""
+    data = gql(Q_TAGS, {})
+    tags = ((data or {}).get("findTags") or {}).get("tags") or []
+    mapping, map_err, _map_path = load_map(lang)
+    if map_err:
+        log_info("Preview: mapping %s, nothing would merge" % map_err)
+        return {"preview": True, "tags": len(tags), "groups": 0, "note": "mapping %s" % map_err}
+    groups = build_groups(tags, mapping)
+    consumed = {}
+    would = 0
+    would_create = 0
+    sources_total = 0
+    head = []
+    for g in groups:
+        # 与 run_group 的取源规则一致，计数才对得上实际执行
+        sources = [s for s in g["sources"]
+                   if s["id"] not in consumed and not (g["dest"] and s["id"] == g["dest"]["id"])]
+        if not sources:
+            continue
+        would += 1
+        created = not g["dest"]
+        if created:
+            would_create += 1
+        sources_total += len(sources)
+        for s in sources:
+            consumed[s["id"]] = True
+        detail = "'%s' <- %d tag(s)%s" % (g["target"], len(sources),
+                                          " (target tag would be created)" if created else "")
+        log("preview   merge %s" % detail, to_stderr=False)
+        if len(head) < samples:
+            head.append(detail)
+    log_info("Preview: %d tag(s) -> %d group(s) would merge, %d new target tag(s), %d tag(s) absorbed"
+             % (len(tags), would, would_create, sources_total))
+    for d in head:
+        log_info("Preview   " + d)
+    log("scan_all_preview done: tags=%d groups=%d new_targets=%d absorbed=%d"
+        % (len(tags), would, would_create, sources_total), to_stderr=False)
+    return {"preview": True, "tags": len(tags), "groups": would,
+            "would_create_target": would_create, "sources_absorbed": sources_total}
+
+
 def scan_all(gql, lang):
     data = gql(Q_TAGS, {})
     tags = ((data or {}).get("findTags") or {}).get("tags") or []
@@ -779,7 +823,15 @@ def main():
                 pass
         print(json.dumps({"output": "ok"}))
         return
-    if mode == "scan_all":
+    if mode == "scan_all_preview":
+        try:
+            r = scan_all_preview(gql, lang)
+            log("scan_all_preview result: %s" % r, to_stderr=False)
+            print(json.dumps({"output": r}))
+        except Exception as e:
+            log("scan_all_preview error: %s" % e)
+            print(json.dumps({"output": "error", "error": str(e)}))
+    elif mode == "scan_all":
         try:
             r = scan_all(gql, lang)
             log("scan_all done: %s" % r)

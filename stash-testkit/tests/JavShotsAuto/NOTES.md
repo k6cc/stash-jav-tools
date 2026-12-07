@@ -10,7 +10,8 @@
 | 源码 | `E:\Temp\stash-jav-tools\JavShotsAuto\`（部署到 `E:\stashAPP\plugins\k6cc\JavShotsAuto`） |
 | 运行状态 | 插件目录 `.jsa_state\`：`state.json`（状态库 + `run` 标记）、`queue.jsonl`、`worker.log`、`report_pending.jsonl`、`run_abnormal.warned` |
 | 日志页读取 | `stash-testkit/log_tail.py`（GraphQL `logs`，不用登录 UI） |
-| 日志规范 | `docs/reference/background-plugin-hook-logging.md` |
+| 日志规范 | `docs/reference/background-plugin-logging-and-preview.md` |
+| 预检回归 | `python stash-testkit/preview_dryrun.py --plugin JavShotsAuto`（断言不下载不入队，只数 `folder_ready` / `would_download`） |
 
 ## 实测口径
 

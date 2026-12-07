@@ -134,6 +134,7 @@ stash-testkit/
 ### 插件后端
 
 - **op 参数里的布尔 `false` 不能写 `str(args.get(k,"") or "")`**：`False or ""` 得空串，开关变成只能开不能关；按 `is None` 判断参数是否传了。
+- **预检任务必须零 mutation**：给写函数加 `dry=True` 时，`__write_image` / `tagCreate` / `sceneUpdate` 这类写调用要走 `if dry: 计数 return`，别只在外面「读完再判断跳不跳」。改完跑 `preview_dryrun.py`（假 gql 记录 mutation，断言 0 次），并回归一次正式任务确认 wet 路径仍写。
 
 ### 工具链
 
@@ -144,6 +145,7 @@ stash-testkit/
 - **`reloadPlugins` 只认代码与 `version`**：改完 README / docs 这类文件不会因为重载就同步到部署副本，`deploy_plugin.py <src> --check` 逐文件比 md5，别拿版本号当同步凭据。
 - **`logs` 响应可能夹带历史非 UTF-8 字节**（GBK 输出混在 UTF-8 流里）：严格解码会让整条轮询崩，一律用 `errors="replace"`（`stash_client.py` 已内置）。
 - **手工 `python <插件>.py` 跑的 stderr 不进 Stash 日志页**：日志页只收 Stash 自己拉起的插件进程（`[Plugin / <名>]` 前缀）。要验证「钩子写进日志页」必须让 Stash 触发（改场景字段 / 任务页 / `runPluginOperation`），再用 `log_tail.py --wait` 等行；本地直跑的 stderr 只在你自己的控制台。
+- **打桩日志时别把 `mod.log` 整个换成函数**：`import log` + `log.LogInfo(...)` 的插件（ImageMetaSync / JavShotsAuto）里 `log` 是模块，换成函数后所有 `log.LogInfo` 立刻 `AttributeError`。只替换模块上的 `LogInfo/LogWarning/LogError`；模块自己定义 `def log(...)` 的插件（tagMergeAuto / studioToolsAuto / javstashAutofill+）才换函数，且语义各不相同——`to_stderr` 进日志页、纯 `log()` 只进文件（`preview_dryrun.py` 的 `capture_logs` 已按此分流）。
 - **插件日志行不要自带时间戳和 `[插件名]` 前缀**：Stash 已加 `时间 + [Plugin / 名]`，再自带一遍就是 `[Plugin / X] 2026-… [X] …` 双重前缀（`log_tail.py` 输出可直接看出）。
 - **破坏性测试前备份**：实例数据目录或 `stash-go.sqlite`。
 - **测流媒体/播放别用 `--virtual-time-budget`**：headless Chrome 加该参数时媒体时钟不推进、`currentTime` 恒为 0，验证播放与 seek 恢复必须跑真实时间。
@@ -163,6 +165,7 @@ stash-testkit/
 | `db_cleanup.py` | 测试收尾 DB 孤儿清理（`--prefix` 白名单，`--dry-run` 预览） |
 | `plugin_op.py` | 任意插件跑 `runPluginOperation`，参数走 JSON 文件/串（多行规则与正则在 shell 里必被吃引号） |
 | `log_tail.py` | 读 Stash 服务器日志页（GraphQL `{ logs { time level message } }`）：按插件名/关键词过滤、`--since` 限时、`--wait <正则>` 轮询等新行。验证纯后台插件的日志页输出用它，不用登录 UI |
+| `preview_dryrun.py` | 五个纯后台插件（ImageMetaSync / tagMergeAuto / studioToolsAuto / javstashAutofill+ / JavShotsAuto）的预检任务离线守卫：假 gql 记录所有 mutation，断言「写调用 0 次 + 页面汇总行齐全 + 样例 ≤5 + 计数对得上」，顺带回归一次 wet 路径确认真的会写。`--list` 列用例、`--plugin <名>` 单跑；改完预检或发版前跑 |
 | `state_snapshot.py` | 插件 `plugin-data/<id>/state.json` 快照 / 还原 / 查看；`stats [--field k] [--top]` 看每层键的填充数或某字段取值分布（删「兼容旧值」分支前先确认命中 0） |
 | `deploy_plugin.py` | 同步插件源码到实例 → `reloadPlugins` → 轮询校验 `version`；同 id 旧副本报警。`--check` 只逐文件比 md5（源改过文档但没再同步会立刻报出来；Stash 生成的 `manifest` 已排除） |
 | `set_plugin_config.py` | 安全改插件配置：`configuration{plugins}` 读整份 → 合并 `key=value` / `--unset key` → 整份 `configurePlugin` → 回读校验。默认拒绝键数变少的写入（防整份替换丢配置）；`--dump` 看现状、`--dry-run` 只看差异。**切模式/改任何插件配置都用它** |

@@ -69,4 +69,6 @@ UI 填充 ID 预览卡片的外链按钮即用此规则（`boxTagUrl`）。
 | `tagmap_verify.py` | 双文件同步 + 键内重复 + 反链 + 源核对 + unmapped 统计 |
 | `tagmap_scrape_defs.py` | 经本地 stash 刮 stashdb/theporndb 定义（`--endpoint --name/--file --out`） |
 
+预检回归：`python stash-testkit/preview_dryrun.py --plugin tagMergeAuto`（假 gql，断言 `tagCreate` / `tagsMerge` 0 次，只报 `would merge / new target / absorbed`）。
+
 审计数据见 `audit/`（532 未映射抓取定义、分类、三轮 unmapped 清单）。

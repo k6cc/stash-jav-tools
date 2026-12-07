@@ -16,7 +16,7 @@
 - 日志只在 Stash 内存里（环形缓冲），重启容器即清空；要留档请重定向到文件。
 - 行首的 `[Plugin / <插件>]` 前缀由 Stash 自己加，插件正文里不要再重复时间戳和插件名。
 - 日志页里能看到插件 stderr 的前提是该插件 yml 有 `errLog: info`；detached 进程看不到，
-  它得反过来调 `runPluginOperation(mode=report)`（见 docs/reference/background-plugin-hook-logging.md）。
+  它得反过来调 `runPluginOperation(mode=report)`（见 docs/reference/background-plugin-logging-and-preview.md）。
 """
 import argparse
 import datetime as dt

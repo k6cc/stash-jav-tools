@@ -26,6 +26,7 @@
 | 测 `fillTagsTitleCode=OFF` 时两条路径的行为 | `python scripts/test_title_off.py`（结束会还原设置） |
 | 校验插件用到的 GraphQL 字段在当前版本可用 | `python scripts/probe_schema.py` |
 | 触发钩子并抓后台进程日志 | `python scripts/probe_hook_trigger.py <image_id> <gallery_id>` |
+| 预检任务回归（零 mutation） | `python stash-testkit/preview_dryrun.py --plugin ImageMetaSync`（断言 `imageUpdate` 0 次，顺带跑 wet 路径确认还是 3 张） |
 | 测「tag 被合并删除后仍用旧 id 写入」的后果 | `python scripts/test_tag_race.py probe` / `restore` |
 | 测 tags 只同步一半后能否自愈 | `python scripts/test_tag_partial.py run` / `show` |
 | 批量任务前后差异 | `python scripts/verify_image_meta_sync.py snapshot` → 跑任务 → `diff` |

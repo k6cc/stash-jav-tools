@@ -9,6 +9,8 @@
 |---|---|
 | `scripts/` | 全部脚本（7 个离线单测 + 2 个真库 E2E + 1 个直抓探针），逐个用途/跑法/副作用见 [`SCRIPTS.md`](SCRIPTS.md) |
 
+补档预检（`scene_backfill_preview`）回归：`python stash-testkit/preview_dryrun.py --plugin "javstashAutofill+"` —— 假 gql，断言候选筛选 / `sceneUpdate` 0 次，且日志页只出汇总 + ≤5 条样例（逐字段 diff 只进文件）。
+
 ## 快速验证
 
 1. 离线（不碰实例，约 1s）：`test_unified_resolve.py`、`test_cover_race.py`、`test_tag_create_null.py`、`test_code_extract.py`、`test_strip_bd.py`、`test_scrape_retry.py` —— 全绿说明解析决策树、封面竞态、tag 兜底、番号提取、网络重试都没回归。

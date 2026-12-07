@@ -1359,7 +1359,7 @@ def worker_main():
                 fail_lines.append(text)
                 fail_sids.append(str(sid))
             # 明细留在 worker.log，日志页只由收尾的一次汇总占一行（规范见
-            # docs/reference/background-plugin-hook-logging.md）
+            # docs/reference/background-plugin-logging-and-preview.md）
             if text:
                 log(text)
             try:
@@ -1454,7 +1454,7 @@ def handle_hook(payload):
         delay = int(float(settings.get("hookDelaySeconds") or 25))
     except Exception:
         delay = 25
-    # 正常路径静默（规范见 docs/reference/background-plugin-hook-logging.md）：入队明细只进
+    # 正常路径静默（规范见 docs/reference/background-plugin-logging-and-preview.md）：入队明细只进
     # 插件日志文件，日志页由 worker 收尾那一行代表这一轮的结果。
     log("scene %s queued, translating in %ds" % (sid, delay), page=False)
     print(json.dumps({"output": "enqueued scene %s for translation" % sid}))

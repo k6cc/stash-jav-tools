@@ -4,7 +4,7 @@
 
 | 目录 | 是什么 | 什么时候看 |
 |---|---|---|
-| `reference/` | **跨插件的规范**：`docs-writing.md`（README/论坛帖写法）、`ui-guidelines.md`（UI 交互与 i18n）、`theme-follow.md`（`--sx-*` 令牌体系）、`nav-badge.md`（导航栏未读角标）、`new-plugin-release.md`（新插件首发）、`background-plugin-hook-logging.md`（纯后台插件的钩子日志） | 写文档、改 UI、做主题适配、动导航角标、首次发布前、给纯后台插件加日志；改这些规则要先改这里 |
+| `reference/` | **跨插件的规范**：`docs-writing.md`（README/论坛帖写法）、`ui-guidelines.md`（UI 交互与 i18n）、`theme-follow.md`（`--sx-*` 令牌体系）、`nav-badge.md`（导航栏未读角标）、`new-plugin-release.md`（新插件首发）、`background-plugin-logging-and-preview.md`（纯后台插件的钩子日志与预检任务） | 写文档、改 UI、做主题适配、动导航角标、首次发布前、给纯后台插件加日志或预检；改这些规则要先改这里 |
 | `dev/<插件>/` | **当前活跃的开发文档**：接手提示词、changelog、未实施计划 | 接手某个插件、查"这版改了什么" |
 | `archive/<插件>/` | **已实施的设计稿 + 结案记录 + 可复用模板**，每目录有 `README.md` 索引 | 想知道"当时为什么这么做"、要抄回归模板 |
 | `forum/` | 论坛帖草稿（`forum-post-*.md`，已 gitignore）与发帖截图 | 发版写帖子时 |

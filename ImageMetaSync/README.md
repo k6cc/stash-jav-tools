@@ -1,6 +1,6 @@
 # ImageMetaSync 插件使用说明
 
-> v1.0.5：钩子路径改队列静默——10 秒静默窗口内的一波图库事件收尾时只写一行汇总（状态计数 + 更新图片数 + 前几个图库 id），上报失败自动补发，worker 被硬杀后下轮补一条异常告警
+> v1.0.6：任务页新增「Sync Image Metadata (Preview)」预检——同一套扫描与判定但不写图片，只报「多少图库、多少张图会被改、改哪些字段」与被跳过部分的分类计数，附前 5 条样例
 
 纯后台插件（无 JS/CSS、无 UI）。把场景级元数据回填到该场景图库的图片记录上（封面 + fanart + 剧照），最主要是补演员关联。以**图库为处理单元**：演员取该图库所有关联场景的并集，无法确认唯一演员（0 个或 2 个以上）时整库跳过并记录日志；打开下面的多演员开关则改为「照常填充、只是不碰演员」。
 
@@ -32,6 +32,7 @@
 |---|---|
 | 钩子 Gallery.Create.Post / Gallery.Update.Post | 派生 detached 后台进程处理该图库，立即返回，不阻塞扫描队列 |
 | 任务页 "Sync Image Metadata" | 批量处理全部图库；开启上述兜底开关时再处理无图库场景 |
+| 任务页 "Sync Image Metadata (Preview)" | 预检：同一套扫描与判定，**不写任何图片**，只报「会有多少图库/多少张图被改、改哪些字段」，以及被跳过部分的分类计数（无关联场景 / 演员数不符 / 无图），附前 5 条样例 |
 
 ## 核心机制
 
@@ -64,7 +65,7 @@
 
 ### 日志页
 
-钩子路径**不在日志页逐事件打印**，而是由持锁的后台进程在队列静默后写一行汇总（规范见 `docs/reference/background-plugin-hook-logging.md`）：
+钩子路径**不在日志页逐事件打印**，而是由持锁的后台进程在队列静默后写一行汇总（规范见 `docs/reference/background-plugin-logging-and-preview.md`）：
 
 ```
 [Plugin / ImageMetaSync] ImageMetaSync: 4 gallery(ies) in 32s -> ok=1, ambiguous=1, no_images=1, no_scene=1, images_updated=0 (115, 116, 117, 113)

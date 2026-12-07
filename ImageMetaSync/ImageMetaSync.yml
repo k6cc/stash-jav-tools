@@ -1,6 +1,6 @@
 name: ImageMetaSync
 description: "Copies scene metadata (performers, studio, date, tags, title, code, urls) onto that scene's gallery images. Galleries without exactly one performer are skipped unless allowed in the settings. Requires Python and requests."
-version: 1.0.5
+version: 1.0.6
 url: https://discourse.stashapp.cc/t/image-meta-sync/18956
 errLog: info
 exec:
@@ -37,6 +37,10 @@ tasks:
     description: "Backfill every gallery, plus scenes without a gallery when enabled. Anything without exactly one performer is skipped and logged, unless the multi-performer setting allows it."
     defaultArgs:
       mode: sync_all
+  - name: "Sync Image Metadata (Preview)"
+    description: "Dry run: scans every gallery and reports how many images would be written and which fields, plus why the rest are skipped. Writes nothing."
+    defaultArgs:
+      mode: sync_all_preview
 hooks:
   - name: gallery_image_meta_sync
     description: Sync image metadata when a gallery is created or updated (detached process, never blocks the scan queue)

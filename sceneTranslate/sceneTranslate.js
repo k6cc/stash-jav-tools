@@ -1,5 +1,5 @@
 /**
- * Scene Translate Plugin v2.9.5
+ * Scene Translate Plugin v2.9.6
  *
  * Adds one-click translate buttons to scene & image edit pages.
  * Settings (translateTool/targetLanguage/idleTimeout/proxyPort) are stored in

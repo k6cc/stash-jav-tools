@@ -269,6 +269,9 @@ def openai_translate(text, target_lang, api_key, model="", base_url=""):
     if not api_key:
         raise TranslateError("OpenAI API Key is required")
     url = (base_url.rstrip("/") if base_url else "https://api.openai.com") + "/v1/chat/completions"
+    # 显式给输出上限：OpenAI 兼容网关的默认值常常偏小（DeepSeek 系 4096），长简介会被
+    # 悄悄截断后直接填进编辑框
+    max_tokens = min(8192, max(1024, len(text) * 2))
     body = json.dumps({
         "model": model or "gpt-4o-mini",
         "messages": [
@@ -276,6 +279,7 @@ def openai_translate(text, target_lang, api_key, model="", base_url=""):
             {"role": "user", "content": text},
         ],
         "temperature": 0.3,
+        "max_tokens": max_tokens,
     }).encode("utf-8")
     req = Request(url, data=body, headers={
         "Authorization": f"Bearer {api_key}",
@@ -283,7 +287,21 @@ def openai_translate(text, target_lang, api_key, model="", base_url=""):
     })
     with urlopen(req, timeout=30) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-        return data["choices"][0]["message"]["content"].strip()
+    choices = data.get("choices") or []
+    if not choices:
+        raise TranslateError(f"OpenAI returned no choices: {str(data)[:200]}")
+    choice = choices[0] or {}
+    msg = choice.get("message") or {}
+    if msg.get("refusal"):
+        raise TranslateError(f"OpenAI refused: {str(msg['refusal'])[:120]}")
+    content = (msg.get("content") or "").strip()
+    finish = choice.get("finish_reason") or ""
+    if finish == "length":
+        # 截断结果会原样填进编辑框，保存后就落库——必须报错而不是放行
+        raise TranslateError(f"OpenAI output truncated (finish_reason=length, max_tokens={max_tokens})")
+    if not content:
+        raise TranslateError(f"OpenAI returned empty content (finish_reason={finish or 'none'})")
+    return content
 
 
 def deepl_translate(text, target_lang, api_key, free_api=False, base_url=""):
@@ -475,7 +493,7 @@ class TranslateProxyHandler(BaseHTTPRequestHandler):
             }
         self._send_json({
             "status": "running",
-            "version": "2.9.5",
+            "version": "2.9.6",
             "currentEngine": _settings.get("translateTool", "google_free"),
             "currentLang": _settings.get("targetLanguage", "zh-CN"),
             "engines": engines_status,
@@ -871,7 +889,7 @@ def main():
         signal.signal(signal.SIGTERM, shutdown)
 
     log(f"")
-    log(f"  Scene Translate Proxy v2.9.5")
+    log(f"  Scene Translate Proxy v2.9.6")
     log(f"  http://{bind_host}:{port}")
     if in_docker:
         log(f"  Docker detected: bound to 0.0.0.0 (requires -p {port}:{port})")

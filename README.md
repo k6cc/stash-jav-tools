@@ -59,6 +59,7 @@ plugins/
   ImageMetaSync/       # 解压 ImageMetaSync-vX.Y.Z.zip
   peekaboo/            # 解压 peekaboo-vX.Y.Z.zip
   SceneBackfill/       # 解压 SceneBackfill-vX.Y.Z.zip
+  JavShotsAuto/        # 解压 JavShotsAuto-vX.Y.Z.zip
 ```
 
 ## 前置依赖
@@ -79,10 +80,11 @@ plugins/
 | ImageMetaSync | 需要 | 需要 | 不需要 |
 | peekaboo | 不需要 | 不需要 | 不需要 |
 | SceneBackfill | 需要 | 不需要 | 不需要（需 Jackett/Prowlarr + qBittorrent/Motrix，或 Whisparr v3） |
+| JavShotsAuto | 需要 | 不需要 | 不需要（可选 ffmpeg 裁封面、可选 ImageMetaSync 写图片元数据） |
 
 ### Docker 部署
 
-Stash 官方镜像已预装 Python 和 requests，无需额外操作。studioTools、performerMerge、tagMerge、peekaboo 是纯 UI 插件，studioToolsAuto / tagMergeAuto / sceneTranslateAuto / javstashAutofill+ 是纯后台插件（标准库 only），Docker 和裸机均可直接使用。sceneTranslateAuto 无代理无端口，Docker 无需映射额外端口（仅需容器可访问翻译 API 外网）。
+Stash 官方镜像已预装 Python 和 requests，无需额外操作。studioTools、performerMerge、tagMerge、peekaboo 是纯 UI 插件，studioToolsAuto / tagMergeAuto / sceneTranslateAuto / javstashAutofill+ / JavShotsAuto 是纯后台插件（标准库 only），Docker 和裸机均可直接使用。sceneTranslateAuto 无代理无端口，Docker 无需映射额外端口（仅需容器可访问翻译 API 外网）。JavShotsAuto 需要访问 r18.dev 与 DMM 图床；横版封面裁切可选 ffmpeg（Stash 官方镜像自带）。
 
 ### Windows / macOS 裸机部署（仅 Python 插件）
 
@@ -116,6 +118,7 @@ pip3 install requests
 | ImageMetaSync | 纯后台 | Gallery.Create.Post / Gallery.Update.Post 钩子 + 手动任务 |
 | peekaboo | 纯 UI | 导航栏眼睛按钮 + 快捷键 `Shift+Alt+B` |
 | SceneBackfill | Python + UI | 补档页手动搜索 / 推送 / 入库 + 三个自动化开关（后台守护进程） |
+| JavShotsAuto | 纯后台 | Scene.Create.Post / Scene.Update.Post 钩子 + 手动任务「Backfill Scene Shots」 |
 
 各插件详细使用说明见对应目录下的 `README.md`。
 

@@ -180,8 +180,10 @@
     return zh ? "回看：不限" : "lookback: unlimited";
   }
 
-  // 「预告（未上映）也计入统计」（用户 2026-12-03）：默认关闭 = 预告不参与
-  // 统计、未读、红框、总览计数；无论开关如何，列表与详情都照常显示预告。
+  // 「预告（未上映）也计入统计」（用户 2026-12-03 定，2026-12-08 补定语义）：
+  // 关闭 = 预告不参与统计、未读、红框、计数，关注页把它排到组内末尾；
+  // 开启 = 把预告当已发布处理（参与未读与排序，点开即记为已读）；
+  // 无论开关如何，列表与详情都照常显示预告。
   // 与「关注演员新发布提醒」是两个独立维度，不互为父子：后者是强提醒总闸（导航
   // 数字角标），本开关只决定预告算不算进由场景数据派生的统计口径。
   function notifyPreviewScenes() { return dpPrefs().notifyPreviewScenes === true; }
@@ -203,8 +205,9 @@
     return all.filter(function (it) { return isPreviewScene(it.scene); });
   }
   // 关注分组体的组内顺序：已发布在前、预告沉底（用户 2026-12-08）。
-  // 只服务关注组 —— 其它列表（最新 / 热门 / 两类详情）保持 sortItems 的全局
-  // 排序，所以这里不改 sortItems。稳定分区（不用比较器）：已发布块原样保留
+  // 只在「预告不计入统计」时调用 —— 开关开启时预告等同已发布，关注组纯按
+  // sortItems 的排序走。只服务关注组，其它列表（最新 / 热门 / 两类详情）保持
+  // sortItems 的全局排序，所以这里不改 sortItems。稳定分区（不用比较器）：已发布
   // 进入时的顺序（日期倒序，或选「未读场景」时的未读优先）；预告块内部按档期
   // 升序（近的在前），与「最新-预告」子 tab 的默认顺序一致。
   // 开销：单次 O(n) 分区 + 预告块排序，40 条约 7µs（本机实测），不必做缓存。
@@ -1822,8 +1825,9 @@
   // 只在展开的组内再按未读优先排场景。
   function unreadSortAvailable(view) {
     view = view || _dp.view;
-    // 最新-预告始终按档期展示：即使「预告也计入统计」开启，也不提供未读排序。
-    if (view === "latest" && latestSub() === "preview") return false;
+    // 最新-预告：开关开启（预告当已发布处理）时才有未读可排，排序键换成
+    // unread-asc（未读优先 + 档期升序）；关闭时预告根本没有未读，禁用。
+    if (view === "latest" && latestSub() === "preview") return !!notifyPreviewScenes();
     return view === "overview" || view === "latest" || view === "studios" ||
       view === "follow" || view === "perfFilter" || view === "studioFilter";
   }
@@ -1868,7 +1872,7 @@
       refs.sortUnread.title = unreadOk
         ? tc("未读场景优先", "Unread scenes first")
         : (previewActive()
-          ? tc("最新-预告子 tab 不支持未读场景排序", "Not available on the previews tab")
+          ? tc("开启「预告也计入统计」后可用", "Turn on preview stats to use this")
           : tc("只在有未读场景的列表页可用", "Only on list pages with unread scenes"));
     }
     sel.title = locked
@@ -3087,8 +3091,10 @@
         var ta = a.scene.title || a.scene.code || "", tb = b.scene.title || b.scene.code || "";
         return ta.localeCompare(tb);
       });
-    } else if (sort === "unread") {
-      // 未读优先；同一档内仍按发布日期倒序，避免选择「未读场景」后其余卡片乱序。
+    } else if (sort === "unread" || sort === "unread-asc") {
+      // 未读优先；同一档内 unread 按发布日期倒序，避免选择「未读场景」后其余卡片乱序。
+      // unread-asc 只有方向不同（档内升序），只给「最新-预告」子 tab 和总览「即将
+      // 发布」模块用：预告都是未来档期，倒序会把档期最远的顶到最前。
       // follow3：总览「最新发布」/ 最新-已发布用三档（关注未读 → 未关注未读 → 已读）；
       // follow：关注页、预告等仍按旧的「关注未读 → 其他」两档，避免改变既有口径；
       // all：工作室列表等按场景是否未读两档。
@@ -3106,7 +3112,8 @@
           rb = ub ? 0 : 1;
         }
         if (ra !== rb) return ra - rb;
-        return String(b.scene.release_date || "").localeCompare(String(a.scene.release_date || ""));
+        var cmp = String(a.scene.release_date || "").localeCompare(String(b.scene.release_date || ""));
+        return sort === "unread-asc" ? cmp : -cmp;
       });
     } else if (sort === "hot") {
       // 原榜顺序（热门钻取的默认）：保持传入顺序
@@ -3927,10 +3934,11 @@
   }
   function sceneGrid(items, opts) {
     opts = opts || {};
-    // unread: "follow" —— 只标关注演员名下的未读场景（关注页、最新-预告等）。
+    // unread: "follow" —— 只标关注演员名下的未读场景（关注页、最新-预告，
+    // 以及开关开启时的总览「即将发布」模块）。
     // true —— 标出所有未读场景（总览「最新发布」与最新-已发布选「未读场景」时）。
-    // 不传 —— 热门/预告模块只做展示，不标红也不写已读；readable:false 同时拦住
-    // 弹窗内翻页触发的 ssd:scene-viewed 写已读。
+    // 不传 —— 热门模块只做展示，不标红；readable:false 同时拦住弹窗内翻页触发的
+    // ssd:scene-viewed 写已读（榜单里的卡不该被翻页顺手读掉）。
     var unread = opts.unread;
     if (unread === "follow") {
       var unreadKeys = followUnreadKeys();
@@ -4016,7 +4024,8 @@
   }
   // 多选动作按页面类型分工（用户 2026-12-04）：
   //   · 场景页只给「已读」，不再出现「关注」；演员页只给「关注」，不出现「已读」
-  //   · 预告 / 热门不参与关注未读，两个都不显示
+  //   · 最新-预告只在「预告也计入统计」开启时给「已读」（此时预告等同已发布）；
+  //     热门始终两个都不显示
   //   · 「入库」只处理当前页真正能入库的那一类：总览只入库场景，演员页只入库演员
   // 同一份按钮在桌面与窄屏（多选栏落第二行）共用，显隐只由这里决定，不另做移动端分支。
   function selProfile() {
@@ -4028,9 +4037,10 @@
       return { follow: false, read: true, import: true, importKind: "scene" };
     }
     if (view === "latest") {
-      // 预告发布后会重新成为已发布未读，预告页不写已读（§6.4 的同一口径）
+      // 预告：开关关闭时预告不写已读（开映后要按已发布未读重新出现）；
+      // 开启时它就是已发布，批量「已读」也照给。
       if (latestSub() === "preview") {
-        return { follow: false, read: false, import: true, importKind: "scene" };
+        return { follow: false, read: !!notifyPreviewScenes(), import: true, importKind: "scene" };
       }
       return { follow: false, read: true, import: true, importKind: "scene" };
     }
@@ -4677,20 +4687,21 @@
   // 全局排序下拉对总览模块的生效规则（用户 2026-11-15 选 B：按模块决定）：
   //   最新发布 / 工作室新发布 —— 跟随所选排序
   //   即将发布 —— 日期方向恒为「档期近的在前」（预告按日期倒序毫无意义），
-  //               标题 / 演员数照选
+  //               标题 / 演员数照选；选「未读场景」时未读的顶上来、档内仍按档期升序
+  //               （与「最新-预告」子 tab 同一口径）
   //   热门 —— 不跟随：按日期重排就不再是「全站榜」，榜单序是该模块的语义
   //   有新发布的演员 / 发现演员 —— 不跟随：演员维度的迷你卡，没有场景字段可排
   function orderModuleItems(mod, list) {
     list = list || [];
     var sort = _dp.sort;
     if (!sort || sort === "hot") return list;
-    // 「未读场景」的三档排序与全未读红框只作用于总览「最新发布」；
-    // 热门/预告模块不参与关注未读（预告仍按档期排，不能跟着未读重排）。
     if (mod === "latest") return sortItems(list, sort, sort === "unread" ? "follow3" : "follow");
     if (mod === "studios") return sortItems(list, sort, "all");
     if (mod === "preview") {
-      var ps = sort === "unread" ? "date-asc" : sort;
-      return sortItems(list, ps === "date-desc" || ps === "date-asc" ? "date-asc" : ps, "follow");
+      // 未读场景：未读优先 + 档内档期升序。开关关闭时预告不在未读集合里，
+      // 该排序自然退化成纯档期升序，不需要额外分支。
+      if (sort === "unread") return sortItems(list, "unread-asc", "follow");
+      return sortItems(list, sort === "date-desc" || sort === "date-asc" ? "date-asc" : sort, "follow");
     }
     return list;
   }
@@ -4836,8 +4847,11 @@
       }
       else if (!(d.preview || []).length) secBody(s4, null).appendChild(stateBox("empty", tc("近期没有待发布场景", "No upcoming scenes")));
       else {
-        // 预告模块只做档期展示，不参与关注未读：不标红、点开也不写已读。
-        var g4 = sceneGrid(orderModuleItems("preview", d.preview).slice(0, prefetchLimit(rows.preview)), { days: true, readable: false });
+        // 预告模块：开关开启时预告等同已发布 —— 关注演员的未读预告也标红、
+        // 点开也写已读（关闭时 unread 传 false，写已读另有开关守卫）。
+        // 排序规则见 orderModuleItems：未读场景时未读优先、档内档期升序。
+        var g4 = sceneGrid(orderModuleItems("preview", d.preview).slice(0, prefetchLimit(rows.preview)),
+          { days: true, unread: notifyPreviewScenes() ? "follow" : false });
         g4.classList.add("ssd-dp-grid");
         s4.appendChild(g4);
         trimRows(g4, rows.preview);
@@ -5437,7 +5451,11 @@
     // 由「预告也计入统计」开关决定是否标红/写已读。
     var unreadMode = view === "studios" ? "all"
       : (view === "latest" && latestSub() === "new" && sort === "unread" ? "follow3" : "follow");
-    var all = sortItems(filterItems(cfg.items(ds)), sort, unreadMode);
+    // 预告子 tab 的「未读场景」要「未读优先 + 档期升序」，只换引擎键；下拉里
+    // 仍是同一个 "unread" 选项（effectiveSort 的返回值直接赋给 sel.value，
+    // 不能出现 option 里没有的键，否则下拉会空白）。
+    var engineSort = sort === "unread" && previewActive() ? "unread-asc" : sort;
+    var all = sortItems(filterItems(cfg.items(ds)), engineSort, unreadMode);
     // 搜索时不分页（用户 2026-11-29）：命中散落在各页，翻页只会让人以为
     // 「只有这一屏」；一次铺完，上限与多选一致，超出时在末尾说明。
     var searching = !!_dp.search.trim();
@@ -6731,11 +6749,13 @@
         // 搜索与标签筛选都在 filterItems 里一并算；先 filter 再截断。
         var list = filterItems(g.allItems || g.items);
         // 组顺序由 followSeq 冻住（有未读的演员组优先）；选「未读场景」时只叠加
-        // 组内排序，不动分组顺序，避免正在看的分组被整页重排。
+        // 组内排序，不动分组顺序，避免正在看的分组被整页重排。开关开启时预告
+        // 也在未读集合里，这里排的就是「已发布 + 预告的并集」。
         if (effectiveSort() === "unread") list = sortItems(list, "unread", "follow");
-        // 已发布在前、预告沉底（previewLastList）：预告按日期倒序会天然顶到最前，
-        // 把已发布（尤其未读那几张）挤出名额。名额先给已发布，不足时由预告补足。
-        list = previewLastList(list);
+        // 已发布在前、预告沉底（previewLastList）：预告的日期会天然占满名额，
+        // 把已发布（尤其未读那几张）挤出去。只在不把预告当已发布时沉底 ——
+        // 开关开启时预告等同已发布，整组纯按上面的排序走，不再分块。
+        if (!notifyPreviewScenes()) list = previewLastList(list);
         // 组内不嵌翻页条：关注页是多组纵向堆叠，多套分页会重复，也共用 _dp.page
         // 会串号 → 只铺前「每页」条（名额跟工具栏设置走），看全部走组头「详情」。
         var lim = toNum(dpPrefs().perPage, 24);
@@ -8114,9 +8134,10 @@
     rowN.appendChild(swN);
     secG.appendChild(rowN);
 
-    // 预告是否参与统计（用户 2026-12-03 语义定稿，默认关闭）：关闭时预告场景
-    // 不计未读、不进角标、不标红框、不计总览与列表计数；列表与详情仍照常显示。
-    // 与上面的强提醒总闸是两个独立维度，互不覆盖。
+    // 预告是否参与统计（用户 2026-12-03 语义定稿，默认关闭；2026-12-08 补定
+    // 「开启 = 把预告当已发布处理」）：关闭时预告不计未读、不进角标、不标红框、
+    // 不计各类计数，关注页把它排到组内末尾；开启后参与未读与排序、点开即记为已读。
+    // 无论开关如何，列表与详情都照常显示预告。与上面的强提醒总闸是两个独立维度。
     var prevLabel = tc("预告（未上映）也计入统计", "Count preview (upcoming) in stats");
     var rowP = el("div", "ssd-dp-setrow");
     rowP.appendChild(el("span", "ssd-dp-setname", prevLabel));
@@ -8132,8 +8153,8 @@
     }, prevLabel));
     secG.appendChild(rowP);
     secG.appendChild(el("div", "ssd-dp-sethint", tc(
-      "关闭时：预告不计未读、红框、总览计数与关注页计数；列表和详情仍显示预告。开启后预告与已发布一起统计。",
-      "When off, upcoming scenes are excluded from unread marks, red borders, overview totals and follow counts; lists and details still show them. When on, they count together with released scenes.")));
+      "关闭：预告不计未读与各类计数，列表照常显示（关注页排末尾）。开启：预告当已发布处理，点开即记为已读。",
+      "Off: upcoming scenes are excluded from unread marks and all counts; lists still show them (follow groups list them last). On: they are treated as released — opening one marks it read.")));
 
     // 从收藏导入（§6.2；P5 工厂复用）
     // 这行只有按钮、没有左侧标题，is-end 让它贴右，与其他行的下拉/开关对齐
@@ -9533,7 +9554,8 @@
     if (!item || !item.endpoint || !item.scene) return;
     // 关闭统计时预告不写已读：从卡片点开也会走到这里，卡片那条 guard 不够
     if (!notifyPreviewScenes() && isPreviewScene(item.scene)) return;
-    // 热门 / 总览预告模块只是展示，不在未读链路里；弹窗里翻页也不要写已读。
+    // 热门模块只是展示，不在未读链路里；弹窗里翻页也不要写已读
+    // （总览「即将发布」模块在开关开启时已在未读链路里，所以它不带 data-no-read）。
     if (d.el && d.el.getAttribute && d.el.getAttribute("data-no-read") === "1") return;
     readMark(item.endpoint, item.scene.id);
     var el = d.el;

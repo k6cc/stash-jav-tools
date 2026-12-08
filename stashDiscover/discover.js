@@ -72,9 +72,10 @@
   var CACHE_TTL_MS = 12 * 3600 * 1000;        // §4.4 12h 新鲜期
   var CACHE_STALE_MAX_MS = 7 * 24 * 3600 * 1000; // SWR 陈旧兜底 7d
   var TRENDING_PERF_CACHE_TTL_MS = 6 * 3600 * 1000;
-  // 条数护栏只防内存/序列化失控；真正的体积由 cacheWrite 的字节预算（3.2MB）决定。
-  // 投影后单条约 1.2KB，1500 条会无谓丢掉窗口内较旧的数据（用户 2026-10-27）。
-  var CACHE_SCENES_CAP = 4000;
+  // 条数护栏只防内存/序列化失控；真正的体积由 cacheWrite 的字符预算决定。
+  // 4000 演员 / 30 天窗口外推约 3200 条（100 演员一批实测 80 条 × 40 批），
+  // 8000 条留一倍余量（2026-12-09）。
+  var CACHE_SCENES_CAP = 8000;
   var LS_PREFIX = "SSD:dp:";
 
   // 读不出来的键要删掉（用户 2026-11-27 回归 F6/F7）：留着只会永久占配额、
@@ -441,6 +442,15 @@
     };
   }
 
+  // 源站页数上限导致的「这一屏被截断」（2026-12-09）：只做提示，不动数据。
+  // 键是数据集名（latest / studios…）：页头按当前视图依赖的数据集判断，
+  // 切到没被截的那份就自动不显示。每次重新取该数据集时先清，避免旧标记残留。
+  var _dpTrunc = Object.create(null);
+  function noteTruncated(k, qs) {
+    if (!qs || !qs.truncated) return;
+    _dpTrunc[k] = Date.now();
+  }
+
   // 一批演员（≤100）的新场景：date GREATER_THAN + performers INCLUDES，懒分页。
   // null = 该批失败（调用方不得把部分结果当全量缓存）；[] = 确实没有。
   function fetchScenesBatch(box, performerStashIds, sinceIsoDate, prio) {
@@ -462,6 +472,8 @@
     }
     function next(qs) {
       if (!qs || !qs.scenes) return null; // 无应答 ≠ 空结果（binge 教训）
+      // 源端页数上限（TPDB 6 页）→ 页头提示，见 noteTruncated
+      noteTruncated("latest", qs);
       qs.scenes.forEach(function (s) { out.push(s); });
       // count 制终止（防源把 per_page 偷降到 100 时截断）
       if (qs.count != null && out.length >= qs.count) return out;
@@ -611,6 +623,7 @@
     }
     function next(qs) {
       if (!qs || !qs.scenes) return null;
+      noteTruncated("studios", qs);
       qs.scenes.forEach(function (s) { out.push(s); });
       if (qs.count != null && out.length >= qs.count) return out;
       if (qs.scenes.length === 0 || qs.hasMore === false) return out;
@@ -826,8 +839,13 @@
   // 第 4 张起没有任何读取点 —— 弹窗 detail 一到就整份换掉，存了也是白存。
   var CACHE_IMAGES_PER_SCENE = 3;
   var CACHE_DETAILS_CHARS = 400;    // 卡片描述是 2 行截断，400 字足够且可被搜索
-  var CACHE_BUDGET_CHARS = 3600000; // 单条缓存 payload 预算（该源实测配额 5,242,880 字符；
-                                    // 线上 1844 条实测 3.0MB，留 30% 给其余 key）
+  // 单份缓存 payload 的字符预算。IDB 路径放宽到 8M：3200 条 × 1.2–1.6KB ≈ 5.1M，
+  // 留 50% 余量；gzip 后仍远低于 32MB 总容量（2026-12-09）。
+  // 老值 3.6M 是 localStorage 配额（5,242,880 字符）时代留的，只对回退路径有意义。
+  var CACHE_BUDGET_CHARS = 8000000;
+  var CACHE_BUDGET_CHARS_LS = 3200000; // localStorage 回退路径：配额 5.24M，留余量
+  // 参与容量淘汰的家族；owned / linked / coAvatar / trendingPerf 不在其列（用户数据 + 小缓存）
+  var CACHE_FAMILIES = ["newScenes", "trending", "popular", "studios"];
   // 不升 fmt：老条目的 tags 是 [{name}]、新条目是 tagDict 下标，读取端靠
   // 「有没有 tagDict」区分，两代 payload 在同一 fmt 下共存（老条目 12h 内被覆盖）。
   var CACHE_FMT = 3;                // 3 = 演员走 perfIndex 去重、标签走 tagDict 下标
@@ -1033,22 +1051,25 @@
     } catch (e) { return Promise.reject(e); }
   }
 
-  // 容量：按落盘字节算总量，超 32MB 从最旧（at）删到 80% 线下。
-  // 只淘汰本层自己的条目，不碰 owned.v1 / linked.v1 这些用户数据。
+  // 容量：按落盘字节算总量（所有条目合计），超 32MB 从最旧（at）删到 80% 线下。
+  // 只淘汰本层自己的家族（CACHE_FAMILIES），不碰 owned.v1 / linked.v1 这些用户数据。
+  // 2026-12-09 修正：注释一直这么写，但代码早先对全部记录排序直删，真 bug。
   function enforceCacheCap() {
     return idbAll().then(function (recs) {
       if (!Array.isArray(recs) || !recs.length) return;
       var total = 0;
       recs.forEach(function (r) { total += (r && r.bytes) || 0; });
       if (total <= IDB_CAP_BYTES) return;
-      recs.sort(function (a, b) { return (a.at || 0) - (b.at || 0); });
+      var own = recs.filter(function (r) { return r && CACHE_FAMILIES.indexOf(r.family) >= 0; });
+      if (!own.length) return;
+      own.sort(function (a, b) { return (a.at || 0) - (b.at || 0); });
       var i = 0;
-      while (total > IDB_CAP_BYTES * 0.8 && i < recs.length) {
-        total -= (recs[i].bytes || 0);
-        idbDelete(recs[i].key);
+      while (total > IDB_CAP_BYTES * 0.8 && i < own.length) {
+        total -= (own[i].bytes || 0);
+        idbDelete(own[i].key);
         i++;
       }
-      console.info("[SSD] cache: evicted " + i + " oldest entr" + (i === 1 ? "y" : "ies") + " to stay under 32MB");
+      console.info("[SSD] cache: evicted " + i + " oldest scene entr" + (i === 1 ? "y" : "ies") + " to stay under 32MB");
     }).catch(function () {});
   }
 
@@ -1093,7 +1114,8 @@
 
   // 把上层场景列表投影成可落盘 payload（演员 perfIndex 去重、标签 tagDict 下标、
   // 条数/字符预算递减）。返回 null 表示这次写不进去，调用方只管留痕。
-  function buildCachePayload(host, family, sinceIsoDate, scenes, genders) {
+  // budget 由调用方给：IDB 用 CACHE_BUDGET_CHARS，localStorage 回退用更小的那份。
+  function buildCachePayload(host, family, sinceIsoDate, scenes, genders, budget) {
     var key = cacheKey(host, family);
     try {
       var perfIndex = {}, tagDict = [], tagIdx = Object.create(null), store = [];
@@ -1127,10 +1149,15 @@
           perfIndex: idx, tagDict: tagDict, scenes: store,
         });
       };
+      var room = budget || CACHE_BUDGET_CHARS;
       var payload = build();
-      // 预算护栏：超预算按 0.7 递减重试（保留最新的那部分），仍写不进则出声
-      for (var k = 0; k < 4 && payload.length > CACHE_BUDGET_CHARS && store.length > 1; k++) {
-        store = store.slice(0, Math.max(1, Math.floor(store.length * 0.7)));
+      // 体积护栏：按「预算 ÷ 实测单条长度」一次削到目标条数（仍保留最新的那部分）。
+      // 旧实现是 ×0.7 重试 4 次 —— 3200 条会直接砍到 1568，白丢一半（2026-12-09）。
+      for (var k = 0; k < 3 && payload.length > room && store.length > 1; k++) {
+        var per = payload.length / store.length;
+        var target = Math.max(1, Math.floor((room * 0.98) / per));
+        if (target >= store.length) target = store.length - 1;
+        store = store.slice(0, target);
         payload = build();
       }
       return { key: key, payload: payload, kept: store.length, seen: seen };
@@ -1158,6 +1185,19 @@
     }
   }
 
+  // IDB 写不进时的回退：8M 的 payload 塞不进 localStorage 的 5.24M 配额，
+  // 必须按 LS 自己的小预算重建一份（条数会少一些，但至少留得下）2026-12-09
+  function cacheWriteFallback(host, family, sinceIsoDate, scenes, genders, seen) {
+    var small = buildCachePayload(host, family, sinceIsoDate, scenes, genders, CACHE_BUDGET_CHARS_LS);
+    if (!small) return false;
+    var ok = cacheWriteLocal(small.key, host, family, small.payload);
+    if (ok && small.kept < seen) {
+      console.warn("[SSD] discover cache fell back to localStorage:", family,
+        small.kept + "/" + seen, "scenes");
+    }
+    return ok;
+  }
+
   // 对外写入（异步，调用点不等待）：IDB 写成功即算完成；IDB 写不进才回落
   // localStorage。落盘后立刻清掉同 host+family 的旧版本 localStorage 键。
   function cacheWrite(host, family, sinceIsoDate, scenes, genders) {
@@ -1165,7 +1205,7 @@
     // 重查一次（用户 2026-12-02 定的口径）。必须**在写之前**作废 —— 写盘是异步的
     // （gzip + IDB），放后面会把刚补好的头像又删掉。
     if (family === "newScenes") coAvatarInvalidate(host);
-    var built = buildCachePayload(host, family, sinceIsoDate, scenes, genders);
+    var built = buildCachePayload(host, family, sinceIsoDate, scenes, genders, CACHE_BUDGET_CHARS);
     if (!built) return Promise.resolve(false);
     var key = built.key, payload = built.payload;
     if (payload.length > CACHE_BUDGET_CHARS * 0.9) {
@@ -1177,15 +1217,14 @@
                       payload: buf || payload });
     }).then(function (ok) {
       if (!ok) {
-        cacheWriteLocal(key, host, family, payload);
-      } else {
-        // 迁移后残留的 localStorage 副本删掉，免得下次启动又搬一遍
-        try { localStorage.removeItem(key); } catch (_) {}
-        enforceCacheCap();
+        return cacheWriteFallback(host, family, sinceIsoDate, scenes, genders, built.seen);
       }
-      return ok;
+      // 迁移后残留的 localStorage 副本删掉，免得下次启动又搬一遍
+      try { localStorage.removeItem(key); } catch (_) {}
+      enforceCacheCap();
+      return true;
     }).catch(function () {
-      return cacheWriteLocal(key, host, family, payload);
+      return cacheWriteFallback(host, family, sinceIsoDate, scenes, genders, built.seen);
     });
   }
 
@@ -3548,6 +3587,8 @@
       if (_dp.err[k] && !force) return; // 出错后等用户重试，不自动循环
       var seq = _dataSeq[k] = (_dataSeq[k] || 0) + 1;
       _dp.loading[k] = true; _dp.err[k] = null;
+      // 这一份重新取了：上一次的截断标记不能留着（新结果没截就是没截）
+      delete _dpTrunc[k];
       if (k === "latest") _dp.progress = null;
       bootMark(k);
       started = true;
@@ -8112,11 +8153,13 @@
       "0 = 不限。只影响发现页；演员详情「发现」标签的窗口在设置的 Recent Window 调整。",
       "0 = unlimited. Discover page only; the performer-page Discover tab uses Recent Window in settings.")));
     // TPDB 走批量查询，整体最多 TPDB_MAX_PAGES_BATCH 页（用户 2026-10-26）
+    // 每页条数跟着学到的 per_page 走：源站 2026-12 起是 25，不能还按 100 算（2026-12-09）
     if (dpRecentDays() === 0 && sourceIsTPDB()) {
-      var tpdbPages = SSD.TPDB_MAX_PAGES_BATCH || 5;
+      var tpdbPages = SSD.TPDB_MAX_PAGES_BATCH || 6;
+      var tpdbPerPage = (SSD.tpdbPerPage && SSD.tpdbPerPage()) || 25;
       secG.appendChild(el("div", "ssd-dp-sethint", tc(
-        "当前源一次性批量取片：最多回溯 " + tpdbPages * 100 + " 部（" + tpdbPages + " 页），并非全部历史。",
-        "This source fetches in one batch: at most " + tpdbPages * 100 + " scenes (" + tpdbPages + " pages), not full history.")));
+        "当前源一次性批量取片：最多回溯 " + tpdbPages * tpdbPerPage + " 部（" + tpdbPages + " 页 × " + tpdbPerPage + " 条），并非全部历史。",
+        "This source fetches in one batch: at most " + tpdbPages * tpdbPerPage + " scenes (" + tpdbPages + " pages × " + tpdbPerPage + "), not full history.")));
     }
 
     // 通知开关（独立 key SSD:dp:notify，主 JS 轮询与导航角标读取；§6.4）
@@ -9023,6 +9066,8 @@
     var now = Date.now();
     if (now - (_dp.lastRefreshAt || 0) < 2000) return;
     _dp.lastRefreshAt = now;
+    // 手动刷新 = 重新探一次 TPDB 场景端点的 per_page 上限（源站可能已放宽或再收紧）
+    if (SSD.tpdbPerPageReset) SSD.tpdbPerPageReset();
     // 刷新按钮在页头、每个视图都在，语义是「重拉整页」：四族主数据集一起重取
     // （refreshAll 会清掉这个源的全部缓存，只重取当前视图会让切过去时全变冷），
     // 但只重画当前视图；当前视图自己的次级榜单（累计热度）附在四族后面一起取。
@@ -9365,6 +9410,28 @@
           '<span class="ssd-dp-chip"' + (blindTip ? ' title="' + blindTip + '"' : "") + '><b>' + perfTxt + "</b> " + tc("位演员", "performers") + "</span>" +
           '<span class="ssd-dp-chip" title="' + srcTip + '">' +
             tc("源", "DS") + "<b>" + srcName + "</b></span>";
+        // 源端页数上限把这一屏截断了（TPDB 6 页 × per_page，2026-12-09）：
+        // 只在取数成功时提示 —— 失败时数字本来就不全，横幅已经说了原因，再叠一句
+        // 会变成"两个问题"。数字放 title，页头不再宽一截。
+        // 不可点：刷新补不回来（这点和「缓存不完整」那个 chip 正相反）。
+        var capOfView = null;
+        if (!blind) {
+          var vk = viewDataKeys(_dp.view);
+          for (var vi = 0; vi < vk.length; vi++) {
+            if (_dpTrunc[vk[vi]]) { capOfView = vk[vi]; break; }
+          }
+        }
+        if (capOfView) {
+          var capPages = SSD.TPDB_MAX_PAGES_BATCH || 6;
+          var capPer = (SSD.tpdbPerPage && SSD.tpdbPerPage()) || 25;
+          var capNum = capPages * capPer;
+          var capTip = tc(
+            "这个源一次最多回溯 " + capNum + " 部（" + capPages + " 页 × " + capPer + " 条），已到源站上限；刷新补不回来。",
+            "This source is capped at " + capNum + " scenes (" + capPages + " pages × " + capPer + "); refreshing cannot go further.");
+          refs.chips.innerHTML +=
+            '<span class="ssd-dp-chip is-cap" title="' + capTip + '">' +
+            srcName + " " + tc("已达上限", "capped") + "</span>";
+        }
       }
     }
     // 窄屏刷新反馈：状态文字带本轮进度（更新中 2/4），刷新结束后短暂显示本轮

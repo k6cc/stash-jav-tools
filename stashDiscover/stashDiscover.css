@@ -2155,6 +2155,13 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
 
 .ssd-dp-chip b { color: var(--sx-tx); font-weight: 600; }
 
+/* 源端上限提示（2026-12-09）：不可点，比主徽标低一档，虚线边和「真按钮」区分开 */
+.ssd-dp-chip.is-cap {
+  color: var(--sx-tx3);
+  border-style: dashed;
+  background: transparent;
+}
+
 /* 状态文字吸在刷新按钮左侧：文字变长只向左生长，按钮位置不动
    （用户 2026-10-27：要在最右且不能被文字挤走） */
 .ssd-dp-updated {

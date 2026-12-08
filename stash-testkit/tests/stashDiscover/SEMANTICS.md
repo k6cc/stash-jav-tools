@@ -8,7 +8,7 @@
 
 - **发现页列表**：`queryScenes(performers INCLUDES, sort DATE, direction, page, per_page)` 多 box 并行；per_page 按 missing 密度在 20–100 对称自适应（首轮 100）；本地去重 = stash_id ∪ 番号（code）双键；recent/preview 窗口在拉取循环内按 release_date 过滤（无日期场景直通）。
 - **演员页「发现」tab**：窗口**下界推给源端** —— `date:{value: 今天-(recentDays+1)天, modifier: GREATER_THAN}`，源只回窗口内场景，`count` 也随之变成窗口内总数（实测同演员 380→18），通常一页 100 条就取完。多留一天是因为 `GREATER_THAN` 是严格大于，边界当天的场景会被源剔掉，而客户端窗口（`rd < cutoff` 才丢）本该保留。**`GREATER_THAN_OR_EQUALS` 不是合法 modifier**（实测报错）。排序字段 `DATE|TITLE|DURATION` 与 `ASC|DESC` 在 javstash / stashdb 实测都生效；TPDB 见下。**「演员数」源端没有对应枚举**（`SortEnum` 只有 DATE/TITLE/DURATION/CREATED_AT/UPDATED_AT/TRENDING/POPULARITY/RANDOM…，且 TRENDING 是筛选不是重排），所以按 `sort: DATE` 取回窗口内全集后本地按 `scene.performers` 条目数排（`serverSortField()`）；也正因为它仍是日期序，`boxPageOutOfWindow` 照常生效。
-- **`per_page` 上限**：javstash / stashdb 实测接受 200、500（380 条一次回完）；TPDB REST 顶 100（`per_page=200` 直接 422）。界面仍按 20–100 自适应，别指望一次拉几百条——每页 100 条已约 480KB。
+- **`per_page` 上限**：javstash / stashdb 实测接受 200、500（380 条一次回完）；TPDB `/scenes`、`/movies` 自 2026-12-08 起只收 **25**（`26`/`50`/`100` 全部 422，文案 `The per page field must not be greater than 25.`），`/performers`、`/sites`、`/tags`、`/directors` 仍是 100。TPDB 的这个值走**自学习**（`tpdbPerPage()`：探测 100 → 422 学下限 → 6h TTL 存 `SSD:dp:tpdbPerPage`，刷新时清空重探），不写死，源站放宽能回到 100。界面按 20–100 自适应，别指望一次拉几百条——每页 100 条已约 480KB。
 - **弹窗详情**：打开时 `findScene(id)` 补全（director、production_date、urls、performers 含 `images { url }`——头像数据已自带）。
 - **头像卡**（点弹窗演员 pill）：
   - 头像零请求：本地映射（发现页打开时已查好的 `_state.localPerformerMaps`）→ `/performer/<local_id>/image`；无映射用 box `images[0].url`。
@@ -44,12 +44,12 @@ TPDB 的 GraphQL 只有 11 个 query，`queryScenes` 恒返回 `{count, scenes:n
 - **批量过滤是 deepObject**：`/scenes?performers[88334]=x&performers[94042]=x`，**值被忽略、只认键**；多键按 OR 合并，`meta.total` 直接相加。写 `performers[]=uuid` 或用 uuid 当键 → 200 但 `total:0`，**静默空集、不报错**，最容易误判成「这演员没片」。
 - **键必须是整数 id**：演员用 `_id`（`/performers/{uuid}`），站点用 `id`（`/sites/{uuid}`）。
 - **演员 id 分两层**：`is_parent:false` 是站点级记录，打 `/performers/{uuid}/scenes` 直接 404。旧实现用 `Promise.all` 零容错，一个这种 id 就让总览三块一起红（论坛反馈的实际根因）；现在解析失败只进 `skipped[]`。反过来 **parent uuid 打 `/performers/{uuid}/scenes` 是 200**，吃 `per_page`/`page`/`orderBy`、字段与 `/scenes` 一致 —— 单演员分页可以完全不解析整数 id，省一次请求。
-- **但子资源不吃 `date`**（2026-11-14 复测，推翻上一条里「吃 date」的旧说法）：`/performers/{uuid}/scenes?...&date=…&date_operation=>` 直接 **`Failed to fetch`**（uuid 三种写法都试过；不带 date 的同一路径 200）；用整数 id 打子资源则**静默忽略 date**（`total` 仍 2163）。时间窗口只能在批量路径上生效：`/scenes?performers[83047]=x&per_page=100&page=1&orderBy=recently_released&date=…&date_operation=>` → `total` 2163→17。所以发现 tab 里 TPDB 一旦带窗口，就不能再走子资源分页。
+- **但子资源不吃 `date`**（2026-11-14 复测，推翻上一条里「吃 date」的旧说法）：`/performers/{uuid}/scenes?...&date=…&date_operation=>` 直接 **`Failed to fetch`**（uuid 三种写法都试过；不带 date 的同一路径 200）；用整数 id 打子资源则**静默忽略 date**（`total` 仍 2163）。时间窗口只能在批量路径上生效：`/scenes?performers[83047]=x&per_page=100&page=1&orderBy=recently_released&date=…&date_operation=>` → `total` 2163→17（该实测早于 per_page 收紧到 25；现在同一请求要写 `per_page=25`）。所以发现 tab 里 TPDB 一旦带窗口，就不能再走子资源分页。
 - **没有批量解析 uuid 的接口**：`ids[]=` / `ids=a,b` / `uuid[]=` / `performer_ids[]=` 全被忽略（返回默认列表，不报错）。首次进页面必然有 N 次解析请求，结果落 `localStorage` 的 `ssd.tpdb.intIds`（`{id,p}`，`p=0` 为站点级；失败记 `{bad:1,t}`，7 天内不重试）。
 - **当前实现口径**：单演员 DESC 直接打 `/performers/{uuid}/scenes`，不写整数缓存；该路径 404（站点级/已删）才回退——先解析 parent 整数 id，再不行按名字找**完全同名**的 parent，命中时 UI 显示「编号在源上查不到，已按名字匹配」。坏缓存只记 404，网络/超时/401 不记（本地网络抖一下不该让这个演员 7 天查不出东西）。
-- `per_page` 硬顶 100；`total` 封顶 10000，`page > 100` 数据错乱；`date` 与 `orderBy` 可同时给。`/changes` 只回溯 14 天，不能当全量增量源。
-- 翻页上限 `TPDB_MAX_PAGES_BATCH = 5` 页 + 时间预算 `TPDB_BATCH_BUDGET_MS = 8000`：每页实测 2–5 秒，翻满 5 页要 10–20 秒，首屏等不了；超预算按截断处理并在 UI 提示。
-- 站点维度比演员慢（同一批数据翻页更多）：实测 500 条 19.3s，加预算后 9.8s / 300 条。
+- `per_page` 上限：`/scenes`、`/movies` **25**（2026-12-08 起，自学习不写死）；`/performers` 等 100。`total` 封顶 10000，`page > 100` 数据错乱；`date` 与 `orderBy` 可同时给。`/changes` 只回溯 14 天，不能当全量增量源。
+- 翻页上限 `TPDB_MAX_PAGES_BATCH = 6` 页 + 时间预算 `TPDB_BATCH_BUDGET_MS = 10000`：**页数是「整批共享」的**，不是每个演员单独算——100 演员一批，第 1 页把这批人一起查，第 2 页起只补还没够的人，6 页烧完（或 10s 到点）就置 `truncated=true` 收工。当前上限 = 6 × 学到的 per_page（25）= 150 部。超预算按截断处理，页头出 `TPDB 已达上限` chip。
+- 站点维度比演员慢（同一批数据翻页更多）：老口径（per_page=100 时代）实测 500 条 19.3s、加预算后 9.8s / 300 条；现在页更小、页数更多，同一条数要多花 4 倍请求。
 
 ### 站点有层级，`sites[]` 查父站点必然是 0 条
 
@@ -195,9 +195,9 @@ country/birthdate/gender`），每个都有明确的读取点（卡片 / 弹窗 
 
 ## 发现页缓存只到「卡片级」，不等于详情（2026-10-30 核对，v2.6.2 压缩过）
 
-- localStorage `SSD:dp:cache:<host>:<family>.v3`，family = newScenes / trending / studios。
-  12h 新鲜期（`CACHE_TTL_MS`），7 天 SWR 兜底，单族上限 4000 条 / 3.6M 字符（`CACHE_BUDGET_CHARS`，
-  超了按 0.7 反复裁到能写进去）。
+> 存储位置 2026-12-02 起是 IndexedDB（见上一节），本节讲的是 payload 形状与上限。
+
+- 12h 新鲜期（`CACHE_TTL_MS`），7 天 SWR 兜底，单族上限 **8000 条 / 8M 字符**（`CACHE_SCENES_CAP` / `CACHE_BUDGET_CHARS`；localStorage 回退另按 3.2M 重建）。超预算**按比例一次削到目标条数**（`floor(room*0.98/per)`），不再按 0.7 瀑布反复裁。
 - 存的是**卡片投影**：id / title / code / release_date / duration / director、details（截 400 字）、
   studio{id,name}、performers（去重成 id，`perfIndex` 只留 name + 首图）、**tags（下标数组）**、
   images（**前 3 张**，`CACHE_IMAGES_PER_SCENE`）、urls（只留 url，没有 site 名）。
@@ -212,8 +212,10 @@ country/birthdate/gender`），每个都有明确的读取点（卡片 / 弹窗 
   `scenes.length < totalSeen` 就判被裁。UI 在 `.ssd-dp-pcount` 旁挂 chip（title 写「只存下最新 N 部
   （共拉到 M 部）」），点了走 `doRefresh()`。老条目没这字段 → 当完整。
   **chip 文字用 `--sx-tx2` 而不是 `--ssd-warning`**：后者当文字色在浅色主题下对比度只有 2:1。
-- 预算账（4000 条 × 3 图，按实测 20 部/源投影重算）：stashdb 1235 → 索引化后 788 字符/条；
-  javstash 801 → 726；TPDB 1306 → 1181（3 张图 561 字符是它的主因，仍超预算，暂不处理）。
+- **别和页头 `TPDB 已达上限` 混用**（2026-12-09）：两者语义相反 —— 「缓存不完整」= 本地装不下、重拉能补，所以是按钮；「已达上限」= 源站只给到 6×per_page、重拉补不回来，所以是不可点的静态 chip，挂在页头 `.ssd-dp-chips`，只按 `viewDataKeys(_dp.view)` 显示，不进 `pagerBar`。
+- 预算账（单条实测 1.2–1.6KB 原文，按 20 部/源投影重算）：stashdb 1235 → 索引化后 788 字符/条；
+  javstash 801 → 726；TPDB 1306 → 1181。按 8000 条上限折算：stashdb ≈ 6.3M、javstash ≈ 5.8M，都在 8M 内；
+  TPDB ≈ 9.4M 会先撞预算，实际约 6,700 条被削（`totalSeen` 记裁剪前条数 → 出「缓存不完整」chip）。
 - 场景详情弹窗**读**这份：一打开就用 `item.scene` 渲染详情区，所以不是空白转圈。
   但入库要完整字段（完整简介、标签 id、演员档案、源链接站点），必须再拉一次 `findScene` ——
   这是分层，不是重复。**场景详情不做短时缓存**（用户 2026-10-30 明确否掉），每次打开请求一次。
@@ -312,8 +314,8 @@ Jackett 版本不输出，所以老的 `tracker` 字段恒为空串 —— 前�
 - **两份快照 2026-12-02 起住在 IndexedDB**（`ssdDiscoverCache` / store `cache`，payload 是 gzip 的 ArrayBuffer，写入成功后删掉 localStorage 副本）。所以 `pollLocalSnap` 必须读 IDB 并用 `DecompressionStream("gzip")` 解；只读 localStorage 会恒为 null → 「已拥有 / 未关联」两道过滤实际全关，角标只会在打开发现页时被纠正（2026-12-08 确认并修）。轮询这边**不套**页面的 TTL（owned 10min / linked 1h）：6h 一次必然过期，读旧快照仍比不过滤准。`indexedDB.open` 不带版本号，避免页面升 `IDB_VER` 后这里 `VersionError`。
 - **源的口径（🔒 2026-12-08 锁定）**：yml `preferredBox` 管演员页/工作室页的发现 tab，并作为发现页首次打开（`prefs.source` 空）时的默认源；发现页源下拉 `prefs.source` 管发现页查询。**一律按域名比**：`prefs.source` = endpoint 全等；`preferredBox` = endpoint 子串（同演员 tab）。box 名只用于下拉展示（`brandNameForEndpoint`），不参与匹配。轮询：source 有值但匹配不上 → 不发请求、不写 `poll.v1`、角标保持；source 空 → preferredBox → `boxes[0]`。
 - **轮询前先对一次服务器**（2026-12-08）：过 6h 节流、发请求之前先 `sharedPrefsSync()` + `dpMetaGet("follow")`，把别的设备改过的源和关注名单拉到本地再算 —— 每 6 小时最多两次小请求；失败沿用本机缓存。实测：本地删掉 `follow.v1` 后开 `/scenes`，轮询从服务器取回 5 位关注，角标回到 20。
-- 每源每轮最多 **5 页 × 100 条**，累计有效条数够 500 即停；`POLL_PER_PAGE=100` 是写死口径（TPDB REST 上限就是 100），要更多只加页不加条。判定用的 `skipPrev` 必须在**查询前**算好，计数阶段复用同一变量，否则续页口径与计数口径会不一致。
-- TPDB 只发 **1 次逻辑调用**：`tpdbSinceScenes` 自己从第 1 页翻到窗口边界（内部 `TPDB_MAX_PAGES_BATCH=5` 页 / 8 秒预算），且**不认调用方传的 `page`**；外层再要第 2/3 页只会把同一批重拉（2026-12-08 修）。GQL 源才是真分页。
+- 非 TPDB 每源每轮最多 **5 页 × 100 条**，累计有效条数够 500 即停；`POLL_PER_PAGE=100` 是写死口径，要更多只加页不加条。判定用的 `skipPrev` 必须在**查询前**算好，计数阶段复用同一变量，否则续页口径与计数口径会不一致。
+- TPDB 只发 **1 次逻辑调用**：`tpdbSinceScenes` 自己从第 1 页翻到窗口边界（内部 `TPDB_MAX_PAGES_BATCH=6` 页 / 10 秒预算，per_page 用学到的值，现 25 → 上限 150 条），且**不认调用方传的 `page`**；外层再要第 2/3 页只会把同一批重拉（2026-12-08 修）。GQL 源才是真分页。`POLL_PER_PAGE=100` 传到 TPDB 会被 `callBoxSceneList` 夹成学到的值，所以「5 页 × 100」这个式子只对 GQL 源成立。
 - 实测（2026-11-03，javstash 4 位关注，30 天窗口）：10 条 = 预告 3 + 已上映 7；开关关 → 角标 7，开 → 10。临时把 `POLL_PER_PAGE` 压到 4：关 → 5（第一页只有 1 条已上映，续页补齐），开 → 4（首页 4 条全算，不续页）。
 - 实测（2026-12-08，本地 javstash 5 位关注）：`/scenes` 只 1 条 `queryScenes`（`per_page:100`）；`recentDays=0` 时发出 page 1~5 后停在 5 页、`unread.n=478`；角标 20 与关注页「5 位关注 · 20 部未读」一致；`prefs.source` 改成不存在的值 → 0 条查询、`poll.v1` 不写、角标保持。
 - 实测（2026-12-08，源整体不通）：CDP 的 `Network.setBlockedURLs` 拦不住浏览器直连的 box 请求（仍 200），改用注入 `fetch` 包装让 box host 一律 reject —— box 侧试 2 次后放弃，`poll.v1` 仍 `lastAt:0`、`unread.v1` 的 `n` 不变，`Storage.setItem` 追踪显示这两条键**零次写入**；网络恢复后下一次刷新自动重算并写入。

@@ -202,6 +202,22 @@
     var all = (g && (g.allItems || g.items)) || [];
     return all.filter(function (it) { return isPreviewScene(it.scene); });
   }
+  // 关注分组体的组内顺序：已发布在前、预告沉底（用户 2026-12-08）。
+  // 只服务关注组 —— 其它列表（最新 / 热门 / 两类详情）保持 sortItems 的全局
+  // 排序，所以这里不改 sortItems。稳定分区（不用比较器）：已发布块原样保留
+  // 进入时的顺序（日期倒序，或选「未读场景」时的未读优先）；预告块内部按档期
+  // 升序（近的在前），与「最新-预告」子 tab 的默认顺序一致。
+  // 开销：单次 O(n) 分区 + 预告块排序，40 条约 7µs（本机实测），不必做缓存。
+  function previewLastList(list) {
+    var pub = [], prev = [];
+    (list || []).forEach(function (it) {
+      (isPreviewScene(it.scene) ? prev : pub).push(it);
+    });
+    prev.sort(function (a, b) {
+      return String(a.scene.release_date || "").localeCompare(String(b.scene.release_date || ""));
+    });
+    return pub.concat(prev);
+  }
   function statNewest(g) {
     if (!g) return "";
     if (notifyPreviewScenes()) return g.allNewest || g.newest || "";
@@ -6709,15 +6725,19 @@
       var expanded = isOpen;
       if (g && expanded) {
         var body = el("div", "ssd-dp-fgrp-body");
-        // 搜索时组内也过滤；截断按过滤后的长度算（先 filter 再 slice）。
-        // 标签筛选同一口径：filterItems 里一并算，没搜索词时也要走。
-        // 统计口径与分组头一致：关闭预告统计时不把预告算进这组列表。
-        // 关注页是多组纵向堆叠，组内再嵌一整套翻页会出现多套分页条、且共用
-        // _dp.page 会互相串号 → 只显示前「每页」条，要看全部走分组头「详情」
-        var list = filterItems(statItems(g));
-        // 组顺序仍由 followSeq 冻住（有未读的演员组优先）；选中「未读场景」时
-        // 只叠加组内排序，不动分组顺序，避免正在看的分组被整页重排。
+        // 组内永远是全量场景（含预告）：2026-12-03 定的是「开关只管统计口径 ——
+        // 页头、组头计数、未读、红框」，列表与详情一律露出预告，所以这里不能走
+        // statItems。组头因此会写「N 部新作品 · M 部预告」，组内也真能看到那 M 部。
+        // 搜索与标签筛选都在 filterItems 里一并算；先 filter 再截断。
+        var list = filterItems(g.allItems || g.items);
+        // 组顺序由 followSeq 冻住（有未读的演员组优先）；选「未读场景」时只叠加
+        // 组内排序，不动分组顺序，避免正在看的分组被整页重排。
         if (effectiveSort() === "unread") list = sortItems(list, "unread", "follow");
+        // 已发布在前、预告沉底（previewLastList）：预告按日期倒序会天然顶到最前，
+        // 把已发布（尤其未读那几张）挤出名额。名额先给已发布，不足时由预告补足。
+        list = previewLastList(list);
+        // 组内不嵌翻页条：关注页是多组纵向堆叠，多套分页会重复，也共用 _dp.page
+        // 会串号 → 只铺前「每页」条（名额跟工具栏设置走），看全部走组头「详情」。
         var lim = toNum(dpPrefs().perPage, 24);
         if (!list.length) {
           body.appendChild(el("div", "ssd-dp-mini-sub", tc("这个分组里的新作品都不符合标签筛选", "No new scenes in this group match the tag filter")));

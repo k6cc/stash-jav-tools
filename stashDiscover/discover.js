@@ -829,7 +829,7 @@
 
   // 缓存投影：写入前裁掉卡片/统计用不到的字段。
   // 线上实测（2026-10-27，javstash/30d，1844 条）：原始场景单条 12.5KB，其中
-  // performers 占 11.2KB（13 人/条，每人带全量 images）。1500 条 ≈ 7.6MB 远超
+  // performers 占 11.2KB（13 人/条，每人带全量 images）。当时 1500 条的上限 ≈ 7.6MB 远超
   // localStorage 配额 → setItem 抛 QuotaExceededError → 缓存永远写不进 →
   // 每次刷新都全量重拉。
   // 对策：演员信息拆成去重索引（perfIndex，按 stashId 只存一次 name + 首图），
@@ -839,11 +839,11 @@
   // 第 4 张起没有任何读取点 —— 弹窗 detail 一到就整份换掉，存了也是白存。
   var CACHE_IMAGES_PER_SCENE = 3;
   var CACHE_DETAILS_CHARS = 400;    // 卡片描述是 2 行截断，400 字足够且可被搜索
-  // 单份缓存 payload 的字符预算。IDB 路径放宽到 8M：3200 条 × 1.2–1.6KB ≈ 5.1M，
-  // 留 50% 余量；gzip 后仍远低于 32MB 总容量（2026-12-09）。
-  // 老值 3.6M 是 localStorage 配额（5,242,880 字符）时代留的，只对回退路径有意义。
+  // 单份缓存 payload 的字符预算（IDB 路径）。8000 条 × 单条 1.2–1.6KB 约 10–13M，
+  // 取 8M：stashdb（788 字符/条）装得下 8000，TPDB（1181）会先撞预算、约削到 6,700 条
+  // （`totalSeen` 记裁剪前条数，所以这种裁剪在 UI 上看得见）。gzip 后远低于 32MB 总容量（2026-12-09）。
   var CACHE_BUDGET_CHARS = 8000000;
-  var CACHE_BUDGET_CHARS_LS = 3200000; // localStorage 回退路径：配额 5.24M，留余量
+  var CACHE_BUDGET_CHARS_LS = 3200000; // localStorage 回退路径：配额 5.24M 字符，留余量
   // 参与容量淘汰的家族；owned / linked / coAvatar / trendingPerf 不在其列（用户数据 + 小缓存）
   var CACHE_FAMILIES = ["newScenes", "trending", "popular", "studios"];
   // 不升 fmt：老条目的 tags 是 [{name}]、新条目是 tagDict 下标，读取端靠
@@ -1152,7 +1152,7 @@
       var room = budget || CACHE_BUDGET_CHARS;
       var payload = build();
       // 体积护栏：按「预算 ÷ 实测单条长度」一次削到目标条数（仍保留最新的那部分）。
-      // 旧实现是 ×0.7 重试 4 次 —— 3200 条会直接砍到 1568，白丢一半（2026-12-09）。
+      // 逐次退让（每次都乘 0.7 再试）会白丢一半条数 —— 3200 条要退到 1568 才够，这里不退让。
       for (var k = 0; k < 3 && payload.length > room && store.length > 1; k++) {
         var per = payload.length / store.length;
         var target = Math.max(1, Math.floor((room * 0.98) / per));
@@ -4822,8 +4822,8 @@
       var latestBlind = dataBlind(d, d ? (d.latest || []).length : 0);
       var s2 = sec(parent, {
         icon: I.latest, title: tc("最新发布", "Latest"), mod: "latest",
-        // 不再写「每人最多 N 部」（用户 2026-11-08 决定删除）：那是设置页的回显，
-        // 塞进副标题只会撑爆窄屏；而且 capByActor 是软上限，单人实际可超过 N
+        // 副标题不写「每人最多 N 部」：那是设置页的回显，塞进副标题会撑爆窄屏；
+        // 而且 capByActor 是软上限，单人实际可超过 N（用户 2026-11-08）
         count: (d && !latestBlind) ? tc((d.latest || []).length + " 部未拥有", (d.latest || []).length + " unowned") : "",
         more: function () { switchView("latest"); },
       });

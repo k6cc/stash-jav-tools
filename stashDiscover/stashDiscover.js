@@ -800,8 +800,8 @@
   // ── per_page 上限自学习（2026-12-09）────────────────────────────────────
   // 源站 2026-12-08 起把 /scenes、/movies 的 per_page 压到 25，超了回 422
   // （"The per page field must not be greater than 25"）。上限随时可能再变，
-  // 所以不写死：用 100 探一次，从 422 正文里学；学到值带 6h TTL，
-  // 每次刷新（手动 / 后台轮询）清掉重探 —— 源站放宽回 100 才回得去。
+  // 所以不写死：用 100 探一次，从 422 正文里学。学到值带 6h TTL —— 手动刷新
+  // 立刻清掉重探，后台轮询等 TTL 过期后自然重探，源站放宽回 100 才回得去。
   var TPDB_PER_PAGE_CEIL = 100;          // 探测值，也是历史正常值
   var TPDB_PER_PAGE_DEFAULT = 25;        // 探不出来时的保守值
   var TPDB_PER_PAGE_TTL_MS = 6 * 3600 * 1000;
@@ -2516,7 +2516,7 @@
   }
 
   // Fetch ONE page from a stash-box (lazy loading — never pulls all 1000+ scenes).
-  // 每页 100 条（约 480KB）：缺失率低的库一页就能填满一屏，少一次往返；
+  // 每页 100 条（约 480KB；TPDB 场景端点会被夹到学到的上限，现 25）：缺失率低的库一页就能填满一屏，少一次往返；
   // 单次超时/断连由 callBoxGQL 的重试兜住。页大小按实测缺失密度自适应（20–100）。
   function fetchBoxPage(box, stashId, pageNum) {
     var boxPerPage = _state.boxPageSize;
@@ -13382,8 +13382,9 @@
 
     // 条数口径（2026-12-08 用户定死）：每次请求 100 条 —— 这是各源都稳的值，不要再调大。
     // TPDB 场景端点自 2026-12 起 per_page 上限 25，请求值会被 callBoxSceneList 按
-    // 学到的上限夹住（2026-12-09）。要更多场景就加页：最多 5 页，单源单轮最多 500 条。
-    // 改这里的数字之前先回来问一句。
+    // 学到的上限夹住（2026-12-09）；TPDB 只发 1 次逻辑调用，页数上限在
+    // tpdbSinceScenes 内部（TPDB_MAX_PAGES_BATCH=6），所以实际是 6×25=150 条。
+    // 其余源仍是 5 页 × 100 = 500 条。改这里的数字之前先回来问一句。
     var POLL_PER_PAGE = 100;
     var POLL_MAX_PAGES = 5;
     var POLL_PAGE_TARGET = POLL_PER_PAGE * POLL_MAX_PAGES;
@@ -13409,6 +13410,7 @@
             usable++;
           });
           // 补页只到「5 页以内凑满 500 条有效数据」为止：再往下拉就是给后台轮询白等。
+          // TPDB 不进这段（maxPages=1），它的 6 页在 tpdbSinceScenes 内部完成。
           if (scenes.length >= POLL_PER_PAGE && usable < POLL_PAGE_TARGET && page < maxPages) {
             page++;
             return step();

@@ -153,9 +153,23 @@ def log_error(msg):
 # 全部结果文件名，搜索结果里的种子标题与下载链接就成了公开资源。该方案作废。
 # 现在走 Stash 官方的 runPluginOperation：stdout 输出一条 {"output": ...}，
 # 由 GraphQL 原样返回前端。通道本身要会话、没有截断、不需要轮询。
-def emit_result(obj):
-    n = len(obj.get("results") or [])
-    log_info(f"result → {n} items" if n else "result → ok")
+def emit_result(obj, quiet=False):
+    # quiet=True 只给首屏必发的 meta_get 用：一次刷新要读 ignore / prefs / follow / read
+    # 四份本地文件，每份成功打一行 Info 就是 4 条噪声，而失败路径另有 log_warn。
+    # 其余都留 Info —— 那些要能在日志里确认跑过、回来了几条。
+    # 行首带 mode（写入类再带 meta 名），"result → ok" 这种看不出在干什么的写法不用了。
+    if not quiet:
+        mode = obj.get("mode") or ""
+        tag = (mode + " " + obj["name"]).strip() if obj.get("name") else mode
+        tag = tag or "result"
+        n = len(obj.get("results") or [])
+        if mode == "meta_patch":
+            tail = f"→ ok (+{obj.get('added') or 0}/-{obj.get('pruned') or 0})"
+        elif n:
+            tail = f"→ {n} items"
+        else:
+            tail = "→ ok"
+        log_info(f"{tag} {tail}")
     print(json.dumps({"output": obj}, ensure_ascii=False), flush=True)
 
 def emit_error(msg):
@@ -247,7 +261,7 @@ def do_meta_get(stash, zh=True):
     doc = meta_load(name)
     emit_result({"mode": "meta_get", "name": name, "rev": int(doc.get("rev") or 0),
                  "updatedAt": int(doc.get("updatedAt") or 0),
-                 "data": doc.get("data")})
+                 "data": doc.get("data")}, quiet=True)
 
 
 def _oserror_reason(e):
@@ -356,9 +370,11 @@ def do_meta_patch(stash, zh=True):
         cur_data = {}
     raw_marks = cur_data.get("marks")
     marks = dict(raw_marks) if isinstance(raw_marks, dict) else {}
+    added = 0
     for k, ts in merged_add.items():
         if ts > int(marks.get(k, 0) or 0):
             marks[k] = ts
+            added += 1
 
     pruned = 0
     if cut > 0:
@@ -366,6 +382,13 @@ def do_meta_patch(stash, zh=True):
             if int(marks[k]) < cut:
                 del marks[k]
                 pruned += 1
+
+    if not added and not pruned:
+        # 整批都是已知标记、也没有过期项：不写盘。stale 重发与重复 flush 常出现
+        # 这种空批，写一次只会白涨 rev、日志多一行。rev 原样回去，前端照常更新。
+        emit_result({"mode": "meta_patch", "name": name, "ok": True, "rev": cur_rev,
+                     "added": 0, "pruned": 0}, quiet=True)
+        return
 
     payload = {"marks": marks}
     blob = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -383,7 +406,7 @@ def do_meta_patch(stash, zh=True):
                       f"Could not write the shared metadata: {e}"))
         return
     emit_result({"mode": "meta_patch", "name": name, "ok": True, "rev": doc["rev"],
-                 "added": len(merged_add), "pruned": pruned})
+                 "added": added, "pruned": pruned})
 
 
 def do_meta_reset(stash, zh=True):

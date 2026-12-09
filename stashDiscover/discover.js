@@ -3421,9 +3421,16 @@
       console.warn("[SSD] dataset stalled:", k, ms + "ms", "view=" + _dp.view);
       _dp.loading[k] = false;
       if (k === "latest") _dp.progress = null;
-      _dp.err[k] = ssdError("timeout", tc(
-        "数据源 " + Math.round(BOOT_WATCH_MS / 1000) + " 秒内没有响应（" + k + "）",
-        "Source did not answer within " + Math.round(BOOT_WATCH_MS / 1000) + "s (" + k + ")"));
+      // 本文件没有 ssdError（那是主 JS 里的闭包），这里只能按 discover.js 的老写法
+      // 直接造 {ssdKind, message}。写 ssdError 会抛 ReferenceError，看门狗当场中断：
+      // loading/booting 都不清，页头就永远停在「加载中 n/N」，失败口径也永远不写
+      // （2026-12-09 实测：单条 datasets 永不 resolve → 停在 3/4）
+      _dp.err[k] = {
+        ssdKind: "timeout",
+        message: tc(
+          "数据源 " + Math.round(BOOT_WATCH_MS / 1000) + " 秒内没有响应（" + k + "）",
+          "Source did not answer within " + Math.round(BOOT_WATCH_MS / 1000) + "s (" + k + ")"),
+      };
       if (_dp.refreshPending) delete _dp.refreshPending[k];
       bootDone(k);
       // 刷新途中的超时也要立刻在页头出声：别指望收尾回调 —— 那条路在「有旧数据」
@@ -9297,9 +9304,13 @@
         // 一直是灰的，直到重开页面才清空）；没有旧数据才留错误框给重试。
         // 以前直接 delete _dp.d[k]，但 DOM 不会当场重绘 —— 卡片还亮着能点，看着像
         // 刚刷新过，切个视图又突然全空，两种错都在。
+        // 判「这一轮这一集拿到新的没有」只看落地时间戳（_dp.dsAt ≥ 本轮开始），
+        // 不看 _dp.err：看门狗判超时后、收尾之前，收尾前的重建会把 err 折成降暗并清零，
+        // 收尾就数到 failed=0，页头写成「无新增」—— 明明一集都没拉到（2026-12-09 实测）
         var failed = 0, restore = [];
         keys.forEach(function (k) {
-          if (!_dp.err[k]) { clearStale(k); return; }
+          var landed = (_dp.dsAt[k] || 0) >= _dp.lastRefreshAt;
+          if (landed && !_dp.err[k]) { clearStale(k); return; }
           failed++;
           if (_dp.d[k]) {
             // 保留数据 + 清掉 err，任何后续重绘（搜索/切视图/翻页）都还画旧卡
@@ -9314,7 +9325,9 @@
         if (failed) {
           // 异常优先于新增数，且常驻到下一次全部成功（各集成功落地时 clearStale）
           setRefreshNote({ text: tc("刷新失败", "Refresh failed"), fail: true });
-        } else if (hasOld) {
+        } else if (hasOld && !(_dp.refreshNote && _dp.refreshNote.fail)) {
+          // 页头已经挂着失败（看门狗判超时）就别降级成「无新增」——
+          // 那等于告诉用户这次刷新成功了（2026-12-09 实测：4 条全超时，页头写 no new）
           var added = 0;
           ["latest", "trending", "studios"].forEach(function (k) {
             var nowIds = datasetSceneIds(k, _dp.d[k]), before = oldIds[k];

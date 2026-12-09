@@ -513,6 +513,8 @@
   // 429 按源的 Retry-After 退避；连接被断 / 回了 HTML / 超时是源侧偶发，
   // 等一秒再试一次就能好（实测一次断连就让整块进错误态，只能手点重试）。
   var BOX_SOFT_RETRY_MS = 1500;
+  // 重试前至少要给下一次尝试留下的时间：低于这个数就没必要再试
+  var BOX_MIN_RETRY_ATTEMPT_MS = 5000;
   // tmo = 本次尝试的等待上限。重试要放得下「退避 + 完整一次尝试」才有意义：
   // 35s 档超时后剩余预算约 8.5s，重试只会在 1.5s 后退避、再被掐断，把失败
   // 推迟 10 秒（实测 46.2s → 35.0s）。放不下就直接判失败，让用户看到错误态。
@@ -538,6 +540,13 @@
       var need = tmo || BOX_TIMEOUT_MS;
       // 等多久由调用方定：TPDB 被掐断要 ~9.7s 才恢复，1.5s 重试没有意义
       var soft = (ctx && ctx.softWait) || BOX_SOFT_RETRY_MS;
+      if (ctx && ctx.softWait) {
+        // 带 softWait 的调用方（TPDB）单次尝试上限很高（演员批次 35s），等 10s 之后
+        // 剩下的时间必然塞不下「完整一次 35s」，用它判就永远不重试。改成「等完还剩
+        // 5s 以上就值得试」——真实一页约 1s，剩 35s 足够。
+        if (now + soft + BOX_MIN_RETRY_ATTEMPT_MS >= ctx.deadline) return null;
+        return soft;
+      }
       if (now + soft + need >= ctx.deadline) return null;
       return soft;
     }

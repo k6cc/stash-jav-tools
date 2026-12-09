@@ -51,6 +51,7 @@ TPDB 的 GraphQL 只有 11 个 query，`queryScenes` 恒返回 `{count, scenes:n
 - 翻页上限 `TPDB_MAX_PAGES_BATCH = 6` 页 + 时间预算 `TPDB_BATCH_BUDGET_MS = 10000`：**页数是「整批共享」的**，不是每个演员单独算——一批演员，第 1 页把这批人一起查，第 2 页起只补还没够的人，6 页烧完（或 10s 到点）就置 `truncated=true` 收工。当前上限 = 6 × 学到的 per_page（25）= 150 部。超预算按截断处理，页头出 `TPDB 已达上限` chip。
 - **一批能塞多少演员（2026-12-09 实测）**：`performers[_id]=` 多键 OR，插件用**数字 id**（约 20 字节/个），`TPDB_PERF_BATCH = 400`（URL ~8KB）；900 个 18.5KB 仍 200，卡的是约 24–25KB 的 `431 Request Header Fields Too Large`（500 个 uuid 就撞上）。因此 `tpdbSinceScenes` 遇 431 走 `runSplit` **折半重发**（400→200→100→50→25，到 25 还 431 才判这批失败，不无限拆）。GQL 源不受影响，仍是 `PERFORMER_BATCH = 100`。源站**不截断 OR 列表**（把已知有片的 id 放最末尾仍能命中）。
 - **限速是「次数」不是「流量」（2026-12-09 实测）**：连发 16 条 `per_page=1`（9.7KB）前 8 条 200、后 8 条全断 → 桶约 10 条/10 秒；断连 9.7s 后恢复；**4 条同时起飞必被掐**，2 条/1.2s 与 3 条/1.2s 能过。故 TPDB 单独一道闸 `TPDB_GATE_DELAY = 900ms`（≈1.1 条/秒，其它源 gap 仍为 0），且同一页的多条 URL（工作站点维度是 4 条）改**顺序发**，不再 `Promise.all`。稳态安全速率约 0.8–1.2 条/秒，`_boxRateLimiter(3, 300)` 只管其它源。
+- **被掐断后的重试要等满恢复窗口（2026-12-09 实装并实测）**：通用软重试是 `BOX_SOFT_RETRY_MS = 1500`，但这个源断连后要 ~9.7s 才恢复，1.5s 重试等于原地再撞一次墙。TPDB 单独用 `TPDB_NET_RETRY_MS = 10000`（`tpdbGet` 的 ctx 自带 `softWait`，其它源仍 1.5s），并且这段等待**从 `TPDB_BATCH_BUDGET_MS` 里剔除**（`tpdbSinceScenes` 的 `waited`），否则「断连 → 等 10s → 重试成功」会被算成翻页超时、误报 `TPDB 已达上限`。网络/超时/解析类错误不再走 `fetchPage` 的即时二次重试（`tpdbGet` 已经等过），5xx 仍保留即时重试。
 - 站点维度比演员慢（同一批数据翻页更多）：老口径（per_page=100 时代）实测 500 条 19.3s、加预算后 9.8s / 300 条；现在页更小、页数更多，同一条数要多花 4 倍请求。
 
 ### 站点有层级，`sites[]` 查父站点必然是 0 条

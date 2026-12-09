@@ -536,8 +536,10 @@
     if (kind === "network" || kind === "parse" || kind === "timeout") {
       if (ctx.attempt >= 1) return null;
       var need = tmo || BOX_TIMEOUT_MS;
-      if (now + BOX_SOFT_RETRY_MS + need >= ctx.deadline) return null;
-      return BOX_SOFT_RETRY_MS;
+      // 等多久由调用方定：TPDB 被掐断要 ~9.7s 才恢复，1.5s 重试没有意义
+      var soft = (ctx && ctx.softWait) || BOX_SOFT_RETRY_MS;
+      if (now + soft + need >= ctx.deadline) return null;
+      return soft;
     }
     return null;
   }
@@ -802,7 +804,8 @@
   // 30 天窗口实测 100 演员一批 80 条 / 4 页到底，留 2 页给高产批（2026-12-09）。
   var TPDB_MAX_PAGES_BATCH = 6;
   // 批量翻页的时间预算：4 页实测 4.3s，10s 够 6 页落在常态耗时内。
-  // 超预算即停，按截断处理（有提示）。
+  // 超预算即停，按截断处理（有提示）。等源站恢复的重试等待不计入这个预算
+  // （见 tpdbSinceScenes 的 waited），否则一次断连就会被误报成截断。
   var TPDB_BATCH_BUDGET_MS = 10000;
   // 单批演员数：TPDB 用数字 id（performers[_id]），一个约 20 字节 URL，
   // 400 个 ≈ 8KB；实测 400/700/900 都能 200，卡的是 URL 长度（约 24KB → 431），
@@ -814,6 +817,9 @@
   // TPDB 单独降速：实测源站桶约「10 条 / 10 秒」，4 条并发 + 3.3 条/秒必被掐断
   // （断连后 ~9.7s 才恢复，浏览器侧报 Failed to fetch）。900ms 一条 ≈ 1.1 条/秒。
   var TPDB_GATE_DELAY = 900;
+  // 被掐断后的重试等待：实测恢复要 ~9.7s，通用的 1.5s 软重试等于原地再撞一次墙
+  // （2026-12-09）。只改这个源，其它源仍吃 BOX_SOFT_RETRY_MS。
+  var TPDB_NET_RETRY_MS = 10000;
 
   // ── per_page 上限自学习（2026-12-09）────────────────────────────────────
   // 源站 2026-12-08 起把 /scenes、/movies 的 per_page 压到 25，超了回 422
@@ -983,7 +989,12 @@
   boxGateSetGap(TPDB_GATE_KEY, TPDB_GATE_DELAY);
 
   function tpdbGet(box, path, timeoutMs, isRetry, _ctx) {
-    var ctx = _ctx || { attempt: 0, deadline: Date.now() + BOX_RETRY_BUDGET };
+    var ctx = _ctx || {
+      attempt: 0,
+      deadline: Date.now() + BOX_RETRY_BUDGET,
+      // 这个源被掐断后要等 ~10s 才恢复，软重试按实测口径放长（其它源仍 1.5s）
+      softWait: TPDB_NET_RETRY_MS,
+    };
 
     function once() {
       var wait = boxGateTake(TPDB_GATE_KEY);
@@ -1059,8 +1070,11 @@
           throw e;
         }
         ctx.attempt++;
-        console.warn("[ssd] 429 " + boxHostOf(TPDB_GATE_KEY) + " retry " + ctx.attempt +
-          "/" + BOX_MAX_RETRIES + " in " + waitMs + "ms");
+        // 等源站恢复的时间记在 ctx.waited 上：批次预算要把这段剔除，
+        // 否则一次断连就会被算成「翻页超预算」而误报截断（2026-12-09）
+        if (ctx.waited) ctx.waited.ms += waitMs;
+        console.warn("[ssd] " + ((e && e.ssdKind) || "retry") + " " + boxHostOf(TPDB_GATE_KEY) +
+          " retry " + ctx.attempt + " in " + waitMs + "ms");
         return sleepMs(waitMs).then(loop);
       });
     }
@@ -1385,6 +1399,9 @@
       // 一批 id 从第 1 页翻到底。返回 null = 这批失败；{ tooLong: true } = URL 超长（431）
       function run(ids) {
         var startedAt = Date.now();
+        // 等源站恢复的毫秒数：翻页预算要把这段减掉，否则「断连 → 等 10s → 重试成功」
+        // 会被算成翻页超时、误报截断（2026-12-09）
+        var waited = { ms: 0 };
         // 页长：学到的值优先；没探过就用 100 试一次，源站放宽时自然一直用 100
         var pageSize = Math.min(perPage || TPDB_PER_PAGE_CEIL, tpdbPerPage() || TPDB_PER_PAGE_CEIL);
         var failed = false;          // 一页重试后仍挂 → 整批判失败，调用方按失败处理
@@ -1392,17 +1409,26 @@
         var tooLong = false, runTrunc = false;
         // 单页取一次；失败不抛，留给上层决定「重试 / 学习 / 判失败」
         function once(u) {
-          return tpdbGet(box, u, timeoutMs).then(function (j) {
+          // 自带 ctx：软重试等满 10s（实测恢复窗口），并把这段等待回填到 waited
+          return tpdbGet(box, u, timeoutMs, false, {
+            attempt: 0,
+            deadline: Date.now() + BOX_RETRY_BUDGET,
+            softWait: TPDB_NET_RETRY_MS,
+            waited: waited,
+          }).then(function (j) {
             return { ok: true, json: j };
           }, function (e) {
             return { ok: false, err: e };
           });
         }
         // 一页最多两次：422 直接交上去学习（确定性拒绝，重试没意义）；
-        // 网络/超时/5xx 重试一次，不占页数（2026-12-09）
+        // 5xx 这类即时重试一次，不占页数（2026-12-09）。网络/超时/解析已经由
+        // tpdbGet 自己等满 TPDB_NET_RETRY_MS 重试过，这里再撞一次只是多等一轮。
         function fetchPage(u) {
           return once(u).then(function (a) {
             if (a.ok || (a.err && a.err.status === 422)) return a;
+            var k = a.err && a.err.ssdKind;
+            if (k === "network" || k === "timeout" || k === "parse") return a;
             return once(u);
           });
         }
@@ -1461,8 +1487,8 @@
             if (!reachedOld && got && p < maxLast) {
               // 到页数上限但源还有更早场景 → 记录截断，UI 只在真截断时提示（用户 2026-10-26）
               if (p >= TPDB_MAX_PAGES_BATCH) { runTrunc = true; return; }
-              // 时间预算用完也停：首屏不能为了翻页等二十秒
-              if (Date.now() - startedAt > TPDB_BATCH_BUDGET_MS) { runTrunc = true; return; }
+              // 时间预算用完也停：首屏不能为了翻页等二十秒。等源站恢复的时间不算在内
+              if (Date.now() - startedAt - waited.ms > TPDB_BATCH_BUDGET_MS) { runTrunc = true; return; }
               return step(p + 1);
             }
           });

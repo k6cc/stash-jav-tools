@@ -328,6 +328,32 @@
     try { return new URL(endpoint).host; } catch (_) { return String(endpoint || ""); }
   }
 
+  // ── 失败原因回填（2026-12-09）─────────────────────────────────────────────
+  // 取数层把 kind/status 记进 SSD 的失败槽位；这里在「本来要抛 null」的位置换成
+  // 带原因的错误，页面上就能显示「鉴权失败（stashdb.org · HTTP 401）」而不是
+  // 统一一句 Unknown error (partial fetch failure)。since = 本轮请求开始时间，
+  // 早于它的旧原因不认。
+  function failOf(host, since, extra) {
+    var hit = SSD.boxFailOf ? SSD.boxFailOf(host, since) : null;
+    var e = new Error("");
+    e.ssdKind = (hit && hit.kind) || "blocked";
+    var bits = [];
+    if (host) bits.push(host);
+    if (hit && hit.status) bits.push("HTTP " + hit.status);
+    else if (hit && hit.message) bits.push(String(hit.message));
+    if (extra) bits.push(extra);
+    e.message = bits.join(" · ");
+    e.boxFail = hit || null;
+    return e;
+  }
+  // 批量批次进度：只给文案用（哪些批已在暂存里，重试只补失败批）
+  var _batchStat = null;   // { ok, total, at }
+  function batchNote(since) {
+    if (!_batchStat || _batchStat.at < since) return "";
+    return tc("已就位 " + _batchStat.ok + "/" + _batchStat.total + " 批",
+      _batchStat.ok + "/" + _batchStat.total + " batches ready");
+  }
+
   // ── 2.6 会话级本地查询 memo（refresh / SCENE_SAVED_EVENT 时失效）─────────
   var _memo = { linked: {}, owned: null, studios: null };
   // 入库后 ownedKeys 变了：光清内存不够，owned.v1 里那份旧快照会被 loadLinkedOwned
@@ -560,12 +586,18 @@
         var wave = [];
         for (var w = 0; w < BATCH_CONCURRENCY && idx < batches.length; w++) wave.push(batches[idx++]);
         return Promise.all(wave.map(runBatch)).then(function (results) {
-          var fresh = 0;
+          var fresh = 0, okB = done;
           for (var r = 0; r < results.length; r++) {
             // 部分失败 → 整体 null。已成功的批留在暂存里，重试只补失败的那几批
-            if (results[r].scenes == null) return null;
+            // （batchStorePut 只写成功的批；见 batchStoreGet/Put）。这里把「已就位几批」
+            // 记下来，失败文案里能说清重试要补的只是剩下那几批（2026-12-09）
+            if (results[r].scenes == null) {
+              _batchStat = { ok: okB, total: total, at: Date.now() };
+              return null;
+            }
             merged = merged.concat(results[r].scenes);
             if (!results[r].cached) fresh++;
+            okB++;
           }
           done = Math.min(total, done + fresh);
           // 4a：批量进度（用户 2026-10-26），仅用于加载态文案，不影响数据
@@ -1689,9 +1721,10 @@
           ids = ids.filter(function (id) { return !ig[ep + String(id).toLowerCase()]; });
         }
       } catch (_) {}
+      var t0 = Date.now();
       return Promise.all([loadOwnedKeys(), fetchNewScenesForPerformers(box, ids, base.since, opts && opts.onProgress, opts && opts.prio)]).then(function (r) {
         var ownedKeys = r[0], scenes = r[1];
-        if (scenes == null) throw { ssdKind: "box", message: "partial fetch failure" };
+        if (scenes == null) throw failOf(host, t0, batchNote(t0));
         cacheWrite(host, "newScenes", base.since, scenes, usedGenders);
         cacheWriteLinked(host, linked);
         cacheWriteOwned(host, ownedKeys);
@@ -1707,8 +1740,9 @@
       var host = base.source.host;
       var box = { name: base.source.name, endpoint: base.source.endpoint, apiKey: base.source.apiKey, host: host };
       function fetchFresh() {
+        var t0 = Date.now();
         return fetchTrendingScenes(box, opts.prio).then(function (scenes) {
-          if (scenes == null) throw { ssdKind: "box", message: "trending fetch failed" };
+          if (scenes == null) throw failOf(host, t0);
           cacheWrite(host, "trending", null, scenes);
           return buildTrending(base, { fetchedAt: Date.now(), scenes: scenes }, "network");
         });
@@ -1807,8 +1841,9 @@
         return done({ source: base.source, fetchedAt: 0, fromCache: "network", items: [], noPopularity: true });
       }
       function fetchFresh() {
+        var t0 = Date.now();
         return fetchPopularScenes(box, r.cutoff, opts.prio).then(function (scenes) {
-          if (scenes == null) throw { ssdKind: "box", message: "popular fetch failed" };
+          if (scenes == null) throw failOf(host, t0);
           cacheWrite(host, "popular", r.tag, scenes);
           return buildTrending(base, { fetchedAt: Date.now(), scenes: scenes }, "network").then(done);
         });
@@ -1994,8 +2029,9 @@
             return buildStudio(base, emptyEntry, "network");
           }
           var ids = studios.map(function (s) { return s.stashId; });
+          var t0 = Date.now();
           return fetchStudioScenes(box, ids, base.since, opts.prio).then(function (scenes) {
-            if (scenes == null) throw { ssdKind: "box", message: "studio fetch failed" };
+            if (scenes == null) throw failOf(host, t0);
             cacheWrite(host, "studios", base.since, scenes);
             return buildStudio(base, { sinceIsoDate: base.since, fetchedAt: Date.now(), scenes: scenes, ownedKeys: ownedKeys, studios: studios }, "network");
           });
@@ -3257,15 +3293,36 @@
   }
 
   // 模块占位：有错给三态框（带重试），否则给等高骨架
+  // 一份模块依赖多份数据时，失败原因可能不一样（一份 Unreachable、一份 Auth）：
+  // 取最严重的一条当正文，其余塞进 title（2026-12-09）
+  function mergeErr(keys) {
+    var list = [];
+    (keys || []).forEach(function (k) {
+      var e = _dp.err && _dp.err[k];
+      if (e) list.push({ k: k, e: e });
+    });
+    if (!list.length) return null;
+    var rank = { auth: 6, ratelimit: 5, blocked: 4, graphql: 3, parse: 2, timeout: 2, network: 1 };
+    list.sort(function (a, b) { return (rank[b.e.ssdKind] || 0) - (rank[a.e.ssdKind] || 0); });
+    var top = new Error(list[0].e.message || "");
+    top.ssdKind = list[0].e.ssdKind;
+    top.boxFail = list[0].e.boxFail || null;
+    if (list.length > 1) {
+      top.more = list.map(function (x) { return x.k + ": " + errText(x.e); }).join("\n");
+    }
+    return top;
+  }
+
   function modPlaceholder(s, kind, nRows, err, retryFn) {
-    if (err) { secBody(s, "error", errText(err), retryFn); return; }
+    if (err) { secBody(s, "error", errText(err), retryFn, err.more || ""); return; }
     var g = skelGrid(kind, nRows);
     s.appendChild(g);
     trimRows(g, nRows);
   }
 
-  function stateBox(kind, msg, retryFn) {
+  function stateBox(kind, msg, retryFn, title) {
     var b = el("div", "ssd-dp-state");
+    if (title) b.title = title;
     if (kind === "loading") {
       b.innerHTML = '<span class="ssd-dp-loading-dots"><i></i><i></i><i></i></span><div>' +
         (msg || tc("加载中…", "Loading…")) + "</div>";
@@ -3858,13 +3915,15 @@
   var ERR_KIND_TEXT = {
     timeout: ["请求超时：源响应太慢或被中断", "Timed out — the source did not respond in time"],
     network: ["无法连接：网络错误或源不可达", "Unreachable — network error"],
-    auth: ["鉴权失败：请检查该源的 API Key", "Auth failed — check this source's API key"],
+    auth: ["鉴权失败：检查该源 API Key，或账号是否已被源站禁用", "Auth failed — check this source's API key, or whether the account was disabled by the source"],
     ratelimit: ["源正在限流：已自动重试仍被拒绝，请稍后再试", "Rate limited — retried, try again shortly"],
     blocked: ["请求被源拒绝", "Rejected by the source"],
     graphql: ["源接口返回错误", "The source API returned an error"],
     parse: ["源返回了无法解析的响应", "Bad response from the source"],
     fatal: ["数据加载失败", "Failed to load data"],
     "no-ids": ["缺少 stash-box 编号", "No stash-box ID"],
+    // 历史路径可能还留着这个 kind（以前四处 throw 写死 "box"）：给个兜底，别落 unknown
+    box: ["请求被源拒绝", "Rejected by the source"],
     unknown: ["未知错误", "Unknown error"],
   };
   function errText(e) {
@@ -4632,8 +4691,8 @@
     parent.appendChild(s);
     return s;
   }
-  function secBody(s, kind, msg, retry) {
-    if (kind) { s.appendChild(stateBox(kind, msg, retry)); return null; }
+  function secBody(s, kind, msg, retry, title) {
+    if (kind) { s.appendChild(stateBox(kind, msg, retry, title)); return null; }
     var b = el("div");
     s.appendChild(b);
     return b;
@@ -4999,10 +5058,7 @@
         var miss = [];
         if (!d) miss.push("latest");
         if (!tp) miss.push("trendingPerf");
-        var e6 = null;
-        for (var mi = 0; mi < miss.length; mi++) {
-          if (_dp.err[miss[mi]]) { e6 = _dp.err[miss[mi]]; break; }
-        }
+        var e6 = mergeErr(miss);
         modPlaceholder(s6, "mini", rows.performers, e6, function () { retryDatasets(miss); });
       }
       else {

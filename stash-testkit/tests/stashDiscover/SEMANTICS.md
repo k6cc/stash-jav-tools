@@ -320,6 +320,19 @@ Jackett 版本不输出，所以老的 `tracker` 字段恒为空串 —— 前�
 - **预告的「未读场景」排序（2026-12-08）**：新增引擎键 `unread-asc`（未读优先 + 档内日期**升序**），只用于「最新-预告」子 tab（需开关开启）与总览「即将发布」模块；其余视图仍是 `unread`（未读优先 + 日期倒序）。下拉里只有一个「未读场景」选项，引擎键在 `sortItems` 调用点映射，避免 `sel.value` 对不上 option。
 - **总览「即将发布」模块（开关开启）**：与关注页同一口径 —— 关注演员的未读预告标红、点开写已读（去掉 `readable:false`），「未读场景」时未读顶到最前。模块本身不做未来窗口过滤，所以红框密度会明显高于关注页（刻意如此）。
 
+## 失败原因口径（2026-12-09 定）
+
+- 错误分类只在取数层产生：`callBoxGQL` / TPDB REST 产出 `timeout / network / auth / ratelimit / blocked /
+  graphql / parse`，并记进 `_boxFail`（按 host，5 分钟 TTL，只在「本轮请求开始之后」记下的才认）。
+- 上层不许再自造 `ssdKind`：四处「取数返回 null」的位置统一走 `failOf(host, since, extra)`，
+  从槽位翻回原始 kind；`extra` 目前只放批量进度（`已就位 N/M 批`，来自批级暂存，不代表全量重拉）。
+- 页头只报「N/M 失败」，不堆原因；原因进模块错误框正文。一个模块依赖多份数据时按严重度取一条做正文
+  （auth > ratelimit > blocked > graphql > parse/timeout > network），其余进 `title`。
+- `auth` 文案明确写「检查 API Key，或账号是否已被源站禁用」；「源返回空」记 `blocked / empty response`，
+  与「请求被拒绝」区分不开时也不落 `unknown`。
+- 实测口径：阻断 stashdb → 六个模块 `Unreachable — network error (Failed to fetch)` + 页头 `4/4 failed`；
+  401 桩 → `Auth failed … (HTTP 401)`。改前两者都是 `Unknown error (partial fetch failure)`。
+
 ## 各视图的「已拥有」口径（2026-11-06 定）
 
 - **最新 / 关注 / 工作室 / 演员发现 tab**：数据集按「未拥有」过滤，入库后条目消失（`buildResult` 的 `filterPipeline` 每次用新鲜 `ownedKeys` 重筛）。

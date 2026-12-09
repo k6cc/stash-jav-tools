@@ -576,6 +576,32 @@
     return e;
   }
 
+  // ─── 失败原因槽位（2026-12-09，见 docs/dev/stashdiscover/error-reason-passthrough-checklist）──
+  // 取数层本来就有 kind/status（ssdError），但中途好几段把失败折成 null，页面上只剩
+  // 「Unknown error (partial fetch failure)」。这里在最低层留一份「该源最近一次失败」，
+  // 上层再把 null 翻译回原因。只存元信息，不进缓存、不参与「失败不缓存不完整数据」的口径。
+  var _boxFail = Object.create(null);   // host -> {kind,status,message,at}
+  var BOX_FAIL_TTL_MS = 5 * 60 * 1000;  // 超时的旧原因不许解释新一次失败
+  function boxFailKey(host) { return String(host || "").toLowerCase(); }
+  function boxFailNote(host, e) {
+    var k = boxFailKey(host);
+    if (!k) return;
+    _boxFail[k] = {
+      kind: (e && e.ssdKind) || "blocked",
+      status: (e && e.status) || 0,
+      message: String((e && e.message) || "").slice(0, 200),
+      at: Date.now(),
+    };
+  }
+  // 只在「这次请求开始之后」记下的原因才算数：上一次失败的残留不许背锅
+  function boxFailOf(host, since) {
+    var hit = _boxFail[boxFailKey(host)];
+    if (!hit) return null;
+    if (since && hit.at < since) return null;
+    if (Date.now() - hit.at > BOX_FAIL_TTL_MS) return null;
+    return hit;
+  }
+
   // ─── Base URL (sub-path deployments) ─────────────────────────────────────
   // Stash served behind a reverse proxy with X-Forwarded-Prefix runs under a
   // sub-path (e.g. https://host/stash/) and rewrites <base href> to that
@@ -799,7 +825,12 @@
       return next(err);
     }
 
-    return loop(endpoint, timeoutMs).catch(heal);
+    // 失败原因留痕：最外层统一记一次（含重试/端点改写之后的最终结果），
+    // 上层把 null 翻回原因时读它，页面上就不再是「Unknown error」
+    return loop(endpoint, timeoutMs).catch(heal).catch(function (e) {
+      boxFailNote(boxHostOf(endpoint), e);
+      throw e;
+    });
   }
 
   // ─── ThePornDB REST adapter ──────────────────────────────────────────────
@@ -1088,7 +1119,11 @@
       });
     }
 
-    return loop();
+    return loop().catch(function (e) {
+      // 同 callBoxGQL：REST 路径自己把失败折成 null 的地方不少，原因在这里留一份
+      boxFailNote(boxHostOf(box && box.endpoint), e);
+      throw e;
+    });
   }
 
   // 单条解析 uuid → 整数 id。
@@ -1546,7 +1581,20 @@
   }
 
   // stash-box SceneQueryInput 同构入参；TPDB 走 REST，其余源走 GraphQL
+  // 失败原因留痕的统一入口（2026-12-09）：内部实现叫 ...Inner，本函数只做包装 ——
+  // 拿到空结果时补一条「源返回空」，抛错时把原始 kind/status 记进槽位，上层再翻回原因。
   function callBoxSceneList(box, input, timeoutMs) {
+    var host = boxHostOf(box && box.endpoint);
+    var t0 = Date.now();
+    return callBoxSceneListInner(box, input, timeoutMs).then(function (d) {
+      if (d == null && !boxFailOf(host, t0)) boxFailNote(host, ssdError("blocked", "empty response"));
+      return d;
+    }, function (e) {
+      if (!boxFailOf(host, t0)) boxFailNote(host, e);
+      throw e;
+    });
+  }
+  function callBoxSceneListInner(box, input, timeoutMs) {
     if (!isTPDBBox(box)) {
       return callBoxGQL(
         box.endpoint, boxKey(box),
@@ -13129,6 +13177,10 @@
     tpdbPerPage: tpdbPerPage,
     tpdbPerPageReset: tpdbPerPageReset,
     boxRateLimiter: _boxRateLimiter,
+    // 失败原因槽位（2026-12-09）：取数层把 kind/status 记在这里，页面层用 null 的原位
+    // 换成带原因的错误，别再统一成「Unknown error (partial fetch failure)」
+    boxFailOf: boxFailOf,
+    boxFailNote: boxFailNote,
     // config
     getStashBoxes: getStashBoxes,
     getPluginSettings: getPluginSettings,

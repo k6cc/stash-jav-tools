@@ -351,6 +351,10 @@ Jackett 版本不输出，所以老的 `tracker` 字段恒为空串 —— 前�
 - 演员/工作室 tab 扫描：`SCAN_BUDGET_MS = 45000`（2026-12-10 由 55s 收紧） 在**发下一页之前**判断，在飞那页让它跑完（最坏 ≈45s+15s）；
   触顶置 `scanOverBudget` → 视图态 `slow`（warn 面板 + 列表行提示「已等 Ns」），已取到的保留，可重试续取。
   50 页上限不动：180 天窗口几秒返回，高产/不限窗口约 1000 条十几页。
+- ⚠️ **45s / 15s 只是 tab 口径，不要外推到发现页**：`SCAN_BUDGET_MS` 与 `BOX_PAGE_TIMEOUT_MS` 都在 `stashDiscover.js`，
+  只被 tab 的 `fetchBoxPage → callBoxSceneList(…, BOX_PAGE_TIMEOUT_MS)` 用到。发现页（`discover.js`）自带一套：
+  `BOX_TIMEOUT = 20000`、`BOX_TIMEOUT_HEAVY = 35000`（`callBoxSceneList` 显式传 timeout）、`BOX_PAGE_SIZE` 分页、
+  `BOX_MAX_PAGES = 50`，本轮一个数都没动。改其中一边的口径时先确认命中的是哪一套。
 - 设置页「查询源」下拉：`ensureSourceList()` 在 `renderSettings` 开头独立取源列表（最多 2 次、间隔 800ms），
   不再依赖 latest 成功时顺带赋的 `_dp.boxes`——否则 latest 一挂，下拉连一个 option 都没有，整页无法操作。
 

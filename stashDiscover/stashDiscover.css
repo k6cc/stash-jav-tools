@@ -3262,6 +3262,22 @@ body .ssd-dp-page .ssd-dp-toolbar[data-stash-filter] {
   font-weight: 700;
   pointer-events: none;
 }
+/* 榜单名次角标（热门 / 累计热度）：位次取源站列表的原始顺序，本地按性别偏好或
+   番号去重剔掉的条目会让编号跳号 —— 跳号就是要让人看见的信息（用户 2026-12-09）。
+   固定橙棕：避开绿（库内演员）、蓝（在库中）、紫（预告）三种既有角标的色相。 */
+.ssd-overlay-rank {
+  position: absolute;
+  top: 0.7rem;
+  left: 0.7rem;
+  z-index: 9;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #c2410c;
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  pointer-events: none;
+}
 /* 列表模式（一行一个场景）没有封面角标的位置，徽章统一挂在标题下一行
    （用户 2026-11-06）：一行排开、与标题同一条左基线，窄屏或徽章多到放不下
    才换行。原来每个徽章各自 margin-left:6px 挂在标题尾巴上，会比标题多缩进

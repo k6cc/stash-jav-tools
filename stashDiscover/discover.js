@@ -1745,8 +1745,11 @@
       linked.forEach(function (p) { linkedSet[p.stashId] = true; });
       var epPrefix = String(base.source.endpoint).toLowerCase() + ":", seenCode = {};
       var items = [], hiddenG = 0;
-      (entry.scenes || []).forEach(function (sc) {
+      (entry.scenes || []).forEach(function (sc, si) {
         if (!sc) return;
+        // 位次取源站列表里的原始下标（1 起），在性别偏好与番号去重之前 ——
+        // 被本地规则剔掉的条目会让卡片编号跳号，这正是「有内容被藏了」的证据。
+        var rankNo = si + 1;
         // 性别偏好（2026-11-28）：至少一个演员符合才留。缓存里存的是原始榜单，
         // 换偏好只重算这里，不重查源站；一页变稀是预期结果（用户已确认）。
         if (SSD.scenePassesGender && !SSD.scenePassesGender(sc, base.source.endpoint)) { hiddenG++; return; }
@@ -1757,6 +1760,7 @@
           seenCode[ck] = true;
         }
         var item = shapeBoxItem(box, sc);
+        item.rank = rankNo;
         item.owned = !!(ownedKeys[epPrefix + String(sc.id).toLowerCase()] ||
                         (codeDedupe && ck && ownedKeys[ck]));
         var hasLocal = false;
@@ -1857,8 +1861,11 @@
     dpSetPrefs({ trendSub: sub === "popular" ? "popular" : "trending" });
     _dp.page = 1;
   }
+  // 榜单视图（近期热门 / 累计热度）一律钉在「原榜顺序」：榜单位次就是语义，
+  // 按日期 / 标题重排就不再是榜。2026-12-09 加卡片名次角标时收口 —— 此前只有
+  // 累计热度锁定，近期热门跟随全局排序，导致卡片 #44 排在 #1 前面，看着像编号算错。
   function popSortLocked() {
-    return _dp.view === "trending" && trendSub() === "popular";
+    return _dp.view === "trending";
   }
   // 预告默认「发布日期升序」（用户 2026-12-02）：只在本次页面会话内生效，
   // 用户切排序后保留到重开页面 —— 不写偏好（prefs.sort 仍只代表其他视图）。
@@ -3933,6 +3940,14 @@
         for (var bi = 0; bi < moved.length; bi++) badgeBox.appendChild(moved[bi]);
         badgeHost.appendChild(badgeBox);
       }
+      // 榜单名次（热门 / 累计热度）：位次是源站给的原始顺序，本地按性别偏好或
+      // 番号去重剔掉的条目会让编号跳号 —— 那正是要让人看见的（用户 2026-12-09）。
+      if (opts.rank && item.rank) {
+        var rankBadge = el("span", "ssd-overlay-rank", "#" + item.rank);
+        rankBadge.title = tc("榜单第 " + item.rank + " 位（源站顺序）",
+          "Rank " + item.rank + " (source order)");
+        badgeBox.appendChild(rankBadge);
+      }
       // 「在库中」：热门榜保留完整榜单后，已入库的片靠这个徽章标出来
       // （用户 2026-11-06）。与「库内演员」不是一回事 —— 那条指的是这部片里有你
       // 库内的演员，两者可以同时出现，所以插到堆叠容器最上面单独一个。
@@ -4909,7 +4924,7 @@
       else if (!(t.items || []).length) secBody(s3, null).appendChild(stateBox("empty", tc("榜单暂无内容", "Empty list")));
       else {
         // 热门模块是榜单，不参与关注未读：不标红、点开也不写已读。
-        var g3 = sceneGrid(t.items.slice(0, prefetchLimit(rows.trending)), { inlib: true, owned: true, readable: false });
+        var g3 = sceneGrid(t.items.slice(0, prefetchLimit(rows.trending)), { inlib: true, owned: true, readable: false, rank: true });
         g3.classList.add("ssd-dp-grid");
         s3.appendChild(g3);
         trimRows(g3, rows.trending);
@@ -5458,10 +5473,10 @@
   var DRILL = {
     latest: { key: "latest", items: function (d) { return d.latestList || d.latestFull || d.latest || []; }, sort: "date-desc" },
     preview: { key: "latest", items: function (d) { return d.previewList || d.previewFull || d.preview || []; }, sort: "date-asc", days: true },
-    trending: { key: "trending", items: function (t) { return t.items || []; }, sort: "hot", inlib: true, owned: true },
+    trending: { key: "trending", items: function (t) { return t.items || []; }, sort: "hot", inlib: true, owned: true, rank: true },
     // 累计热度（K3）：与热门榜同形 —— 同样是「源给的榜单位次」，卡片同样标
     // 库内演员 / 在库中，不按日期过滤也不重排
-    popular: { key: "popular", items: function (t) { return t.items || []; }, sort: "hot", inlib: true, owned: true },
+    popular: { key: "popular", items: function (t) { return t.items || []; }, sort: "hot", inlib: true, owned: true, rank: true },
     studios: {
       key: "studios",
       items: function (st) {
@@ -5646,7 +5661,7 @@
              ds.hiddenByGender + " hidden by gender preference")));
       }
       c.appendChild(sceneGrid(pageItems, {
-        days: cfg.days, allowList: true, inlib: cfg.inlib, owned: cfg.owned,
+        days: cfg.days, allowList: true, inlib: cfg.inlib, owned: cfg.owned, rank: cfg.rank,
         unread: view === "studios" ? true
           : (view === "latest" ? (latestSub() === "new" && sort === "unread" ? true : "follow") : false),
       }));

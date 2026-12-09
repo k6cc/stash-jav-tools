@@ -1861,10 +1861,10 @@
     dpSetPrefs({ trendSub: sub === "popular" ? "popular" : "trending" });
     _dp.page = 1;
   }
-  // 榜单视图（近期热门 / 累计热度）一律钉在「原榜顺序」：榜单位次就是语义，
-  // 按日期 / 标题重排就不再是榜。2026-12-09 加卡片名次角标时收口 —— 此前只有
-  // 累计热度锁定，近期热门跟随全局排序，导致卡片 #44 排在 #1 前面，看着像编号算错。
-  function popSortLocked() {
+  // 榜单视图（近期热门 / 累计热度）：默认「原榜顺序」—— 榜单位次就是语义。
+  // 但允许用户改排序（找片时按日期 / 演员数筛更顺手），口径照抄「最新 · 预告」的
+  // previewSort：只活在本次页面会话，不写偏好，重开页面回到原榜顺序。
+  function popSortActive() {
     return _dp.view === "trending";
   }
   // 预告默认「发布日期升序」（用户 2026-12-02）：只在本次页面会话内生效，
@@ -1884,7 +1884,10 @@
       view === "follow" || view === "perfFilter" || view === "studioFilter";
   }
   function effectiveSort() {
-    if (popSortLocked()) return "hot";
+    if (popSortActive()) {
+      var hs = _dp.popSort || "hot";
+      return hs === "unread" && !unreadSortAvailable(_dp.view) ? "hot" : hs;
+    }
     if (previewActive()) {
       var ps = _dp.previewSort || "date-asc";
       return ps === "unread" && !unreadSortAvailable(_dp.view) ? "date-asc" : ps;
@@ -1893,31 +1896,14 @@
     if (s === "unread" && !unreadSortAvailable(_dp.view)) return "date-desc";
     return s;
   }
-  // 累计热度期间把排序钉在「原榜顺序」：榜单位次就是它的语义，按日期/标题重排
-  // 就不再是榜。进入时记住用户原来的选择，离开（切子 tab 或切视图）即还原。
-  // 只动会话内的 _dp.sort，不写偏好 —— 那是用户对「最新发布」等视图的选择
-  function syncPopSort() {
-    var has = Object.prototype.hasOwnProperty.call(_dp, "popSortPrev");
-    if (popSortLocked()) {
-      if (_dp.sort !== "hot") {
-        if (!has) _dp.popSortPrev = _dp.sort || "";
-        _dp.sort = "hot";
-      }
-    } else if (has) {
-      _dp.sort = _dp.popSortPrev || "date-desc";
-      delete _dp.popSortPrev;
-    }
-  }
-  // 排序下拉跟着锁定状态走：锁定时显示「原榜顺序」并禁用（title 说明原因），
-  // 解锁后回到用户原来的选择
+  // 排序下拉只反映当前生效值：榜单视图可自由改排序（会话内），不再禁用
   function syncSortControl() {
     var sel = _dp.refs.sort;
     if (!sel) return;
     var refs = _dp.refs;
-    var locked = popSortLocked();
     var want = effectiveSort();
     if (sel.value !== want) sel.value = want;
-    sel.disabled = locked;
+    sel.disabled = false;
     if (refs.sortUnread) {
       var unreadOk = unreadSortAvailable();
       refs.sortUnread.disabled = !unreadOk;
@@ -1927,9 +1913,7 @@
           ? tc("开启「预告也计入统计」后可用", "Turn on preview stats to use this")
           : tc("只在有未读场景的列表页可用", "Only on list pages with unread scenes"));
     }
-    sel.title = locked
-      ? tc("累计热度按原榜顺序排列，不能换排序", "Popular is a ranking — its order can't be changed")
-      : tc("排序方式", "Sort by");
+    sel.title = tc("排序方式", "Sort by");
   }
 
 
@@ -2232,6 +2216,7 @@
     fetchedAt: 0,     // 数据集最新 fetchedAt（页头相对时间）
     search: "", page: 1,
     previewSort: "date-asc", // 预告的会话内排序（重开页面回到发布日期升序）
+    popSort: "hot", // 热门 / 累计热度的会话内排序（重开页面回到原榜顺序）
     // 标签筛选（K1）：与搜索框同口径，只筛本地已拉到的数据；tagBase 是
     // 「搜索排序之后、标签之前」的那批，标签面板拿它算每个标签的条数
     tags: null,       // TF.newRules()：inc/exc/all
@@ -5548,7 +5533,7 @@
     // 底部翻页」各占一行，iPad 上白扔约 58px。窄了就由 flex-wrap 把右侧翻页
     // 掉到第二行 —— 正是「不够才换行」。
     var prefs = dpPrefs();
-    // 累计热度锁定「原榜顺序」：榜单位次就是语义（syncPopSort 会分别记住/还原）
+    // 榜单视图默认「原榜顺序」（_dp.popSort 会话内可改，不写偏好）
     var sort = effectiveSort();
     var perPage = toNum(prefs.perPage, 24);
     // 三档「未读场景」只用于最新-已发布；最新-预告保留原有 follow 口径，
@@ -8874,8 +8859,10 @@
     refs.sort.value = effectiveSort();
     refs.sort.addEventListener("change", function () {
       var v = refs.sort.value;
-      // 预告的排序只活在本次会话：不写偏好，重开页面回到发布日期升序
+      // 预告 / 榜单的排序只活在本次会话：不写偏好，重开页面回到各自的默认
+      // （预告回到发布日期升序，榜单回到原榜顺序）
       if (previewActive()) _dp.previewSort = v;
+      else if (popSortActive()) _dp.popSort = v;
       else { _dp.sort = v; dpSetPrefs({ sort: v }); }
       _dp.page = 1;
       render();
@@ -9366,8 +9353,6 @@
     if (!refs.content) return;
     // 这一帧重新收集标签面板的计数基础（filterItems / 关注视图逐笔 push 进来）
     _dp.tagBase = [];
-    // 累计热度锁定/还原「原榜顺序」要在 syncChrome 之前定下来（它读 _dp.sort）
-    syncPopSort();
     syncChrome();
     syncSortControl();
     renderContent(opts);

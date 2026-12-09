@@ -2164,7 +2164,9 @@
           if (e && e.v === 2 && Array.isArray(e.performers)) {
             // 旧缓存可能没有 degraded 字段：TPDB 一律归一为 degraded
             var deg = SSD.isTPDBBox({ endpoint: base.source.endpoint }) ? true : e.degraded;
-            return { source: base.source, fromCache: "fresh", performers: e.performers, degraded: deg };
+            // fetchedAt 必须带出来（2026-12-10）：刷新收尾按 _dp.dsAt[k] >= lastRefreshAt
+            // 判「这一集落地没有」，缺了它 trendingPerf 永远算没落地 → 每轮刷新都报「刷新失败」
+            return { source: base.source, fetchedAt: e.fetchedAt || 0, fromCache: "fresh", performers: e.performers, degraded: deg };
           }
           return fetchAndCache();
         });
@@ -2174,7 +2176,7 @@
         return fetchTrendingPerformers(box, opts.perPage || 30, genders, opts.prio).then(function (r) {
           idbJsonPut(tpKey, host, "trendingPerf",
             { v: 2, fetchedAt: Date.now(), performers: r.performers, degraded: r.degraded });
-          return { source: base.source, fromCache: "network", performers: r.performers, degraded: r.degraded };
+          return { source: base.source, fetchedAt: Date.now(), fromCache: "network", performers: r.performers, degraded: r.degraded };
         });
       }
     });
@@ -5374,6 +5376,12 @@
         }
       });
     } catch (_) {}
+    // 共演是「演员维度推荐」，不套场景级判据（2026-12-10）：场景只要有一个演员符合偏好
+    // 就会进列表，同场的男演员曾因此被推荐出来。这里按演员逐个判：
+    // 已知性别不符 → 不推荐；未知 → 保留（证明不了不符，宁可多给；TPDB gender
+    // 覆盖率仅 10.7%，按「未知隐藏」会把整个模块筛空）。
+    var coAllowedG = {};
+    (genderFilterPrefs(dpPrefs()) || []).forEach(function (g) { coAllowedG[String(g).toUpperCase()] = true; });
     var groups = d.actorsWithNew || [];
     // 场景 → 同场库内演员集合。先扫一遍，后面才能判断「≥2 位」和「2～3 位」。
     var sceneInfo = {};
@@ -5403,6 +5411,8 @@
         ((sc.performers) || []).forEach(function (pp) {
           var pf = pp && pp.performer;
           if (!pf || lib[String(pf.id)]) return;
+          var pfG = String(pf.gender || "").toUpperCase();
+          if (pfG && !coAllowedG[pfG]) return;
           var pid = String(pf.id);
           if (!meta[pid]) meta[pid] = { stashId: pid, name: pf.name || "", image: coAvatarUrl(coHost, pid) || ((pf.images && pf.images[0] && pf.images[0].url) || "") };
           var pairKey = pid + "|" + sceneKey;
@@ -6763,6 +6773,12 @@
       return;
     }
 
+    // 共演是「演员维度推荐」，不套场景级判据（2026-12-10）：场景只要有一个演员符合偏好
+    // 就会进列表，同场的男演员曾因此被推荐出来。这里按演员逐个判：
+    // 已知性别不符 → 不推荐；未知 → 保留（证明不了不符，宁可多给；TPDB gender
+    // 覆盖率仅 10.7%，按「未知隐藏」会把整个模块筛空）。
+    var coAllowedG = {};
+    (genderFilterPrefs(dpPrefs()) || []).forEach(function (g) { coAllowedG[String(g).toUpperCase()] = true; });
     var groups = d.actorsWithNew || [];
     var byStash = {};
     groups.forEach(function (g) { byStash[String(g.performer.stashId)] = g; });

@@ -9414,8 +9414,11 @@
         // 只在取数成功时提示 —— 失败时数字本来就不全，横幅已经说了原因，再叠一句
         // 会变成"两个问题"。数字放 title，页头不再宽一截。
         // 不可点：刷新补不回来（这点和「缓存不完整」那个 chip 正相反）。
+        // 这句文案（N 页 × per_page）只对 TPDB 成立，所以按「这一屏实际用的源」再判一次：
+        // 别的源将来若也置 truncated，不能套这段数字（目前只有 TPDB 路径会置）。
         var capOfView = null;
-        if (!blind) {
+        if (!blind && srcObj && srcObj.source &&
+            SSD.isTPDBBox({ endpoint: srcObj.source.endpoint })) {
           var vk = viewDataKeys(_dp.view);
           for (var vi = 0; vi < vk.length; vi++) {
             if (_dpTrunc[vk[vi]]) { capOfView = vk[vi]; break; }

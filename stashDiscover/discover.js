@@ -2787,7 +2787,10 @@
   // 关注页是单源口径（只显示当前数据源的新作），导入同样只取**当前数据源**的
   // stash_id 关联，避免导入别源演员后关注页永远「回看期内暂无新作品」
   // （用户 2026-10-25 第七轮确认）。
-  // 已关注的跳过（保留原 addedAt）。返回 {imported, skipped, noId}。
+  // 已关注的跳过（保留原 addedAt）。返回 {imported, skipped, noId, failed?}。
+  // **写入必须走 metaPut（服务端权威）**：本机 localStorage 只是镜像，只写本地会被
+  // 轮询前置的 dpFollowSyncOnce 用服务器旧名单盖回去 —— 表现就是「提示导入了 N 位，
+  // 页面毫无变化」（论坛 #63 改服务端权威时漏掉的路径，2026-12-09 修）。
   function importFavoritesFromLibrary() {
     return resolveBase().then(function (base) {
       var srcEp = String(base.source.endpoint).toLowerCase();
@@ -2795,25 +2798,57 @@
         "query{findPerformers(performer_filter:{filter_favorites:true},filter:{per_page:-1}){performers{id name image_path stash_ids{endpoint stash_id}}}}"
       ).then(function (data) {
         var perfs = (((data || {}).findPerformers || {}).performers) || [];
-        var st = followStore();
-        var imported = 0, skipped = 0, noId = 0;
-        perfs.forEach(function (pf) {
-          var ids = pf.stash_ids || [];
-          var hit = null;
-          for (var i = 0; i < ids.length; i++) {
-            if (ids[i].stash_id && String(ids[i].endpoint).toLowerCase() === srcEp) { hit = ids[i]; break; }
-          }
-          if (!hit) { noId++; return; }
-          var k = String(hit.stash_id);
-          if (st.performers[k]) { skipped++; return; }
-          st.performers[k] = {
-            stashId: k, endpoint: hit.endpoint, name: pf.name || "",
-            image: pf.image_path || null, localId: String(pf.id), addedAt: Date.now(),
-          };
-          imported++;
+        // 以传入名单为基线做增量合并（服务器 stale 后会拿最新名单再跑一遍）
+        function plan(baseStore) {
+          var next = { performers: {} };
+          var src = (baseStore && baseStore.performers) || {};
+          Object.keys(src).forEach(function (kk) { next.performers[kk] = src[kk]; });
+          var imported = 0, skipped = 0, noId = 0;
+          perfs.forEach(function (pf) {
+            var ids = pf.stash_ids || [];
+            var hit = null;
+            for (var i = 0; i < ids.length; i++) {
+              if (ids[i].stash_id && String(ids[i].endpoint).toLowerCase() === srcEp) { hit = ids[i]; break; }
+            }
+            if (!hit) { noId++; return; }
+            var k = String(hit.stash_id);
+            if (next.performers[k]) { skipped++; return; }
+            next.performers[k] = {
+              stashId: k, endpoint: hit.endpoint, name: pf.name || "",
+              image: pf.image_path || null, localId: String(pf.id), addedAt: Date.now(),
+            };
+            imported++;
+          });
+          return { next: next, imported: imported, skipped: skipped, noId: noId };
+        }
+        // 先写服务器，成功才落本地；失败不谎报（本次修改没生效）
+        function commit(p) {
+          return metaPut("follow", p.next).then(function (r) {
+            if (r.ok) {
+              try { localStorage.setItem(FOLLOW_KEY, JSON.stringify(p.next)); } catch (_) {}
+              _dp.followSeq = null;   // 关注集合变了 = 分组集合变了
+              return { imported: p.imported, skipped: p.skipped, noId: p.noId };
+            }
+            if (r.stale) return null;  // 别的设备先改过 → 拉最新再合并一次
+            metaFailToast("follow", r);
+            return { imported: 0, skipped: p.skipped, noId: p.noId, failed: true };
+          });
+        }
+        var first = plan(followStore());
+        if (!first.imported) return { imported: 0, skipped: first.skipped, noId: first.noId };
+        return commit(first).then(function (res) {
+          if (res) return res;
+          return metaReload("follow").then(function (srv) {
+            var fresh = (srv && srv.data && srv.data.performers)
+              ? { performers: srv.data.performers } : { performers: {} };
+            try { localStorage.setItem(FOLLOW_KEY, JSON.stringify(fresh)); } catch (_) {}
+            var again = plan(fresh);
+            if (!again.imported) return { imported: 0, skipped: again.skipped, noId: again.noId };
+            return commit(again).then(function (r2) {
+              return r2 || { imported: 0, skipped: again.skipped, noId: again.noId, failed: true };
+            });
+          });
         });
-        try { localStorage.setItem(FOLLOW_KEY, JSON.stringify(st)); } catch (_) {}
-        return { imported: imported, skipped: skipped, noId: noId };
       });
     });
   }
@@ -2853,6 +2888,13 @@
           setFace("ok", tc("已导入 " + r.imported + " 位", "Imported " + r.imported));
           emitUnread();
           resetT = setTimeout(function () { idle(); render(); }, 1400);
+          return;
+        }
+        if (r.failed) {
+          // 写服务器失败 = 这次导入没生效，别落到「均已关注」上误导用户
+          setFace("err", tc("导入失败", "Import failed"));
+          btn.title = tc("关注名单没能保存到服务器，这次修改没有生效", "The follow list could not be saved to the server — the change did not apply");
+          resetT = setTimeout(idle, 2600);
           return;
         }
         setFace("ok", tc("均已关注", "Already followed"));

@@ -9396,7 +9396,9 @@
     var lPending = !!(_dp.loading && _dp.loading.latest) || !!(_dp.booting && _dp.booting.latest);
     var sPending = !!(_dp.loading && _dp.loading.studios) || !!(_dp.booting && _dp.booting.studios);
     if (lPending || sPending) return { blind: true, reason: "loading" };
-    if (!d && !st) return { blind: true, reason: "none" };
+    // 首次加载全失败也是「没有对象」：这时候要算 fail（chip 才有 title 说明），
+    // 否则首屏错误态和「还在查」共用 reason:none，页面读起来像没加载完。
+    if (!d && !st) return { blind: true, reason: (lErr || sErr) ? "fail" : "none" };
     if ((!d && !lErr) || (!st && !sErr)) return { blind: true, reason: "loading" };
     if (lErr && sErr) return { blind: true, reason: "fail" };
     var ep = String((d && d.source && d.source.endpoint) || (st && st.source && st.source.endpoint) || "");
@@ -9433,7 +9435,10 @@
     }
     // meta chips（§3.1.1）
     if (refs.chips) {
-      if (!d && !_dp.d.studios) refs.chips.innerHTML = "";
+      // 只有「还在查、两边都还没对象」才留空（骨架态）；首屏就全失败时同样没有对象，
+      // 若也清空整栏，用户看到的是一张没有统计、只剩报错的页（论坛 #73），
+      // 分不清「没加载完」和「源全挂」。失败态一律按 — 渲染。
+      if (!d && !_dp.d.studios && !(_dp.err && (_dp.err.latest || _dp.err.studios))) refs.chips.innerHTML = "";
       else {
         // 页头并集跟随统计开关：关闭只算已发布，开启已发布 + 预告
         var hc = headerSceneCount();
@@ -9450,8 +9455,12 @@
         // 数据源」会顶到 321px，360 屏（容器 299）直接换行；缩成「个场景 /
         // 位演员 / 源」后中文 273px。英文用 DS（data source，不是 DB）+ 4px 间距
         // = 293px，留 6px 余量。完整措辞放 title 里。
+        // 两侧都失败时没有 srcObj：退到下拉存的那个 endpoint（它不依赖取数），
+        // 再取不到就写 —。别去 resolveBase —— 源一个都没加载出来时它会抛。
         var srcObj = d || _dp.d.studios;
-        var srcName = SSD.brandNameForEndpoint(srcObj.source.endpoint, srcObj.source.name);
+        var srcEp = (srcObj && srcObj.source && srcObj.source.endpoint) || String(dpPrefs().source || "");
+        var srcRawName = (srcObj && srcObj.source && srcObj.source.name) || "";
+        var srcName = srcEp ? SSD.brandNameForEndpoint(srcEp, srcRawName) : "—";
         var srcTip = tc("数据源：", "Source: ") + srcName;
         refs.chips.innerHTML =
           '<span class="ssd-dp-chip"' + (blindTip ? ' title="' + blindTip + '"' : "") + '><b>' + nTxt + "</b> " + tc("个场景", "scenes") + "</span>" +

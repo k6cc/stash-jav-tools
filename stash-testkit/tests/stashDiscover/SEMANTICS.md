@@ -248,6 +248,19 @@ country/birthdate/gender`），每个都有明确的读取点（卡片 / 弹窗 
 新增数只在**内存里有旧快照**时才算（`datasetSceneIds` 差集，三个场景族合并去重；`trendingPerf`
 是演员榜、不计入）。首次进入直接点刷新不显示 `+N` —— 按空集合比会得到「+187」。
 
+### 页头统计栏：加载中可以空，失败不能空（2026-12-09 实测）
+
+`syncChrome` 渲染三枚 chip（`N 个场景 · N 位演员 · 源 X`）的条件是「至少有一个数据集对象」。首屏取数失败时
+`_dp.d[k]` 根本不会建（`ensureData` 的 catch 只写 `err[k]`），两侧同时失败就整栏清空 —— 页面上只剩错误卡，
+和「还在加载」无法区分。论坛 #73 的截图正是这个形态（`3/4 failed` + 没有统计栏）。
+
+- 现在只有「两边都没对象**且没有错误**」才清空（骨架态）。
+- 失败态按 `—` 渲染，chip `title` 用 `headerSceneCount()` 的 `reason:"fail"` 给出「这一轮没能从数据源取到内容」。
+- 源名在两侧都失败时没有 `srcObj`，退到 `dpPrefs().source`（下拉存的 endpoint）；都取不到写 `—`。不要调 `resolveBase`，无源时会抛。
+
+实测（CDP 阻断三个源站 + 清 `SSD*` 与 `ssdDiscoverCache` 后冷启动）：失败态
+`— scenes · — performers · DS StashDB` + `4/4 failed`；对照轮成功态 `23 scenes · 16 performers · DS StashDB`，无回归。
+
 ### 刷新失败：手动与静默两套口径（2026-12-02 实测定稿）
 
 | | 手动刷新（点按钮） | 静默刷新（SWR 后台） |

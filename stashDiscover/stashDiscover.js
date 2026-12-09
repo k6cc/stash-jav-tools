@@ -485,12 +485,20 @@
   // 注意与 _boxRateLimiter(3, 300) 的分工：那个是常驻的「3 并发 + 300ms」全局频率，
   // 这里只在被 429 打过之后额外加间隔，两者叠加取更慢的那个，不重复做事。
   var _boxGate = {};
+  // 按源的固定最小间隔（毫秒）。默认 0 = 不限速；只有 TPDB 这种被实测出
+  // 「桶约 10 条 / 10 秒」的源才需要单独压速（2026-12-09）。
+  var _boxGateGap = {};
+
+  function boxGateSetGap(endpoint, ms) {
+    _boxGateGap[endpoint] = Math.max(0, ms | 0);
+  }
 
   function boxGateTake(endpoint) {
     var g = _boxGate[endpoint] || (_boxGate[endpoint] = { lastAt: 0, penalizeUntil: 0 });
     var now = Date.now();
     // 间隔挂在「上一次发起时间」上：平时 gap=0 → 永远不用等；惩罚期才排队
-    var gap = now < g.penalizeUntil ? BOX_PENALTY_DELAY : 0;
+    var base = _boxGateGap[endpoint] || 0;
+    var gap = now < g.penalizeUntil ? Math.max(BOX_PENALTY_DELAY, base) : base;
     var wait = Math.max(0, g.lastAt + gap - now);
     g.lastAt = now + wait;
     return wait;
@@ -796,6 +804,16 @@
   // 批量翻页的时间预算：4 页实测 4.3s，10s 够 6 页落在常态耗时内。
   // 超预算即停，按截断处理（有提示）。
   var TPDB_BATCH_BUDGET_MS = 10000;
+  // 单批演员数：TPDB 用数字 id（performers[_id]），一个约 20 字节 URL，
+  // 400 个 ≈ 8KB；实测 400/700/900 都能 200，卡的是 URL 长度（约 24KB → 431），
+  // 演员放在列表最末尾仍命中，说明源站不截断 OR 列表（2026-12-09 实测）。
+  // 4000 演员的库：100/批要 40 批 × ≤6 页 ≈ 240 次请求，400/批只要 60 次。
+  var TPDB_PERF_BATCH = 400;
+  // 431 折半到底线：再小就不值得拆了，直接按这批失败处理
+  var TPDB_BATCH_SPLIT_MIN = 25;
+  // TPDB 单独降速：实测源站桶约「10 条 / 10 秒」，4 条并发 + 3.3 条/秒必被掐断
+  // （断连后 ~9.7s 才恢复，浏览器侧报 Failed to fetch）。900ms 一条 ≈ 1.1 条/秒。
+  var TPDB_GATE_DELAY = 900;
 
   // ── per_page 上限自学习（2026-12-09）────────────────────────────────────
   // 源站 2026-12-08 起把 /scenes、/movies 的 per_page 压到 25，超了回 422
@@ -961,6 +979,8 @@
 
   // TPDB 所有 REST 调用共用一个节流键（源只有一个）
   var TPDB_GATE_KEY = "https://api.theporndb.net";
+  // 这个源单独压到 ~1.1 条/秒：3.3 条/秒 + 4 条并发会被源站掐断（实测见文档 §11）
+  boxGateSetGap(TPDB_GATE_KEY, TPDB_GATE_DELAY);
 
   function tpdbGet(box, path, timeoutMs, isRetry, _ctx) {
     var ctx = _ctx || { attempt: 0, deadline: Date.now() + BOX_RETRY_BUDGET };
@@ -1353,85 +1373,121 @@
       if (!r.ids.length) {
         return { count: 0, scenes: [], hasMore: false, truncated: false, skipped: r.skipped };
       }
-      var out = [], seen = {}, truncated = false, startedAt = Date.now();
-      // 页长：学到的值优先；没探过就用 100 试一次，源站放宽时自然一直用 100
-      var pageSize = Math.min(perPage || TPDB_PER_PAGE_CEIL, tpdbPerPage() || TPDB_PER_PAGE_CEIL);
-      var failed = false;          // 一页重试后仍挂 → 整批判失败，调用方按失败处理
-      var emptied = {};            // 偶发「200 但 0 条」的页，只重取一次
-      // 单页取一次；失败不抛，留给上层决定「重试 / 学习 / 判失败」
-      function once(u) {
-        return tpdbGet(box, u, timeoutMs).then(function (j) {
-          return { ok: true, json: j };
-        }, function (e) {
-          return { ok: false, err: e };
-        });
+      var out = [], seen = {}, truncated = false;
+      // 一页里的 N 条 URL（工作站点批次 N=4）**顺序**发，不再同时起飞：
+      // 实测 4 条同时发起会被源站限流器掐断（2026-12-09，见文档 §11.1）。
+      function seq(items, fn) {
+        var acc = [];
+        return items.reduce(function (p, it) {
+          return p.then(function () { return fn(it).then(function (v) { acc.push(v); }); });
+        }, Promise.resolve()).then(function () { return acc; });
       }
-      // 一页最多两次：422 直接交上去学习（确定性拒绝，重试没意义）；
-      // 网络/超时/5xx 重试一次，不占页数（2026-12-09）
-      function fetchPage(u) {
-        return once(u).then(function (a) {
-          if (a.ok || (a.err && a.err.status === 422)) return a;
-          return once(u);
-        });
-      }
-      function step(p) {
-        // 结果按日期倒序；碰到早于 since 的场景即可停止翻页。
-        // 站点维度这里是 N 条 URL 并发（演员维度只有 1 条）。
-        return Promise.all(tpdbPagePaths(kind, r.ids, pageSize, p, since).map(fetchPage)).then(function (res) {
-          // 源站收紧了 per_page：从 422 里学上限，用新页长把这页重取一遍（不消耗页数）
-          var cap = null;
-          res.forEach(function (x) { if (!x.ok && x.err && x.err.status === 422) cap = x.err; });
-          if (cap) {
-            var learned = tpdbPerPageFromError(cap);
-            if (learned !== pageSize) {
-              pageSize = learned;
-              tpdbPerPageLearn(learned);
+      // 一批 id 从第 1 页翻到底。返回 null = 这批失败；{ tooLong: true } = URL 超长（431）
+      function run(ids) {
+        var startedAt = Date.now();
+        // 页长：学到的值优先；没探过就用 100 试一次，源站放宽时自然一直用 100
+        var pageSize = Math.min(perPage || TPDB_PER_PAGE_CEIL, tpdbPerPage() || TPDB_PER_PAGE_CEIL);
+        var failed = false;          // 一页重试后仍挂 → 整批判失败，调用方按失败处理
+        var emptied = {};            // 偶发「200 但 0 条」的页，只重取一次
+        var tooLong = false, runTrunc = false;
+        // 单页取一次；失败不抛，留给上层决定「重试 / 学习 / 判失败」
+        function once(u) {
+          return tpdbGet(box, u, timeoutMs).then(function (j) {
+            return { ok: true, json: j };
+          }, function (e) {
+            return { ok: false, err: e };
+          });
+        }
+        // 一页最多两次：422 直接交上去学习（确定性拒绝，重试没意义）；
+        // 网络/超时/5xx 重试一次，不占页数（2026-12-09）
+        function fetchPage(u) {
+          return once(u).then(function (a) {
+            if (a.ok || (a.err && a.err.status === 422)) return a;
+            return once(u);
+          });
+        }
+        function step(p) {
+          // 结果按日期倒序；碰到早于 since 的场景即可停止翻页。
+          return seq(tpdbPagePaths(kind, ids, pageSize, p, since), fetchPage).then(function (res) {
+            // 源站收紧了 per_page：从 422 里学上限，用新页长把这页重取一遍（不消耗页数）
+            var cap = null;
+            res.forEach(function (x) { if (!x.ok && x.err && x.err.status === 422) cap = x.err; });
+            if (cap) {
+              var learned = tpdbPerPageFromError(cap);
+              if (learned !== pageSize) {
+                pageSize = learned;
+                tpdbPerPageLearn(learned);
+                return step(p);
+              }
+              failed = true;
+              return;
+            }
+            // URL 超过源站/代理上限（431 Request Header Fields Too Large）：
+            // 演员 id 太多，交给 runSplit 折半重发（2026-12-09 实测 500 个 uuid 会 431）
+            if (res.some(function (x) { return !x.ok && x.err && x.err.status === 431; })) {
+              tooLong = true;
+              return;
+            }
+            // 任一条 URL 重试后仍失败：整批算失败，不做部分渲染（与关注页 all-or-nothing 同口径）
+            if (res.some(function (x) { return !x.ok; })) { failed = true; return; }
+
+            var reachedOld = false, got = 0, maxLast = 1;
+            res.forEach(function (x, idx) {
+              var j = x.json;
+              if (!j) return;
+              // 工作室查询的第一层返回的是子站点（site_operation=Site/Parent 会带出
+              // 全部子站点的片），场景的 site 字段指向子站点。总览按场景的 studio 分组，
+              // 不归位就会把 500 条片拆成几百个「工作室」——顺手把每工作室上限也一起冲垮。
+              var owner = (kind === "studio" && r.byId) ? r.byId[ids[idx]] : "";
+              var rows = asArr(j.data);
+              got += rows.length;
+              rows.forEach(function (raw) {
+                var s = tpdbScene(raw);
+                if (!s) return;
+                if (since && !(s.release_date && s.release_date > since)) { reachedOld = true; return; }
+                if (seen[s.id]) return;
+                seen[s.id] = true;
+                if (owner && s.studio) s.studio = { id: owner, name: s.studio.name };
+                out.push(s);
+              });
+              var last = (j.meta && j.meta.last_page) || 1;
+              if (last > maxLast) maxLast = last;
+            });
+            // 「200 但 0 条」不等于到底：源偶发回一页空，重取一次再判（2026-12-09）
+            if (!reachedOld && !got && p < maxLast && !emptied[p]) {
+              emptied[p] = 1;
               return step(p);
             }
-            failed = true;
-            return;
-          }
-          // 任一条 URL 重试后仍失败：整批算失败，不做部分渲染（与关注页 all-or-nothing 同口径）
-          if (res.some(function (x) { return !x.ok; })) { failed = true; return; }
-
-          var reachedOld = false, got = 0, maxLast = 1;
-          res.forEach(function (x, idx) {
-            var j = x.json;
-            if (!j) return;
-            // 工作室查询的第一层返回的是子站点（site_operation=Site/Parent 会带出
-            // 全部子站点的片），场景的 site 字段指向子站点。总览按场景的 studio 分组，
-            // 不归位就会把 500 条片拆成几百个「工作室」——顺手把每工作室上限也一起冲垮。
-            var owner = (kind === "studio" && r.byId) ? r.byId[r.ids[idx]] : "";
-            var rows = asArr(j.data);
-            got += rows.length;
-            rows.forEach(function (raw) {
-              var s = tpdbScene(raw);
-              if (!s) return;
-              if (since && !(s.release_date && s.release_date > since)) { reachedOld = true; return; }
-              if (seen[s.id]) return;
-              seen[s.id] = true;
-              if (owner && s.studio) s.studio = { id: owner, name: s.studio.name };
-              out.push(s);
-            });
-            var last = (j.meta && j.meta.last_page) || 1;
-            if (last > maxLast) maxLast = last;
+            if (!reachedOld && got && p < maxLast) {
+              // 到页数上限但源还有更早场景 → 记录截断，UI 只在真截断时提示（用户 2026-10-26）
+              if (p >= TPDB_MAX_PAGES_BATCH) { runTrunc = true; return; }
+              // 时间预算用完也停：首屏不能为了翻页等二十秒
+              if (Date.now() - startedAt > TPDB_BATCH_BUDGET_MS) { runTrunc = true; return; }
+              return step(p + 1);
+            }
           });
-          // 「200 但 0 条」不等于到底：源偶发回一页空，重取一次再判（2026-12-09）
-          if (!reachedOld && !got && p < maxLast && !emptied[p]) {
-            emptied[p] = 1;
-            return step(p);
-          }
-          if (!reachedOld && got && p < maxLast) {
-            // 到页数上限但源还有更早场景 → 记录截断，UI 只在真截断时提示（用户 2026-10-26）
-            if (p >= TPDB_MAX_PAGES_BATCH) { truncated = true; return; }
-            // 时间预算用完也停：首屏不能为了翻页等二十秒
-            if (Date.now() - startedAt > TPDB_BATCH_BUDGET_MS) { truncated = true; return; }
-            return step(p + 1);
-          }
+        }
+        return step(1).then(function () {
+          if (tooLong) return { tooLong: true };
+          if (failed) return null;
+          return { tooLong: false, trunc: runTrunc };
         });
       }
-      return step(1).then(function () {
-        if (failed) return null;   // null = 该批失败：调用方不得当空结果用、不得写缓存
+      // 431 折半：400 → 200 → 100 → 50 → 25；到底还 431 就判这批失败，不无限拆
+      function runSplit(ids, depth) {
+        return run(ids).then(function (res) {
+          if (!res || !res.tooLong) return res;
+          if (ids.length <= TPDB_BATCH_SPLIT_MIN || depth >= 5) return null;
+          var mid = Math.ceil(ids.length / 2);
+          return runSplit(ids.slice(0, mid), depth + 1).then(function (a) {
+            if (!a) return null;
+            return runSplit(ids.slice(mid), depth + 1);
+          });
+        });
+      }
+      return runSplit(r.ids, 0).then(function (res) {
+        if (!res) return null;   // null = 该批失败：调用方不得当空结果用、不得写缓存
+        if (res.trunc) truncated = true;
         out.sort(function (a, b) {
           return String(b.release_date || "").localeCompare(String(a.release_date || ""));
         });
@@ -13032,6 +13088,8 @@
     scenePassesGender: scenePassesGender,
     tpdbGender: tpdbGender,
     TPDB_MAX_PAGES_BATCH: TPDB_MAX_PAGES_BATCH,
+    // 单批演员数：TPDB 用 400（数字 id，URL ~8KB）；GQL 源仍走 PERFORMER_BATCH
+    TPDB_PERF_BATCH: TPDB_PERF_BATCH,
     // per_page 上限自学习（2026-12-09）：手动刷新时清掉学到的值，逼下一次查询重探
     tpdbPerPage: tpdbPerPage,
     tpdbPerPageReset: tpdbPerPageReset,

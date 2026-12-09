@@ -530,8 +530,14 @@
     if (_newScenesFlight && _newScenesFlight.key === key) return _newScenesFlight.value;
     var p = (function () {
       var batches = [];
-      for (var i = 0; i < performerStashIds.length; i += PERFORMER_BATCH) {
-        batches.push(performerStashIds.slice(i, i + PERFORMER_BATCH));
+      // 单批演员数按源取：TPDB 走 REST 多键 OR，一批能塞 400 个 id（URL ~8KB，
+      // 实测 900 也能 200，卡的是 24KB 上限），4000 演员从 40 批降到 10 批；
+      // GQL 源仍维持 100（那边 per_page=1000 / 最多 50 页，不吃这个约束）。
+      var batchSize = (SSD.isTPDBBox && SSD.isTPDBBox(box))
+        ? (SSD.TPDB_PERF_BATCH || PERFORMER_BATCH)
+        : PERFORMER_BATCH;
+      for (var i = 0; i < performerStashIds.length; i += batchSize) {
+        batches.push(performerStashIds.slice(i, i + batchSize));
       }
       var merged = [];
       var idx = 0;

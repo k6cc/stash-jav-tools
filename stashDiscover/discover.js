@@ -737,7 +737,9 @@
   // 键版本决定「这份缓存还算不算数」，payload 版本决定「存进去的结构怎么还原」。
   // sweepOrphanCaches 一度拿 CACHE_FMT(3) 去比对键尾 .vN，升到 .v4 后每次启动都
   // 把刚落盘的 v4 当孤儿删掉 —— 表现是刷新一次全量重拉、缓存永远写不进。
-  var CACHE_KEY_VER = 7;
+  var CACHE_KEY_VER = 8;
+  // .v8（2026-12-10）：TPDB 场景性别改读 parent.extras.gender（旧缓存里这类演员 gender 为空，
+  // 会让共演把男演员放进女性偏好里、场景弹窗不着色）—— 不升版要等 12h TTL 才自愈
   // .v7（2026-12-02）：批量场景查询不再带演员头像，perfIndex.i 只剩 TPDB / 旧缓存
   // 才有 —— 不升版会读到「先有图后没图」的过渡数据（同一份缓存里一半条目带头像）。
   // .v6（2026-11-28）：perfIndex 增 gender、场景增 production_date、条目记 genderFilter

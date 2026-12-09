@@ -22,7 +22,7 @@
   window.__ssdLoaded = true;
 
   var PLUGIN_ID = "stashDiscover";
-  var PLUGIN_VERSION = "2.9.30";
+  var PLUGIN_VERSION = "2.9.31";
   // DOM event fired after a discover-page scene is saved to the library;
   // discover.js listens and drops the card from its results
   var SCENE_SAVED_EVENT = "ssd:scene-saved";
@@ -1315,14 +1315,20 @@
         var par = p.parent || null;
         var img = p.image || p.thumbnail || p.face ||
           (par && (par.image || par.thumbnail || par.face)) || "";
-        // TPDB 的性别只在 performers[].extra.gender（顶层与 parent 都没有，实测
-        // 100 条场景 281 个实例确认），且值会混语言，走 tpdbGender 归一。
+        // TPDB 的性别有两个路径，层级和拼写都不一样（2026-12-10 实测）：
+        // 站点级这条记录用单数 p.extra.gender，父级档案用复数 p.parent.extras.gender。
+        // 早先只读前者，「extra 为空、parent 有值」的演员被判成未知 → 场景弹窗不着色、
+        // 共演把男演员放进女性偏好里（实例：Hoby Buchanon，extra null / parent Male）。
+        // 两个都读，取第一个非空；值会混语言，统一走 tpdbGender 归一。
+        var gender = tpdbGender(p.extra && p.extra.gender) ||
+          tpdbGender(par && par.extras && par.extras.gender) ||
+          tpdbGender(par && par.gender);
         return {
           as: p.name || (par && par.name) || "",
           performer: {
             id: (par && par.id) || p.id || "",
             name: p.name || (par && par.name) || "",
-            gender: tpdbGender(p.extra && p.extra.gender),
+            gender: gender,
             images: img ? [{ url: img }] : [],
           },
         };

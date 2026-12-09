@@ -2402,7 +2402,11 @@
     loading: false,
     loadError: "",
     // ── fallback state panel ──
-    viewState: "",             // "" | loading | content | empty | net-fail | no-ids | no-box | fatal | no-match
+    viewState: "",             // "" | loading | content | empty | net-fail | slow | no-ids | no-box | fatal | no-match
+    // 扫描级时间闸（2026-12-09）：这一轮扫描何时开始、是否已撞上限、已取几页
+    scanStart: 0,
+    scanOverBudget: false,
+    scanPages: 0,
     errorKind: "",             // fatal | no-box | no-ids (message lives in loadError)
     loadInitiated: false,      // a load already ran for this performer (no silent re-scan on tab re-entry)
     allBoxes: [],              // every configured stash-box (incl. ones the performer has no ID for)
@@ -2636,6 +2640,13 @@
   // 的源，14s 内发了 47 次请求仍不停。
   var TAB_MAX_PAGES = 50;
 
+  // 一次扫描的总预算（2026-12-09，论坛 #73）：单页有 20s 超时、单次调用有 45s 预算，
+  // 但页数是 50 —— 源「慢但活着」时每页都能成功、只是慢，翻到十几页就是几分钟，
+  // 界面只有一个不确定进度条，一个错都报不出来。业主实测：180 天窗口基本几秒返回，
+  // 高产演员/不限窗口也就 1000 条上下、十几页翻完，所以 50 页上限不动，只加时间闸。
+  // 判断点放在「发下一页之前」：正在飞的那页一定让它跑完，最坏 ≈55s + 单页 20s。
+  var SCAN_BUDGET_MS = 55000;
+
   // 每页个数：工具栏下拉的选项，也是 10 分钟快照还原时的合法性校验
   var PAGE_SIZE_OPTS = [20, 40, 80];
 
@@ -2780,6 +2791,16 @@
     if (_state.allLoaded || _state.cachedMissing.length >= needed) {
       return Promise.resolve(_state.cachedMissing);
     }
+    // 扫描级时间闸：到点按「已经取到的就这些」收尾。放在 loadingPage 判断之前 ——
+    // 递归进来时若还在等上一页，也照样由这一闸结束这次扫描。
+    if (_state.scanStart && Date.now() - _state.scanStart > SCAN_BUDGET_MS) {
+      _state.scanOverBudget = true;
+      _state.allLoaded = true;
+      _state.loadingPage = false;
+      console.warn("[SSD] scan budget hit:", (Date.now() - _state.scanStart) + "ms",
+        "pages=" + (_state.scanPages || 0), "found=" + _state.cachedMissing.length);
+      return Promise.resolve(_state.cachedMissing);
+    }
     if (_state.loadingPage) {
       // wait for in-flight load, then retry
       return new Promise(function (resolve) {
@@ -2823,6 +2844,7 @@
     }
 
     // Fetch one page from each non-exhausted box in parallel
+    _state.scanPages = (_state.scanPages || 0) + 1;
     return Promise.all(activeBoxes.map(function (b) {
       var sid = _state.boxStashIds[b.endpoint];
       var pageNum = _state.boxCursors[b.endpoint] || 1;
@@ -3321,12 +3343,19 @@
 
   // 完整重扫的前置：清掉上一轮累积（源游标、统计、选择集），并立刻画 loading 帧。
   // 换人 / 重扫时上一页的选择集与条目都不再有意义，留着只会让「已选 N」清不掉。
+  // 每「一轮扫描」都重置时间闸：beginScan / 改排序 / 改发行时间 都算新的一轮。
+  function startScanClock() {
+    _state.scanStart = Date.now();
+    _state.scanOverBudget = false;
+    _state.scanPages = 0;
+  }
   function beginScan() {
     _state.loading = true;
     _state.loadInitiated = true;
     _state.viewState = "loading";
     _state.loadError = "";
     _state.errorKind = "";
+    startScanClock();
     _state.currentPage = 1;
     resetBoxCache();
     _state.preferredFallback = false;
@@ -3630,6 +3659,7 @@
     }
 
     resetBoxCache();
+    startScanClock();
     _state.loading = true;
     _state.viewState = "loading";
     renderTabContent();
@@ -4124,6 +4154,9 @@
       });
       if (allFailed) return "net-fail";
     }
+    // 一个源都没失败、但也没取到东西，且是撞了扫描时间闸：说「源上没有待发现的场景」
+    // 就是假话（根本没查完），单列一个态
+    if (_state.scanOverBudget) return "slow";
     return "empty";
   }
 
@@ -4189,6 +4222,7 @@
       return;
     }
     resetBoxCache();
+    startScanClock();
     _state.loading = true;
     _state.viewState = "loading";
     renderTabContent();
@@ -4229,6 +4263,7 @@
   function panelVariant(vs) {
     if (vs === "loading" || vs === "idle") return "loading";
     if (vs === "net-fail" || vs === "no-box" || vs === "no-ids") return "warn";
+    if (vs === "slow") return "warn";
     if (vs === "fatal") return "danger";
     return "neutral";
   }
@@ -4240,6 +4275,7 @@
     "no-ids": ["该演员未关联 stash-box ID", "This performer has no stash-box ID"],
     "no-match": ["没有匹配的场景", "No matching scenes"],
     "ignored-hidden": ["场景都已被忽略", "All scenes are ignored"],
+    slow: ["源响应过慢", "Source too slow"],
     fatal: ["加载失败", "Loading failed"],
   };
 
@@ -4309,6 +4345,25 @@
     return row;
   }
 
+  // 扫描等待秒数（2026-12-09）：只有「不确定进度条」时最长能转 55s，用户分不清
+  // 「源慢」和「卡死」。这里只就地改 pending 行的文字，不重画整块面板。
+  var _scanTickTimer = 0;
+  function stopScanTick() {
+    if (_scanTickTimer) { clearInterval(_scanTickTimer); _scanTickTimer = 0; }
+  }
+  function startScanTick() {
+    if (_scanTickTimer) return;
+    _scanTickTimer = setInterval(function () {
+      var list = document.querySelector(".ssd-panel .ssd-src-list");
+      if (!list || (!_state.loading && !_state.loadingPage)) { stopScanTick(); return; }
+      var sec = Math.max(0, Math.round((Date.now() - (_state.scanStart || Date.now())) / 1000));
+      var nodes = list.querySelectorAll('.ssd-src-status[data-pending="1"]');
+      for (var i = 0; i < nodes.length; i++) {
+        nodes[i].textContent = tc("正在查询… 已等 " + sec + "s", "Querying… " + sec + "s");
+      }
+    }, 1000);
+  }
+
   // Scanning panel body: indeterminate bar + per-source progress rows
   function buildScanProgress() {
     var frag = document.createDocumentFragment();
@@ -4324,7 +4379,8 @@
       boxes.forEach(function (b) {
         var st = _state.boxStatus[b.endpoint];
         var fetched = _state.boxFetched[b.endpoint] || 0;
-        list.appendChild(buildSourceRow(
+        var pending = !(st && st.ok) && !(st && !st.ok);
+        var row = buildSourceRow(
           sourceLabel(b),
           (st && !st.ok) ? "warn" : (st && st.ok ? "ok" : "pending"),
           (st && !st.ok)
@@ -4333,10 +4389,17 @@
               ? tc("已获取 " + fetched + " 条", fetched + " fetched")
               : tc("正在查询…", "Querying…"),
           !!(st && !st.ok)
-        ));
+        );
+        // pending 行留给 startScanTick 每秒补「已等 Ns」
+        if (pending) {
+          var stEl = row.querySelector(".ssd-src-status");
+          if (stEl) stEl.setAttribute("data-pending", "1");
+        }
+        list.appendChild(row);
       });
       frag.appendChild(list);
     }
+    startScanTick();
     return frag;
   }
 
@@ -4388,6 +4451,16 @@
       var setBtn = makePanelBtn(tc("打开设置", "Open settings"), "secondary");
       setBtn.onclick = function () { window.open(appUrl("/settings"), "_blank", "noopener,noreferrer"); };
       actions.appendChild(setBtn);
+
+    } else if (vs === "slow") {
+      // 撞了扫描时间闸（2026-12-09）：源没报错、只是慢，已经取到的保留，可以接着重试
+      var slowPages = _state.scanPages || 0;
+      body.appendChild(panelDesc(tc(
+        "已经请求 " + slowPages + " 页，源响应太慢，先停在这里。已取到的条目都保留，重试会接着取。",
+        "Stopped after " + slowPages + " page(s) — the source is responding too slowly. Anything fetched is kept; retry continues from here.")));
+      var slowBtn = makePanelBtn(tc("重试", "Retry"), "primary");
+      slowBtn.onclick = retryLoad;
+      actions.appendChild(slowBtn);
 
     } else if (vs === "no-box") {
       body.appendChild(panelDesc(tc(
@@ -6502,6 +6575,16 @@
       capInfo.textContent = tc("当前源最多回溯 " + capCount + " 部，已达上限。",
         "This source is limited to " + capCount + " scenes; this list reached that limit.");
       pane.appendChild(capInfo);
+    }
+
+    // 撞了扫描时间闸：结果只是「这一轮取到的」，不代表源上就这些（2026-12-09）
+    if (_state.scanOverBudget) {
+      var slowInfo = document.createElement("div");
+      slowInfo.className = "ssd-count-info ssd-count-line filter-container paginationIndex center-text text-muted";
+      slowInfo.textContent = tc(
+        "本次扫描已到 " + Math.round(SCAN_BUDGET_MS / 1000) + " 秒上限（已取 " + (_state.scanPages || 0) + " 页），源响应过慢；点重试继续取。",
+        "Scan stopped at the " + Math.round(SCAN_BUDGET_MS / 1000) + "s limit (" + (_state.scanPages || 0) + " pages) — the source is slow; retry to continue.");
+      pane.appendChild(slowInfo);
     }
 
     // 源里已不存在（被删/合并）或只给了站点级 id 的条目：跳过而不是整块报错

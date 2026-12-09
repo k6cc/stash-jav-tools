@@ -3402,8 +3402,65 @@
   var SECONDARY_DATASETS = { popular: 1 };
   // 首屏加载态（用户 2026-12-02）：刷新那套只对手动刷新生效，首屏/切视图必须另记一笔，
   // 否则冷启动十几秒页头什么也不写（relTime(0) 是空串）。这里只数「当前视图依赖」。
-  function bootMark(k) {
-    if (_dp.refreshing) return;                 // 手动刷新有自己的 n/N，别两套叠着写
+  // 首屏看门狗（2026-12-09，论坛 #73）：某条数据集既不成功也不失败时，bootPendingCount
+  // 永远 > 0 —— 页头就永远停在「加载中 n/N」，finishBoot 也永远不写失败口径，屏幕上
+  // 只剩「在跑、不报错、没结果」。到点强制判超时，让失败口径有机会落地。
+  var BOOT_WATCH_MS = 60000;
+  var _bootWatch = {}, _bootAt = {};
+  function disarmBootWatch(k) {
+    if (_bootWatch[k]) { clearTimeout(_bootWatch[k]); delete _bootWatch[k]; }
+  }
+  function armBootWatch(k, seq) {
+    disarmBootWatch(k);
+    _bootWatch[k] = setTimeout(function () {
+      delete _bootWatch[k];
+      // 期间已经重开一轮 / 已经落地：这条看门狗不作数
+      if (_dataSeq[k] !== seq || !_dp.loading[k]) return;
+      var ms = Date.now() - (_bootAt[k] || Date.now());
+      // 诊断用（G5）：哪条数据集挂住了，从控制台一眼能看见
+      console.warn("[SSD] dataset stalled:", k, ms + "ms", "view=" + _dp.view);
+      _dp.loading[k] = false;
+      if (k === "latest") _dp.progress = null;
+      _dp.err[k] = ssdError("timeout", tc(
+        "数据源 " + Math.round(BOOT_WATCH_MS / 1000) + " 秒内没有响应（" + k + "）",
+        "Source did not answer within " + Math.round(BOOT_WATCH_MS / 1000) + "s (" + k + ")"));
+      if (_dp.refreshPending) delete _dp.refreshPending[k];
+      bootDone(k);
+      // 刷新途中的超时也要立刻在页头出声：别指望收尾回调 —— 那条路在「有旧数据」
+      // 时会把 err 折成「降暗 + 刷新失败」，跟这条看门狗的结论不一定同时到
+      if (_dp.refreshing) {
+        setRefreshNote({ text: tc("刷新超时：数据源没有响应",
+          "Refresh timed out — the source did not answer"), fail: true });
+      }
+      finishBoot();
+      afterDataset(k);
+    }, BOOT_WATCH_MS);
+  }
+
+  // 刷新级的同一道闸：doRefresh 先等 refreshAll()（内部先 resolveBase 取源列表），
+  // 这一步挂住时数据集层的看门狗根本轮不到 —— 页头会永远停在「更新中 0/4」，
+  // 连一个失败都没有。这里给整轮刷新一个上限。
+  var REFRESH_WATCH_MS = 75000;
+  var _refreshWatch = 0;
+  function disarmRefreshWatch() {
+    if (_refreshWatch) { clearTimeout(_refreshWatch); _refreshWatch = 0; }
+  }
+  function armRefreshWatch() {
+    disarmRefreshWatch();
+    _refreshWatch = setTimeout(function () {
+      _refreshWatch = 0;
+      if (!_dp.refreshing) return;
+      console.warn("[SSD] refresh stalled:", REFRESH_WATCH_MS + "ms", "view=" + _dp.view);
+      _dp.refreshing = false;
+      _dp.refreshPending = null;
+      setRefreshNote({ text: tc("刷新超时：数据源没有响应",
+        "Refresh timed out — the source did not answer"), fail: true });
+      syncChrome();
+      if (_dp.view !== "overview") render();
+    }, REFRESH_WATCH_MS);
+  }
+
+  function bootMark(k) {    if (_dp.refreshing) return;                 // 手动刷新有自己的 n/N，别两套叠着写
     // 新一轮（上一批已经全部落地）从零开始数：否则单条重试会显示成「3/4」
     if (!bootPendingCount()) _dp.bootTotal = 0;
     if (!_dp.booting[k]) _dp.booting[k] = true;
@@ -3688,9 +3745,12 @@
       delete _dpTrunc[k];
       if (k === "latest") _dp.progress = null;
       bootMark(k);
+      _bootAt[k] = Date.now();
+      armBootWatch(k, seq);
       started = true;
       DATASETS[k]({ force: !!force, prio: !!prio, onProgress: k === "latest" ? updateFetchProgress : null }).then(function (r) {
         // 被更新的一轮接管时也要摘掉自己的首屏标记，否则页面会永远停在「加载中 n/N」
+        disarmBootWatch(k);
         if (_dataSeq[k] !== seq) { bootDone(k); finishBoot(); return; }
         _dp.d[k] = r; _dp.loading[k] = false;
         if (k === "latest") { _dp.progress = null; _dp.followSeq = null; }
@@ -3730,6 +3790,7 @@
           afterDataset(k);
         });
       }).catch(function (e) {
+        disarmBootWatch(k);
         if (_dataSeq[k] !== seq) { bootDone(k); finishBoot(); return; }
         _dp.loading[k] = false;
         if (k === "latest") _dp.progress = null;
@@ -8080,7 +8141,32 @@
     if (!_wsp.fetched && !_wsp.loading) loadWhisparrProfiles(paint);
   }
 
+  // 源列表自救（2026-12-09，论坛 #73）：下拉的 option 只按 `_dp.boxes` 生成，而它以前
+  // 只在 latest 成功时才被赋值 —— latest 一失败，设置里的「查询源」就是一个空下拉，
+  // 用户看不到自己选过哪个源、也没法切源，整页就"无从操作"。这里在设置为空时
+  // 独立取一次（失败重试一次），拿到就填进 `_dp.boxes` 并重画。
+  var _srcListTrying = false, _srcListTries = 0;
+  function ensureSourceList() {
+    if ((_dp.boxes || []).length) return;
+    if (_srcListTrying || _srcListTries >= 2) return;
+    _srcListTrying = true; _srcListTries++;
+    SSD.getStashBoxes().then(function (list) {
+      _srcListTrying = false;
+      if (list && list.length) {
+        _dp.boxes = list;
+        render();
+      } else if (_srcListTries < 2) {
+        setTimeout(ensureSourceList, 800);
+      }
+    }).catch(function (e) {
+      _srcListTrying = false;
+      console.warn("[SSD] box list for settings failed:", (e && e.message) || e);
+      if (_srcListTries < 2) setTimeout(ensureSourceList, 800);
+    });
+  }
+
   function renderSettings(c) {
+    ensureSourceList();
     var prefs = dpPrefs();
     var wrap = el("div", "ssd-dp-settings");
 
@@ -9196,6 +9282,7 @@
     _dp.refreshPending = {};
     keys.forEach(function (k) { _dp.refreshPending[k] = true; });
     setRefreshNote(null);
+    armRefreshWatch();
     // 不清卡、不重建：卡片降到半透明 + 模块图标转圈，数据集一到就整块亮回来。
     // 重建会把 content 清空，用户正看到一半就被拽回顶部（主动点刷新时人都在页头，
     // 但滚下去看进度时被拽回来一样难受）。
@@ -9203,6 +9290,7 @@
     refreshAll().then(function () {
       ensureData(keys, true, false, true);
       pollSettled(keys, function () {
+        disarmRefreshWatch();
         _dp.refreshing = false;
         _dp.refreshPending = null;
         // 没拿到的：有旧数据就留着、模块常驻降暗（用户 2026-12-02：失败后卡片应
@@ -9242,6 +9330,7 @@
       });
     }).catch(function (e) {
       // 配置都取不到（没配源 / 配置查询失败）时，旧内容还能看：别清屏，抛 toast
+      disarmRefreshWatch();
       _dp.refreshing = false;
       _dp.refreshPending = null;
       syncChrome();
@@ -9491,11 +9580,11 @@
     }
     // meta chips（§3.1.1）
     if (refs.chips) {
-      // 只有「还在查、两边都还没对象」才留空（骨架态）；首屏就全失败时同样没有对象，
-      // 若也清空整栏，用户看到的是一张没有统计、只剩报错的页（论坛 #73），
-      // 分不清「没加载完」和「源全挂」。失败态一律按 — 渲染。
-      if (!d && !_dp.d.studios && !(_dp.err && (_dp.err.latest || _dp.err.studios))) refs.chips.innerHTML = "";
-      else {
+      // 骨架期也照常写「— + 源名」（2026-12-09，论坛 #73）：以前「两边都还没对象且
+      // 没有错误」就把整栏清空，结果「一直在查」和「一条数据都没回来」在页头上
+      // 长得一模一样 —— 用户看到的是一张没有任何统计、只剩骨架的页。现在两种状态
+      // 都写「—」，源名退到本地下拉记住的 endpoint（它不依赖取数），至少能看出在查谁。
+      {
         // 页头并集跟随统计开关：关闭只算已发布，开启已发布 + 预告
         var hc = headerSceneCount();
         // 单边失败只显示另一边的数字、不加说明；查询中 / 两边都失败才写 —。

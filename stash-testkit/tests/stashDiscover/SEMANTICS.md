@@ -333,6 +333,23 @@ Jackett 版本不输出，所以老的 `tracker` 字段恒为空串 —— 前�
 - 实测口径：阻断 stashdb → 六个模块 `Unreachable — network error (Failed to fetch)` + 页头 `4/4 failed`；
   401 桩 → `Auth failed … (HTTP 401)`。改前两者都是 `Unknown error (partial fetch failure)`。
 
+## 不结算就永远不报错：两道看门狗 + 扫描闸（2026-12-09 定）
+
+- 现象：数据源的 promise 既不 resolve 也不 reject 时，`finishBoot()` 因 `bootPendingCount()>` 0 永远早退，
+  页头卡在「加载中 n/N」、`N/M 失败` 永远不写。**「不报错」是写错误那一步被挂在没结算的依赖上。**
+- `BOOT_WATCH_MS = 60000`：每个数据集发起即 `armBootWatch(k, seq)`，到时判 `ssdError("timeout")`、
+  清 `loading`、拿掉 `refreshPending`、`bootDone/finishBoot/afterDataset`，并 `console.warn("[SSD] dataset stalled: …")`。
+- `REFRESH_WATCH_MS = 75000`：覆盖更早一层（`doRefresh → refreshAll → resolveBase` 卡住），
+  触发即 `refreshing=false`、`setRefreshNote(刷新超时, fail)`、`console.warn("[SSD] refresh stalled: …")`。
+- 刷新途中数据集超时，看门狗自己写 fail 注记，不等收尾回调——「有旧数据」分支在回调里会把 `err` 折成
+  降暗并清零，`failed` 计数落 0，最终显示 `no new`，与「超时」矛盾。
+- 页头骨架期不再清空：`— scenes · — performers · DS <源名>` 一直保留，避免「还在查」与「全挂」共用空白。
+- 演员/工作室 tab 扫描：`SCAN_BUDGET_MS = 55000` 在**发下一页之前**判断，在飞那页让它跑完（最坏 ≈55s+20s）；
+  触顶置 `scanOverBudget` → 视图态 `slow`（warn 面板 + 列表行提示「已等 Ns」），已取到的保留，可重试续取。
+  50 页上限不动：180 天窗口几秒返回，高产/不限窗口约 1000 条十几页。
+- 设置页「查询源」下拉：`ensureSourceList()` 在 `renderSettings` 开头独立取源列表（最多 2 次、间隔 800ms），
+  不再依赖 latest 成功时顺带赋的 `_dp.boxes`——否则 latest 一挂，下拉连一个 option 都没有，整页无法操作。
+
 ## 各视图的「已拥有」口径（2026-11-06 定）
 
 - **最新 / 关注 / 工作室 / 演员发现 tab**：数据集按「未拥有」过滤，入库后条目消失（`buildResult` 的 `filterPipeline` 每次用新鲜 `ownedKeys` 重筛）。

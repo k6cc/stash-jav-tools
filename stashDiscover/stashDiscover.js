@@ -1220,6 +1220,9 @@
   function tpdbResolveIds(box, kind, uuids, timeoutMs) {
     var ids = [], skipped = [], byId = {}, idx = 0;
     _tpdbProg.busy++;
+    // 没有别的解析在跑 = 这是新一轮（刷新/换视图）：从零数。
+    // 否则 done 会跨轮累加，文案「解析演员 N 位」里的 N 是本轮 + 历史（2026-12-11 实测 26 → 39 才发现）
+    if (_tpdbProg.busy === 1) _tpdbProg.done = 0;
     function wave() {
       if (idx >= uuids.length) {
         _tpdbProg.busy--;

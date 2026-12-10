@@ -5,7 +5,7 @@
 
 分组：卡片状态环 · 多选图标与层级 · 弹窗滚动 · 临时查看已忽略 · 重复忽略 ·
 CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览器与 JS · 测试方法 · 业务逻辑 ·
-关注页读状态与顺序快照
+关注页读状态与顺序快照 · 忽略记录（id 集 / 服务端分块）
 
 ---
 
@@ -899,3 +899,41 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
 - **同步起点别挂在发现页上**：`sync()` 原在 discover.js `init()`，`enableDiscoverPage=off` 时该文件根本不加载，
   演员页的发现 tab 只能看本机旧值。现在主 JS 在演员页 / 插件页先 `SSD.dpPrefsSync = sharedPrefsSync()`，
   discover 复用同一个 Promise；白名单外的 patch 整批滤掉后直接 return，不白送一次 rev。
+
+---
+
+## 忽略记录：本地 id 集 + 服务端分块（2026-12-10 实测）
+
+- **淘汰只能在服务端做**。本地 v3 只存 id，没有 `at`，排不出谁最旧；服务端 `meta_merge`
+  按 `at` 淘汰后把键放进 `droppedKeys`（`"scenes:<扁平key>"`）回传，前端照着删并累计
+  `trimmed`。写「本地 trim」一定错。
+- **v2 的层级是 `eps → endpoint → 类型`**，不是 `eps.scenes`。`ignParseLocal` 与
+  `ignMigrate` 一度都写成 `eps.scenes`，恒为 `undefined` ⇒ 升级时整份旧名单读成空
+  （实测复现：v2 三条迁移后 `count=0`，v3 是空 `eps`）。修法：`ignFlatGrouped(eps, slot, bag)`。
+- **别用「待写条数」猜「这是导入」**。`ignorePersistNow` 原用 `pendingCount > 5000` 判导入并转
+  `putAll`（整包 put、不带 del）。配额 1 万时「恢复全部」正好 10000 条直接掉进这条分支，
+  body 变成另一类全部记录（约 2.4MB）→ 反代 413。正确做法：整表写一律 merge，按
+  `IGN_BATCH_BYTES = 300000` 字节切批；`putAll` 只留给「服务器为空 → 迁移旧快照」。
+- **`meta_query limit=0` 也要整份解析**：服务端为报 `rev` 得 `meta_load` 整份（5.5MB ≈ +0.1s）。
+  要省只能把 `rev` 放旁路小文件或只读文件头，本轮不做。
+- **分块的收益在传输，不在算力**：真实链路 371–541ms 里，Stash `runPluginOperation` 固定开销
+  占 75% 以上（同页 `meta_get prefs` 也 441ms）；96 行 29.7KB vs 整份 5.5MB 才是差别。
+- **stale 响应会带整份 id 集**（1 万+1 万 ≈ 780KB）：用于 adopt 后重放本批，用户无感，
+  但慢网络下这一次会明显慢。只在多设备并发写时出现。
+- **管理页搜索必须放服务端**：本地只剩 id，没有 title/code/studio/演员名，本地过滤做不了。
+  归一化口径 `ign_norm` = NFKC + 去分隔符（空白/中点/逗号/横线/斜杠等）+ 小写，
+  `ＡＩＫＡ` 与 `aika` 命中同一批。
+- **内存形态用 `{key:1}` 而非 `Set`**：`isSceneIgnored` / `Object.keys()` 等调用方零改动。
+- **管理页「零请求」是旧口径**：改前它直读本地镜像快照，本地换 id 集后必然回服务端取字段，
+  所以「id 集」「配额 1 万」「分块取数」三件必须同一版交付，没有可用中间态。
+
+### 测试方法：量「开页发了哪些请求」
+
+`Page.navigate` 之后再注入 `fetch` 包装已经晚了。可靠做法是
+`Page.addScriptToEvaluateOnNewDocument({source})` 注入后再 `Page.navigate`：
+
+- 注入脚本不要用「全局只挂一次」的门（`window.__xHooked`）：每轮都会新增一份注入，
+  第一份生效后其余全被跳过，你会一直读到旧版本的记录格式。用独立标志 + 独立数组。
+- `Runtime.evaluate` 返回的是 RemoteObject，取值要 `.get("value")`。
+- 插件操作的识别：POST body 里含 `runPluginOperation`，解析 `variables.a` 才能拿到
+  `mode / name / kind / q / limit / idsOnly / add / del`。

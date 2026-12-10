@@ -443,3 +443,24 @@ v2.9.3 换了缓存落点与部分 UI 文案/类名后，`scripts/` 里有探针
 用户：预告默认「发布日期升序」，可改，刷新网页后回到升序。实现为会话级 _dp.previewSort（初值 date-asc）：预告子 tab 的排序不写 prefs.sort，离开/切子 tab 保留本次选择，重开页面重置；ffectiveSort() 统一给渲染与下拉取值，已发布仍用原偏好。实测：进预告 date-asc、首卡 2026-12-03；改 date-desc 首卡 2026-12-29 且 prefs.sort 未变；重载后回 date-asc；切已发布仍为原 title 排序。
 
 **发版 v2.9.7（2026-12-02，用户确认）**：只含「预告默认发布日期升序（会话内）」一项；版本号同步 stashDiscover.yml / stashDiscover.js / 根 README 表 / 插件 README 头部，权限与设置项未变。
+
+## 忽略记录本地只存 id 集 + 配额各 1 万 + 管理页服务端分块（v2.9.35，2026-12-10）
+
+用户主线：把「已忽略」从「本地存整份记录 + 镜像预算」改成「本地只存 id 集」，配额一步到位
+各 1 万，管理页分块向服务端取数。中途拍板：配额不用 8000（单类恢复全部本就安全，8000 唯一
+价值是按字节切批已经覆盖的余量）、不前后端分离、不搬 IDB、`backfillPerformers` 直接删。
+
+- **本地 v3**：`SSD:dp:ignore.v3` 只存 id，1 万 + 1 万 = 780 KB（整份记录 5.5 MB 的 1/7）。
+  删掉 `IGNORE_MIRROR_CHARS` / `SSD:ign:mirrorFull` / `ignoreMirror` / `ignoreTrim`。
+- **配额各 1 万**，淘汰只在服务端（本地无 `at`），`droppedKeys` 回传、前端照删。
+- **管理页服务端分块**：`meta_query` 一块 96 行（24/48/96 三档都整除），三态，搜索走服务端
+  `ign_norm`。原来「管理页零请求」的口径作废。
+- **整表写按 300 KB 字节切批**：顺带修掉「`pendingCount > 5000` 当导入代理信号 → 转 putAll」
+  的缺陷（配额 1 万时「恢复全部」正好 10000 条会掉进去，body 变 2.4 MB 必 413）。
+- **实测发现并修掉 v2 → v3 迁移丢名单**：两处都按 `eps.scenes` 取值，而 v2 层级是
+  `eps → endpoint → 类型`，升级会把整份旧名单读成空。新增 `ignFlatGrouped`。
+- 删 `backfillPerformers` 与 `ssd:ign-enriched`；导出改异步拉整份；导入支持部分成功。
+
+实测（测试站 CDP，1 万 + 1 万）：开页 1 次 `limit=0`（131 B / 541 ms）、96 行 29.7 KB / 371 ms、
+`idsOnly` 780 KB / 413 ms、恢复全部 1 万 3 批 1,537 ms、导入 6,000 条 6 批 2,259 ms、
+导出 1 次 `meta_get` 387 ms、满额淘汰 `dropped=1`、手改 rev 模拟另一设备后 stale → adopt → 重放成功。

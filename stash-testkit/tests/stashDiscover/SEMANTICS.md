@@ -167,7 +167,23 @@ localStorage 键并把那条搬进来删掉；`init()` 里再扫一遍残留（`
   无写权限）的提示，只有点「重试」才重发；关弹窗、`pagehide`、重开页面都不补传。
 - 成功不弹提示：卡片未读红框消失本身就是「已读」。
 
-## 忽略记录（`SSD:dp:ignore.v1`，2026-10-29 实测）
+## 忽略记录（`SSD:dp:ignore.v3`，2026-12-10 改；上面 v1 的描述只作历史）
+
+- **本地只存 id**：`{v:3, rev, trimmed, eps:{"<endpoint>":{s:["sceneId"], p:["stashId"]}}}`，
+  按源分组、组内不带 endpoint 前缀。内存仍是扁平 `"endpoint:id" → 1`（普通对象，不是 Set），
+  `isSceneIgnored` / `Object.keys()` 等调用方零改动。1 万 + 1 万实测 **780,150 B**。
+- **权威在服务端**：`plugin-data/stashDiscover/meta-ignore.json` = `{rev, updatedAt,
+  data:{scenes:{扁平键:快照}, performers:{…}, trimmed}}`；淘汰（各 1 万）、搜索、分块取数都在服务端。
+- **开页只校验 rev**：`meta_query{limit:0}` → 本地 rev 相同就直接用；不同或本地为空才
+  `idsOnly:true` 拉整份 id 集（780 KB）。服务器为空且本机有 v2/v1 旧快照时才 `meta_put` 整包推。
+- **写**：一切走 `meta_merge`（add/del），按 `IGN_BATCH_BYTES=300000` 字节切批；stale 时用服务器
+  ids adopt 后重放本批一次。`putAll` 只留给迁移路径。
+- **管理页取数**：`meta_query{kind,q,offset,limit}` 一块 96 行；`q` 用 `ign_norm`
+  （NFKC + 去分隔符 + 小写）在服务端子串匹配。
+- **v2 → v3 迁移**：v2 = `{v:2, eps:{<endpoint>:{scenes:{id:快照}, performers:{…}}}}`，
+  迁成 id 集后删旧键。注意层级是 `eps → endpoint → 类型`（写成 `eps.scenes` 会读到空，见 PITFALLS）。
+
+## 忽略记录（`SSD:dp:ignore.v1`，2026-10-29 实测，历史）
 
 - **键位**：全局键，`{ scenes:{}, performers:{}, trimmed:N }`。键名格式与 `read.v1` 一致 = **完整 endpoint + ":" + id 小写**（如 `https://stashdb.org/graphql:01a13457-…`），不是 host。带 host 前缀会被 `cacheInvalidate` 一刷新清空。
 - **场景快照实测 194 字符**：`{at,title,date,code,cover,studio,p[前4演员名]}`。3,000 条约 580KB，在 1,000,000 字符预算内。

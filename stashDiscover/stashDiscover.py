@@ -25,6 +25,7 @@ import os
 import re
 import time
 import base64
+import unicodedata
 import urllib.request
 import urllib.parse
 import urllib.error
@@ -168,6 +169,8 @@ def emit_result(obj, quiet=False):
             tail = f"→ ok (+{obj.get('added') or 0}/-{obj.get('pruned') or 0})"
         elif mode == "meta_merge":
             tail = f"→ ok (+{obj.get('added') or 0}/-{obj.get('deleted') or 0}/drop {obj.get('dropped') or 0})"
+        elif mode == "meta_query":
+            tail = f"→ {len(obj.get('rows') or [])} of {obj.get('total') or 0}"
         elif n:
             tail = f"→ {n} items"
         else:
@@ -190,11 +193,13 @@ def emit_error(msg):
 # prefs 是发现页设置（入库字段 / 通用 / Whisparr / 通知），几 KB，改动频繁但都是碎片写。
 META_NAMES = ("follow", "ignore", "gender", "read", "prefs")
 META_MAX_BYTES = 8 * 1024 * 1024   # 单份上限，防写错东西把磁盘塞满
-# 忽略名单的条数口径（与前端 IGNORE_MAX_PER_KIND 一致）：场景 / 演员各 3000 条。
-# 这个数是被本地镜像预算反推出来的：3000 + 3000 约 1.5M 字符，前端镜像 1.6M 刚好装下，
-# 镜像因此永远完整、开页零拉取。满额约 1.0MB 文件，8MB 的 META_MAX_BYTES 只是护栏。
-IGNORE_MAX_PER_KIND = 3000
+# 忽略名单的条数口径（与前端 IGNORE_MAX_PER_KIND 一致）：场景 / 演员各 10000 条。
+# 2026-12-10 起前端本地只存 id 集（约 400KB），不再由「镜像装得下」反推配额，
+# 因此放到 1 万：满额 1 万 + 1 万约 4.7MB 文件，8MB 的 META_MAX_BYTES 仍留 3.3MB 余量。
+IGNORE_MAX_PER_KIND = 10000
 IGNORE_MERGE_MAX = 5000            # 单次增量合并的条数上限，防调用方把整包当 patch
+# meta_query 单页上限：管理页一次取一块 96 行，留一倍余量给「一屏加大」的用法。
+META_QUERY_MAX = 200
 
 
 def config_dir():
@@ -272,6 +277,115 @@ def do_meta_get(stash, zh=True):
                  "data": doc.get("data")}, quiet=True)
 
 
+
+# ─── meta_query：管理页按块取数 + 服务端搜索（2026-12-10）────────────────
+# 为什么不在前端算：本地只存忽略 id 集之后，管理页没有 title / 封面可渲染，
+# 字段只能回服务端拿；若仍旧 meta_get 整份，一次进页就是 4.7MB，分块后一屏 96 行约 25KB。
+# 归一化口径必须与前端 ignNorm（discover.js:7065）逐字一致 —— 同一个关键词在本地
+# 与服务器给出不同结果是最难查的那类 bug（全角/分隔符/大小写）。
+_IGN_SKIP = re.compile("[\\s\u00b7\u3001\uff0c,\u3002/\\-\u2014_\u30fb]+")
+
+
+def ign_norm(value):
+    if not value:
+        return ""
+    return _IGN_SKIP.sub("", unicodedata.normalize("NFKC", str(value)).lower())
+
+
+def ign_hay(kind, rec):
+    """搜索用的一整串：场景 = 标题+番号+工作室+演员名，演员 = 名字+别名。"""
+    if kind == "performers":
+        parts = [rec.get("name")] + list(rec.get("alias_list") or [])
+    else:
+        parts = [rec.get("title"), rec.get("code"), rec.get("studio")] + list(rec.get("p") or [])
+    return ign_norm(" ".join(str(x) for x in parts if x))
+
+
+def do_meta_query(stash, zh=True):
+    """分块读忽略名单：offset / limit 切片 + 服务端搜索，只回这一块。
+
+    三种用法：
+      · 常规：kind + offset + limit(<= META_QUERY_MAX) -> {rows, total, rev, trimmed}
+      · limit=0：只回 {rev, trimmed, total}，给开页 rev 校验用（不用拉整份）
+      · idsOnly：只回按源分组的 id 集（满额约 400KB），给本地重建用
+    """
+    name = meta_name_arg(stash, zh)
+    if not name:
+        return
+    if name != "ignore":
+        emit_error(_t(zh, "meta_query 只支持 ignore", "meta_query only supports ignore"))
+        return
+    kind = str(stash.get_arg_raw("kind", "scenes") or "scenes").strip().lower()
+    if kind not in ("scenes", "performers"):
+        emit_error(_t(zh, "meta_query 的 kind 只能是 scenes / performers",
+                      "meta_query kind must be scenes or performers"))
+        return
+    try:
+        offset = int(stash.get_arg_raw("offset", 0) or 0)
+    except (TypeError, ValueError):
+        offset = 0
+    try:
+        limit = int(stash.get_arg_raw("limit", 96) or 0)
+    except (TypeError, ValueError):
+        limit = 96
+    limit = max(0, min(limit, META_QUERY_MAX))
+    ids_only = bool(stash.get_arg_raw("idsOnly", False))
+    q = _safe_text(stash.get_arg_raw("q", "") or "")
+    qq = ign_norm(q)
+
+    doc = meta_load(name)
+    data = doc.get("data") if isinstance(doc.get("data"), dict) else {}
+    rev = int(doc.get("rev") or 0)
+    trimmed = int(data.get("trimmed") or 0)
+    bag = data.get(kind) if isinstance(data.get(kind), dict) else {}
+
+    if ids_only:
+        emit_result({"mode": "meta_query", "name": name, "ok": True, "rev": rev,
+                     "trimmed": trimmed, "idsOnly": True, "ids": _meta_ids(data)}, quiet=True)
+        return
+
+    hits = []
+    for k, rec in bag.items():
+        if not isinstance(rec, dict):
+            continue
+        if qq and qq not in ign_hay(kind, rec):
+            continue
+        hits.append((int(rec.get("at") or 0), str(k), rec))
+    # at 倒序；同一时间戳按 key 排，保证同一页两次请求顺序稳定（用户翻页不会跳条）
+    hits.sort(key=lambda t: (-t[0], t[1]))
+    total = len(hits)
+
+    if not limit:
+        emit_result({"mode": "meta_query", "name": name, "ok": True, "rev": rev,
+                     "trimmed": trimmed, "kind": kind, "total": total}, quiet=True)
+        return
+
+    rows = []
+    for _at, k, rec in hits[offset:offset + limit]:
+        row = {"key": k}
+        row.update(rec)
+        rows.append(row)
+    emit_result({"mode": "meta_query", "name": name, "ok": True, "rev": rev,
+                 "trimmed": trimmed, "kind": kind, "total": total,
+                 "offset": offset, "limit": limit, "rows": rows})
+
+
+def _meta_ids(data):
+    """记录表 → 按源分组的 id 集：{scenes:{ep:[sid]}, performers:{ep:[sid]}}。
+
+    只给两条「本来要回整份」的路径用：stale 回传、idsOnly 重建。
+    1 万 + 1 万条时整份 4.7MB，id 集只有约 400KB —— 前端等的是「哪些键还有」，
+    不需要标题封面。
+    """
+    out = {"scenes": {}, "performers": {}}
+    for kind in ("scenes", "performers"):
+        bag = (data or {}).get(kind) if isinstance((data or {}).get(kind), dict) else {}
+        for k in bag.keys():
+            ep, _, sid = str(k).rpartition(":")
+            out[kind].setdefault(ep, []).append(sid)
+    return out
+
+
 def _oserror_reason(e):
     """把写入失败的 OSError 说成用户能判断的原因（前端会原样带到 toast）。"""
     win = getattr(e, "winerror", None)
@@ -310,7 +424,7 @@ def do_meta_put(stash, zh=True):
     if rev != cur_rev:
         emit_result({"mode": "meta_put", "name": name, "ok": False, "stale": True,
                      "rev": cur_rev, "updatedAt": int(cur.get("updatedAt") or 0),
-                     "data": cur.get("data")})
+                     "ids": _meta_ids(cur.get("data"))})
         return
     try:
         doc = meta_save(name, cur_rev + 1, data)
@@ -420,7 +534,7 @@ def do_meta_patch(stash, zh=True):
 def do_meta_merge(stash, zh=True):
     """增量合并忽略名单：只接收这批新增 / 删除，服务端读旧文件合并后写回。
 
-    为什么不复用 meta_put：满额 3000 + 3000 约 1.0MB，每点一次
+    为什么不复用 meta_put：满额 1 万 + 1 万约 4.7MB，每点一次
     忽略就整包上传一次 —— 慢网络必超时，很多反代默认 1MB body 上限还会 413。
     整包替换只留给「服务器为空 → 迁移本机旧数据」这一种一次性场景。
 
@@ -462,7 +576,7 @@ def do_meta_merge(stash, zh=True):
     cur_rev = int(cur.get("rev") or 0)
     if rev != cur_rev:
         emit_result({"mode": "meta_merge", "name": name, "ok": False, "stale": True,
-                     "rev": cur_rev, "data": cur.get("data")})
+                     "rev": cur_rev, "ids": _meta_ids(cur.get("data"))})
         return
 
     cur_data = cur.get("data")
@@ -496,9 +610,13 @@ def do_meta_merge(stash, zh=True):
                 del perfs[key]
                 deleted += 1
 
-    # 条数口径：场景 / 演员各自 3000（1 万只在工作区试过、从未发版），超了淘汰 at 最旧的
+    # 条数口径：场景 / 演员各自 1 万（2026-12-10 起），超了淘汰 at 最旧的
+    # 条数口径由服务端裁决（本地只有 id 集，没有 at 排不出新旧）：
+    # 淘汰谁在这里定，并把被淘汰的键回给前端，让它的 id 集同步删掉 ——
+    # 不回传的话本地会继续隐藏一条服务端已经没有的记录（越用越「多隐藏」）。
     dropped = 0
-    for bag in (scenes, perfs):
+    dropped_keys = []
+    for kind, bag in (("scenes", scenes), ("performers", perfs)):
         over = len(bag) - IGNORE_MAX_PER_KIND
         if over <= 0:
             continue
@@ -506,13 +624,14 @@ def do_meta_merge(stash, zh=True):
         for kk in order[:over]:
             del bag[kk]
             dropped += 1
+            dropped_keys.append(kind + ":" + kk)
     if dropped:
         trimmed += dropped
 
     if not added and not deleted and not dropped:
         # 空批（重复 flush / 重放已合进去的写）：不写盘，rev 原样回去
         emit_result({"mode": "meta_merge", "name": name, "ok": True, "rev": cur_rev,
-                     "added": 0, "deleted": 0, "dropped": 0}, quiet=True)
+                     "added": 0, "deleted": 0, "dropped": 0, "droppedKeys": []}, quiet=True)
         return
 
     payload = {"scenes": scenes, "performers": perfs, "trimmed": trimmed}
@@ -531,7 +650,8 @@ def do_meta_merge(stash, zh=True):
                       f"Could not write the shared metadata: {e}"))
         return
     emit_result({"mode": "meta_merge", "name": name, "ok": True, "rev": doc["rev"],
-                 "added": added, "deleted": deleted, "dropped": dropped})
+                 "added": added, "deleted": deleted, "dropped": dropped,
+                 "droppedKeys": dropped_keys})
 
 
 def do_meta_reset(stash, zh=True):
@@ -1825,6 +1945,8 @@ def main():
             do_test(stash, zh)
         elif mode == "meta_get":
             do_meta_get(stash, zh)
+        elif mode == "meta_query":
+            do_meta_query(stash, zh)
         elif mode == "meta_put":
             do_meta_put(stash, zh)
         elif mode == "meta_patch":

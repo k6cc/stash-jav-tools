@@ -2257,19 +2257,11 @@
   // 不重新请求 box：被忽略的场景本来就还在缓存里，剪枝发生在管线里。
   window.addEventListener("ssd:ignore-changed", function () {
     try { if (SSD.dpIgnore) SSD.dpIgnore.reload(); } catch (_) {}
+    try { ignViewInvalidate(); } catch (_) {}   // 名单变了，管理页那块要重取
     _dp.d = {};
     _dp.err = {};
     ensureData(viewDataKeysWithHeader(_dp.view));
     render();
-  });
-
-  // 演员快照补全完成（主 JS backfill）→ 只有正看着「已忽略管理」才重绘。
-  // 不能借用 ssd:ignore-changed：那条会连带重跑整条 filterPipeline。
-  var _ignEnrichT = 0;
-  window.addEventListener("ssd:ign-enriched", function () {
-    if (_dp.view !== "ignored") return;
-    clearTimeout(_ignEnrichT);
-    _ignEnrichT = setTimeout(function () { try { render(); } catch (_) {} }, 60);
   });
 
 
@@ -7060,13 +7052,6 @@
   var _ignTab = "scenes";   // "scenes" | "performers"
   var _ignQ = "";
 
-  // 归一化搬 tagMerge 的 normalize：NFKC（全角→半角）+ 小写 + 剔分隔符。
-  // 比 focused 的 normalizedName（NFC + 去空白）强，能命中 ＡＩＫＡ / Aika-Honda。
-  function ignNorm(s) {
-    var t = String(s == null ? "" : s);
-    try { t = t.normalize("NFKC"); } catch (_) {}
-    return t.toLowerCase().replace(/[\s·、，,。/\-—_・]+/g, "");
-  }
 
   // 国旗用图片，不用 emoji（用户 2026-10-30 第 3 条「为什么还是代码」）：Windows
   // 的 Segoe UI Emoji 根本没有国旗字形，区域指示符会退化成两个字母「JP」。插件里
@@ -7152,24 +7137,36 @@
     return b;
   }
 
-  function ignRows(kind) {
-    var bag = kind === "performers" ? SSD.dpIgnore.performers() : SSD.dpIgnore.scenes();
-    var rows = Object.keys(bag).map(function (k) {
-      var r = bag[k] || {};
-      return { key: k, at: r.at || 0, title: r.title, code: r.code, date: r.date, studio: r.studio,
-               cover: r.cover, p: r.p || [], pn: r.pn || 0,
-               name: r.name, image: r.image, alias_list: r.alias_list || [], an: r.an || 0,
-               country: r.country || "", birthdate: r.birthdate || "", gender: r.gender || "" };
-    });
-    rows.sort(function (a, b) { return (b.at || 0) - (a.at || 0); });   // 忽略时间倒序
-    var q = ignNorm(_ignQ);
-    if (!q) return rows;
-    return rows.filter(function (r) {
-      var hay = kind === "performers"
-        ? [r.name].concat(r.alias_list || []).join(" ")
-        : [r.title, r.code, r.studio].concat(r.p || []).join(" ");
-      return ignNorm(hay).indexOf(q) !== -1;
-    });
+  // ─── 管理页取数（2026-12-10）─────────────────────────────────────────
+  // 本地只存 id 集之后，这一页没有 title / 封面可渲染，字段只能回服务端拿。
+  // 一次请求取一块 96 行（= 最大页大小，对 24 / 48 / 96 都整除）：
+  // 块内翻页纯本地 slice，跨块才再请求一次，搜索也由服务端算（口径见后端 ign_hay）。
+  var IGN_CHUNK = 96;
+  var _ignView = { kind: "", q: "", chunk: -1, rows: [], total: 0, loading: false, error: "" };
+
+  function ignViewInvalidate() {
+    _ignView.kind = ""; _ignView.q = ""; _ignView.chunk = -1;
+    _ignView.rows = []; _ignView.total = 0; _ignView.error = "";
+  }
+
+  function ignEnsureChunk(kind, q, chunk, done) {
+    if (_ignView.loading) return false;
+    _ignView.loading = true;
+    _ignView.kind = kind; _ignView.q = q; _ignView.chunk = chunk;
+    _ignView.rows = []; _ignView.total = 0; _ignView.error = "";
+    var finish = function (err) {
+      if (err) _ignView.error = err;
+      _ignView.loading = false;
+      try { done && done(); } catch (_) {}
+    };
+    SSD.dpIgnore.query({ kind: kind, q: q, offset: chunk * IGN_CHUNK, limit: IGN_CHUNK })
+      .then(function (r) {
+        if (!r || r.ok === false) return finish((r && r.error) || tc("读取失败", "could not load"));
+        _ignView.rows = r.rows || [];
+        _ignView.total = Number(r.total) || 0;
+        finish("");
+      }, function (e) { finish((e && e.message) || String(e)); });
+    return false;
   }
 
   function restoreIgn(kind, key) {
@@ -7178,6 +7175,7 @@
         SSD.toast(SSD.dpIgnore.failText(r), { duration: 8000 });
         return false;
       }
+      ignViewInvalidate();
       try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
       render();
       return true;
@@ -7342,7 +7340,8 @@
   }
 
   function confirmRestoreAll(kind) {
-    var n = ignRows(kind).length;
+    var cnt = SSD.dpIgnore.count();
+    var n = kind === "performers" ? cnt.performers : cnt.scenes;
     if (!n) return;
     var isScene = kind === "scenes";
     var overlay = el("div", "ssd-dp-modal-overlay");
@@ -7390,20 +7389,27 @@
     backId = SSD.modalBack.hold(shutdown);   // 返回键＝取消（移动端）
   }
 
+  // 导出：本地只剩 id，记录回服务端拿（一次 meta_get，满额约 4.7MB，机械盘要等一下）
   function exportIgnored() {
-    try {
-      var txt = SSD.dpIgnore.exportJSON();
-      var blob = new Blob([txt], { type: "application/json" });
-      var a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "stashDiscover-ignored-" + SSD.localDateStr(new Date()) + ".json";
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
-      SSD.toast(tc("已导出忽略记录", "Ignored records exported"));
-    } catch (e) {
-      SSD.toast(tc("导出失败：", "Export failed: ") + ((e && e.message) || e), { duration: 6000 });
-    }
+    SSD.toast(tc("正在生成导出文件…", "Preparing the export…"));
+    SSD.dpIgnore.exportJSON().then(function (r) {
+      if (!r || !r.ok) {
+        SSD.toast(tc("导出失败：", "Export failed: ") + ((r && r.error) || ""), { duration: 6000 });
+        return;
+      }
+      try {
+        var blob = new Blob([r.text], { type: "application/json" });
+        var a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "stashDiscover-ignored-" + SSD.localDateStr(new Date()) + ".json";
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+        SSD.toast(tc("已导出忽略记录", "Ignored records exported"));
+      } catch (e) {
+        SSD.toast(tc("导出失败：", "Export failed: ") + ((e && e.message) || e), { duration: 6000 });
+      }
+    });
   }
 
   // 导入：读导出的 JSON，只补本地没有的记录（不覆盖已有决策）。用隐藏的
@@ -7423,10 +7429,12 @@
         try { res = SSD.dpIgnore.importJSON(String(rd.result || "")); }
         catch (e) { res = { ok: false, error: (e && e.message) || String(e), added: 0, skipped: 0 }; }
         Promise.resolve(res).then(function (res) {
-        if (!res.ok) {
+        // 分批导入可能「前面成功、后面失败」：已写进去的部分照实报，不吞掉
+        if (!res.ok && !(res.added > 0)) {
           SSD.toast(tc("导入失败：", "Import failed: ") + (res.error || ""), { duration: 6000 });
           return;
         }
+        ignViewInvalidate();
         try { window.dispatchEvent(new CustomEvent("ssd:ignore-changed")); } catch (_) {}
         _dp.page = 1;
         render();
@@ -7440,6 +7448,10 @@
         if (res.fileVersion > 1) {
           note += tc(" · 文件版本 " + res.fileVersion + " 比插件新，未识别字段已忽略",
                      " · file v" + res.fileVersion + " is newer, unknown fields ignored");
+        }
+        if (!res.ok) {
+          note += tc(" · 已写入 " + res.added + " 条后中断：" + (res.error || ""),
+                     " · stopped after " + res.added + ": " + (res.error || ""));
         }
         SSD.toast(tc("导入 " + res.added + " 条 · 已有 " + res.skipped + " 条",
                      res.added + " imported · " + res.skipped + " already present") + note,
@@ -7458,6 +7470,15 @@
     var trimmed = SSD.dpIgnore.trimmed();
     var prefs = dpPrefs();
     var perPage = toNum(prefs.perPage, 24);
+    // 这一页要的是第几块（96 条一块）：page 3 × 24 = 第 0 块，page 5 × 24 = 第 1 块
+    var chunkNo = Math.floor(((_dp.page - 1) * perPage) / IGN_CHUNK);
+    var sameReq = _ignView.kind === _ignTab && _ignView.q === _ignQ && _ignView.chunk === chunkNo;
+    var ready = sameReq && !_ignView.loading && !_ignView.error;
+    var err = sameReq ? _ignView.error : "";
+    var loading = !ready && !err;
+    var total = sameReq ? _ignView.total : 0;
+    // 只有「换源 / 换搜索词 / 跨块 / 空缓存」才真发请求；同块内翻页与换页大小零请求
+    if (!ready && !err && !_ignView.loading) ignEnsureChunk(_ignTab, _ignQ, chunkNo, function () { render(); });
 
     // 顶部一行：搜索框 + 场景/演员 切换 + 计数（§7.1 一行放完）
     var head = el("div", "ssd-dp-ignhead");
@@ -7479,15 +7500,7 @@
     wrap.appendChild(input);
     head.appendChild(wrap);
 
-    var rows = ignRows(_ignTab);
     var isScene = _ignTab === "scenes";
-
-    // 演员卡片要有国旗/年龄/性别，但旧记录（以及从 scene.performers 忽略的
-    // 那些）快照里只有名字 —— 这里按需补一次 box findPerformer，补完靠
-    // ssd:ign-enriched 重绘（主 JS 实现，一次最多 12 条、不重复请求）。
-    if (!isScene && rows.length && SSD.dpIgnore && SSD.dpIgnore.backfillPerformers) {
-      try { SSD.dpIgnore.backfillPerformers(12); } catch (_) {}
-    }
 
     var tabs = el("div", "ssd-dp-tabs ssd-dp-subtabs ssd-dp-igntabs");
     [["scenes", tc("场景 · " + count.scenes, "Scenes · " + count.scenes)],
@@ -7496,8 +7509,8 @@
       b.type = "button";
       // 搜索结果数挂 title：去掉行内「共 N 部」之后，这里仍能查到命中多少
       if (_ignQ && _ignTab === pair[0]) {
-        b.title = tc("匹配 " + rows.length + " 条", rows.length + " matched");
-        b.textContent = pair[1] + " · " + rows.length;
+        b.title = tc("匹配 " + total + " 条", total + " matched");
+        b.textContent = pair[1] + " · " + (ready ? total : "…");
       }
       b.addEventListener("click", function () {
         if (_ignTab === pair[0]) return;
@@ -7540,7 +7553,7 @@
     //   导出 = 中性灰   导入 = 绿色（往库里补数据）
     var allBtn = el("button", "ssd-dp-btn primary sm", tc("还原全部", "Restore all"));
     allBtn.type = "button";
-    allBtn.disabled = !rows.length;
+    allBtn.disabled = !total;
     allBtn.addEventListener("click", function () { confirmRestoreAll(_ignTab); });
     tools.appendChild(allBtn);
     var expBtn = el("button", "ssd-dp-btn solid sm", tc("导出", "Export"));
@@ -7558,11 +7571,29 @@
     // 超上限淘汰过 → 显性提示，不做静默（§3.2）
     if (trimmed > 0) {
       c.appendChild(el("div", "ssd-dp-igntrim",
-        tc("已自动淘汰 " + trimmed + " 条最旧记录（场景 / 演员各 3000 条上限）",
-           trimmed + " oldest record(s) were dropped automatically (over the per-kind cap of 3000)")));
+        tc("已自动淘汰 " + trimmed + " 条最旧记录（场景 / 演员各 10000 条上限）",
+           trimmed + " oldest record(s) were dropped automatically (over the per-kind cap of 10000)")));
     }
 
-    if (!rows.length) {
+    if (err) {
+      var ebox = el("div", "ssd-dp-state");
+      ebox.textContent = tc("读取忽略记录失败：" + err, "Could not load ignored records: " + err);
+      c.appendChild(ebox);
+      var eacts = el("div", "ssd-dp-state-acts");
+      var retry = el("button", "ssd-dp-retry", tc("重试", "Retry"));
+      retry.type = "button";
+      retry.addEventListener("click", function () { ignViewInvalidate(); render(); });
+      eacts.appendChild(retry);
+      c.appendChild(eacts);
+      return;
+    }
+    if (loading) {
+      var lbox = el("div", "ssd-dp-state");
+      lbox.textContent = tc("读取中…", "Loading…");
+      c.appendChild(lbox);
+      return;
+    }
+    if (!total) {
       var box = el("div", "ssd-dp-state");
       box.textContent = _ignQ
         ? tc("没有匹配「" + _ignQ + "」的记录", "No records match “" + _ignQ + "”")
@@ -7580,9 +7611,12 @@
       return;
     }
 
-    var totalPages = Math.max(1, Math.ceil(rows.length / perPage));
-    if (_dp.page > totalPages) _dp.page = 1;
-    var slice = rows.slice((_dp.page - 1) * perPage, _dp.page * perPage);
+    var totalPages = Math.max(1, Math.ceil(total / perPage));
+    if (_dp.page > totalPages) { _dp.page = 1; render(); return; }   // 页数变小（换搜索词/恢复）：回到第 1 页重绘
+    // 块内偏移：page 5 × 24 落在第 1 块的第 0 条（96 起步）
+    var from = (_dp.page - 1) * perPage - chunkNo * IGN_CHUNK;
+    if (from < 0) from = 0;
+    var slice = (_ignView.rows || []).slice(from, from + perPage);
 
     var grid = el("div", isScene ? "ssd-card-grid ssd-dp-iggrid" : "ssd-dp-grid mini ssd-dp-iggrid");
     slice.forEach(function (row) {
@@ -7601,7 +7635,7 @@
         card.appendChild(el("div", "ssd-dp-igtitle", row.title || row.code || row.key));
         // 小卡不再显示番号（用户 2026-10-30 第 2 条）：卡片高度有限，番号在
         // 「标题已经重复了一次片名」的情况下价值最低；搜索仍然匹配 code
-        // （见 ignRows），弹窗里的 meta 行也照旧保留。
+        // （见后端 ign_hay），弹窗里的 meta 行也照旧保留。
         var metaTxt = [row.studio, row.date].filter(Boolean).join(" · ");
         if (metaTxt) card.appendChild(el("div", "ssd-dp-igmeta", metaTxt));
         if ((row.p || []).length) {
@@ -7662,7 +7696,7 @@
       }
     });
     c.appendChild(grid);
-    var pb = pagerBar("ignored", rows.length, totalPages, perPage, { plain: true });
+    var pb = pagerBar("ignored", total, totalPages, perPage, { plain: true });
     if (pb) c.appendChild(pb);
     SSD.layoutCardGrid();
   }

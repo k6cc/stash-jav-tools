@@ -16,7 +16,7 @@
   window.__sbLoaded = true;
 
   var PLUGIN_ID = "SceneBackfill";
-  var PLUGIN_VERSION = "1.3.1";
+  var PLUGIN_VERSION = "1.3.2";
   var Api = window.PluginApi;
 
   // The nav entry and the page logo are the same magnet. Resolved lazily so a
@@ -4272,6 +4272,10 @@
       if (!p) return null;
       var s = byId[dlId] || {};
       var done = pct(p.progress);
+      // 已关联的行后端给的是 state="done" + status="imported"（ready 是 False），
+      // 不能按下载行去推：state 不在 DL_STATE 表里会一路落到 progStateOf 的
+      // "pushed"，徽章就一直写着「下载中」（K56 用户报的那条）。
+      var imported = p.status === "imported";
       var paused = isPaused(p.state);
       var importing = busy === "import:" + dlId;
       var acting = busy === "torrent:" + dlId;
@@ -4330,18 +4334,19 @@
               p.release ? h("div", { className: "sb-release-line sb-lib", title: p.release },
                 p.release) : null,
               h("div", { className: "sb-score" },
-                p.ready ? statusPill("downloaded")
-                  : paused ? pausedPill()
-                    : (dlStatePill(p) || statusPill(progStateOf(p)))))),
+                imported ? statusPill("imported")
+                  : p.ready ? statusPill("downloaded")
+                    : paused ? pausedPill()
+                      : (dlStatePill(p) || statusPill(progStateOf(p)))))),
           h("div", { className: "sb-dl-body" },
             h("div", { className: "sb-dl-state" },
-              h("span", { className: "sb-dl-pct" }, p.ready ? "100%" : done + "%"),
-              paused ? null : dlStatePill(p),
+              h("span", { className: "sb-dl-pct" }, (imported || p.ready) ? "100%" : done + "%"),
+              (imported || paused) ? null : dlStatePill(p),
               p.state === "missing" ? pill("re", isWsp()
                 ? tc("Whisparr 里没有这个场景", "not in Whisparr")
                 : tc("下载器里没有这个任务", "not in the downloader")) : null),
             h("div", { className: "sb-bar sb-bar--lg" },
-              h("i", { style: { width: (p.ready ? 100 : done) + "%" } })),
+              h("i", { style: { width: ((imported || p.ready) ? 100 : done) + "%" } })),
             h("div", { className: "sb-dl-nums" }, nums),
             h("div", { className: "sb-dl-name sb-lib" }, p.name || "—")),
           h("div", { className: "sb-dl-foot" }, actions)));

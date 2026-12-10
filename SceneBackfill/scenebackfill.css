@@ -862,7 +862,15 @@
   background: transparent; color: var(--sb-or);
   border-color: var(--sb-line); font-weight: 500; text-decoration: none;
 }
-.sb-btn-link:hover { background: rgba(var(--sb-or-rgb), .12); filter: none; }
+/* 悬停必须带上 :not(:disabled)，与 .sb-btn-ghost / .hv-* 同一特异性；
+   以前只写 .sb-btn-link:hover（(0,2,0)）会被 .sb-btn:hover:not(:disabled)（(0,3,0)）
+   压成「实底强调色 + 原地留下的强调色字」，亮主题采样出蓝强调色时就是蓝底蓝字（K56）。
+   悬停翻转成实底强调色 + on 色字：与主按钮同一对配色（on 色本来就是对强调色算出来的），
+   亮/暗都成对，不会再出现同色叠同色。 */
+.sb-btn-link:hover:not(:disabled) {
+  background: var(--sb-or); color: var(--sb-on);
+  border-color: var(--sb-or); text-decoration: none; filter: none;
+}
 .sb-btn.is-busy { opacity: .7; }
 
 /* ── 自动条 ───────────────────────────────────────────── */

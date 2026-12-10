@@ -145,6 +145,26 @@ PRELUDE = r"""
     },
     // 卡片视图是 .sb-tile，列表视图是 .sb-row：localStorage 里 sb.view 记得上次选的
     items: function () { return document.querySelectorAll('.sb-tile, .sb-row').length; },
+    // 下载弹窗（已关联 / 待入库 / 下载中都走这一条）：点封面或正文行都能开
+    dlOpen: function (i) {
+      var t = document.querySelectorAll('.sb-tile, .sb-row')[i];
+      if (!t) return 'NO_ITEM';
+      var c = t.querySelector('.sb-shot') || t.querySelector('.sb-row-main') || t;
+      c.click(); return 'OK';
+    },
+    dlPills: function () {
+      var m = document.querySelector('.sb-modal--dl');
+      return {
+        on: !!m,
+        pills: Array.prototype.map.call(m ? m.querySelectorAll('.sb-pill') : [], this.txt),
+        pct: ((m && (m.querySelector('.sb-dl-pct') || {}).innerText) || '').trim()
+      };
+    },
+    closeModal: function () {
+      var x = document.querySelector('.sb-modal-x');
+      if (!x) return 'NO_X';
+      x.click(); return 'OK';
+    },
     itemAt: function (i) {
       var t = document.querySelectorAll('.sb-tile, .sb-row')[i];
       if (!t) return 'NO_ITEM';
@@ -499,6 +519,15 @@ def main(argv):
         dv.ev("__sfp.stat('已关联')")
         dv.wait("__sfp.items() === 3", 10)
         check("已关联卡数 3", dv.ev("__sfp.items()") == 3, "n=%r" % (dv.ev("__sfp.items()"),))
+        # 已关联弹窗的徽章（K56）：后端给的是 status=imported + state=done，
+        # 不能按下载行推成「下载中」
+        dv.ev("__sfp.dlOpen(0)")
+        dv.wait("__sfp.dlPills().on", 8)
+        mp = dv.ev("__sfp.dlPills()") or {}
+        check("已关联弹窗徽章=已入库", (mp.get("pills") or []) == ["已入库"], repr(mp))
+        check("已关联弹窗进度=100%", mp.get("pct") == "100%", repr(mp))
+        dv.ev("__sfp.closeModal()")
+        dv.wait("!__sfp.dlPills().on", 8)
         dv.ev("__sfp.enterSel()")
         dv.wait("!!document.querySelector('.sb-selbar')", 8)
         dv.ev("__sfp.allSel()")

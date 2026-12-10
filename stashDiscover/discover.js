@@ -8319,15 +8319,14 @@
       op.textContent = SSD.brandNameForEndpoint(b.endpoint, b.name);
       srcSel.appendChild(op);
     });
-    var dNow = _dp.d.latest;
-    // 回显三档：数据就绪 → 实际用的源；未就绪但存着源 → 按同一套解析（含 yml
-    // preferredBox 片段）落回下拉里的那一项；都没有 → 保持第一项。
-    // 第二档用 resolveSource 是为了「存的源已被删掉」时也落在真正会用的那个源上。
-    if (dNow && dNow.source) srcSel.value = dNow.source.endpoint;
-    else if (prefs.source) {
-      var chosen = resolveSource(_dp.boxes || [], _dp.yml || null);
-      srcSel.value = (chosen && chosen.endpoint) || "";
-    }
+    // 回显只用一套解析：prefs.source → yml preferredBox → 第一个源（resolveSource，
+    // 与 resolveBase 同一条规则），所以显示的就是下一轮查询会用的那个源。
+    // 不再先看 latest（2026-12-10 定）：源下拉只要 boxes 到了就该显示对的那一项，
+    // 不该跟着取数走 —— latest 未回/失败时下拉不能空、也不能落到第一项；缓存里旧
+    // 快照的 source 更不该盖掉用户刚选的源。页头统计栏的「源」chip 另有一条口径，
+    // 取数失败时自己退到 prefs（9636 行），"这轮实际用哪个源"由它承担，不靠这里兜。
+    var srcPick = resolveSource(_dp.boxes || [], _dp.yml || null);
+    if (srcPick && srcPick.endpoint) srcSel.value = srcPick.endpoint;
     srcSel.addEventListener("change", function () {
       if (!dpSetPrefs({ source: srcSel.value })) {
         settingsWarn(wrap, tc(
@@ -9243,11 +9242,17 @@
     var refs = _dp.refs;
     if (!refs.srcWrap) return;
     // 数据源下拉（§4.5：仅多源时显示；与设置弹窗同一持久化值）
-    if ((_dp.boxes || []).length < 2) { refs.srcWrap.innerHTML = ""; return; }
+    // 源列表为空先单独补一次（2026-12-10）：boxes 以前只随 latest 结果赋值，
+    // latest 未回/失败时工具栏就没有切源入口，而这里才是用户切源的主入口。
+    // ensureSourceList 复用 getStashBoxes 的缓存与在途请求，正常不多发一枪。
+    if (!(_dp.boxes || []).length) { ensureSourceList(); refs.srcWrap.innerHTML = ""; return; }
+    if (_dp.boxes.length < 2) { refs.srcWrap.innerHTML = ""; return; }
     var d = _dp.d.latest;
     // value 一律用 endpoint（和设置面板同一口径）：显示的是品牌名，存的是域名，
     // 用户怎么改 box 名都不影响选源与查询。
-    var curEp = d && d.source ? String(d.source.endpoint || "") : "";
+    // 回显与设置面板统一（2026-12-10）：latest 没回来就退到本地下拉记住的
+    // endpoint，不再"取不到就不动"（那时它会停在旧源上）。
+    var curEp = d && d.source ? String(d.source.endpoint || "") : String(dpPrefs().source || "");
     if (!refs.srcWrap.firstChild) {
       var sel = document.createElement("select");
       // 同 §13.4：不占文字标签，当前源名自己就是标签，补无障碍文案
@@ -9530,6 +9535,9 @@
     // 这一帧重新收集标签面板的计数基础（filterItems / 关注视图逐笔 push 进来）
     _dp.tagBase = [];
     syncChrome();
+    // 工具栏源下拉跟着一起刷（2026-12-10）：它以前只在页面初建和 latest 结果到达时
+    // 更新，切视图/切源后那颗下拉会停在旧值，直到下一次取数回来才纠正。
+    syncSourceSelect();
     syncSortControl();
     renderContent(opts);
     // 面板挂在常驻工具栏上、不会随内容重建：每帧按最新数据刷一次条数/角标

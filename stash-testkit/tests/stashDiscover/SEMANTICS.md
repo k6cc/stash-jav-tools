@@ -176,6 +176,8 @@ localStorage 键并把那条搬进来删掉；`init()` 里再扫一遍残留（`
   data:{scenes:{扁平键:快照}, performers:{…}, trimmed}}`；淘汰（各 1 万）、搜索、分块取数都在服务端。
 - **开页只校验 rev**：`meta_query{limit:0}` → 本地 rev 相同就直接用；不同或本地为空才
   `idsOnly:true` 拉整份 id 集（780 KB）。服务器为空且本机有 v2/v1 旧快照时才 `meta_put` 整包推。
+  这条 `limit:0` 的响应带 `"peek": true`，且 `trimmed` / `total` 回 0 —— **只保证 `rev`**；
+  服务端读文件头取 rev，不解析整份（前端也只读 `rev`）。要 `trimmed`/`total` 真值得用 `limit>0`。
 - **写**：一切走 `meta_merge`（add/del），按 `IGN_BATCH_BYTES=300000` 字节切批；stale 时用服务器
   ids adopt 后重放本批一次。`putAll` 只留给迁移路径。
 - **管理页取数**：`meta_query{kind,q,offset,limit}` 一块 96 行；`q` 用 `ign_norm`

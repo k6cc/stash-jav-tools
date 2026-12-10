@@ -892,11 +892,11 @@
     try { localStorage.setItem(TPDB_PER_PAGE_KEY, JSON.stringify({ v: v, at: Date.now() })); } catch (_) {}
   }
 
-  // 刷新入口调用：清掉学到的值，下一批重新探一次
-  function tpdbPerPageReset() {
-    _tpdbPerPage = null;
-    try { localStorage.removeItem(TPDB_PER_PAGE_KEY); } catch (_) {}
-  }
+  // 学到的值只按 TTL 过期（`tpdbPerPage()` 里 6h），没有「立即重探」的入口：
+  //   · 源放宽：TTL 到期后自然用回 100
+  //   · 源收紧：第一条 100 会 422，`tpdbGetPageRetry` 学到新值并当场重发
+  // 早先有个 `tpdbPerPageReset()` 给刷新按钮调，但它让「每次刷新白打一发 100→422」
+  // （2026-12-11 实测：一次刷新多付 4 个工作室的往返 ≈3.6s），已删。
 
   // 从 422 正文取上限：{"message":"The per page field must not be greater than 25"}
   function tpdbPerPageFromError(e) {
@@ -1028,7 +1028,29 @@
   // 这个源单独压到 ~1.1 条/秒：3.3 条/秒 + 4 条并发会被源站掐断（实测见文档 §11）
   boxGateSetGap(TPDB_GATE_KEY, TPDB_GATE_DELAY);
 
+  // 本轮刷新内的 path → Promise 备忘（2026-12-11 实测）：发现页六个模块会撞到同一条
+  // 查询 —— TPDB 没有热度榜，「最新」与「热门」都是
+  // `/scenes?per_page=25&page=1&orderBy=recently_created`；四个工作室的 page 1 / page 2
+  // 也会被「最新发布」和「工作室新发布」各跑一遍。实测一次刷新 10 个唯一 URL 发了 17 次，
+  // 多出来的 7 次全靠 gate 排队白等 900ms。
+  // 只做「同时在途」的合并不够：两个数据集是先后跑的，前一个跑完才轮到后一个。所以
+  // 成功的 Promise 在本轮内留着，由 `refreshAll` 开头统一清空。
+  // 失败的不留（删掉），让下一个调用方能真正重试一次。
+  // 重试路径（isRetry / 带 _ctx）不读备忘，免得把一次失败传染给别的调用方。
+  var _tpdbMemo = {};
+  function tpdbMemoReset() { _tpdbMemo = {}; }
+
   function tpdbGet(box, path, timeoutMs, isRetry, _ctx) {
+    if (isRetry || _ctx) return tpdbGetRaw(box, path, timeoutMs, isRetry, _ctx);
+    var hit = _tpdbMemo[path];
+    if (hit) return hit;
+    var p = tpdbGetRaw(box, path, timeoutMs, isRetry, _ctx);
+    _tpdbMemo[path] = p;
+    p.catch(function () { if (_tpdbMemo[path] === p) delete _tpdbMemo[path]; });
+    return p;
+  }
+
+  function tpdbGetRaw(box, path, timeoutMs, isRetry, _ctx) {
     var ctx = _ctx || {
       attempt: 0,
       deadline: Date.now() + BOX_RETRY_BUDGET,
@@ -13566,9 +13588,10 @@
     TPDB_MAX_PAGES_BATCH: TPDB_MAX_PAGES_BATCH,
     // 单批演员数：TPDB 用 400（数字 id，URL ~8KB）；GQL 源仍走 PERFORMER_BATCH
     TPDB_PERF_BATCH: TPDB_PERF_BATCH,
-    // per_page 上限自学习（2026-12-09）：手动刷新时清掉学到的值，逼下一次查询重探
+    // per_page 上限自学习（2026-12-09）：学到的值只按 6h TTL 过期，没有「立即重探」入口
     tpdbPerPage: tpdbPerPage,
-    tpdbPerPageReset: tpdbPerPageReset,
+    // 本轮刷新内的 path 备忘（2026-12-11），refreshAll 开头清
+    tpdbMemoReset: tpdbMemoReset,
     // 演员解析进度（2026-12-11）：{busy, done}，只给「排队中 vs 源没响应」分口径用
     tpdbProgress: tpdbProgress,
     boxRateLimiter: _boxRateLimiter,

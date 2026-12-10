@@ -2210,6 +2210,8 @@
   // 本地 memo（linked/owned/收藏工作室）一并失效——会话内收藏了新工作室、
   // 或库变动后点刷新，工作室模块才不会继续读到旧 memo（空收藏）。
   function refreshAll() {
+    // 新一轮 = 新的 TPDB 请求备忘：上一轮的 URL 结果不能带过来（窗口/关注可能已变）
+    try { if (SSD.tpdbMemoReset) SSD.tpdbMemoReset(); } catch (_) {}
     // 先丢配置缓存：用户点了刷新就是要按当前插件设置重来（改了回看窗口 /
     // 默认源 / 加了新 box 之后，不该读到 30s 内的旧配置）。
     try { if (SSD.clearConfigCache) SSD.clearConfigCache(); } catch (_) {}
@@ -9388,8 +9390,10 @@
     var now = Date.now();
     if (now - (_dp.lastRefreshAt || 0) < 2000) return;
     _dp.lastRefreshAt = now;
-    // 手动刷新 = 重新探一次 TPDB 场景端点的 per_page 上限（源站可能已放宽或再收紧）
-    if (SSD.tpdbPerPageReset) SSD.tpdbPerPageReset();
+    // 不再在刷新时清 TPDB 的 per_page（2026-12-11 实测）：每清一次，本轮第一批请求
+    // 就得用 100 白打一发 422 再学回 25 —— 一次刷新白付 4 个站点的往返（约 3.6s）。
+    // 上限变化的覆盖靠两条：`tpdbPerPage()` 自带 6h TTL 会自然重探（源放宽）；
+    // 源再收紧时第一条 100 照样 422，`tpdbGetPageRetry` 学到新值并当场重发（自愈）。
     // 刷新按钮在页头、每个视图都在，语义是「重拉整页」：四族主数据集一起重取
     // （refreshAll 会清掉这个源的全部缓存，只重取当前视图会让切过去时全变冷），
     // 但只重画当前视图；当前视图自己的次级榜单（累计热度）附在四族后面一起取。

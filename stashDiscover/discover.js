@@ -45,7 +45,12 @@
   var PERFORMER_BATCH = 100;      // §4.1 演员分批
   var BATCH_CONCURRENCY = 3;      // binge 实测：3 宽并发对源友好且冷加载快
   var BOX_PAGE_SIZE = 1000;       // 实测源不封顶 per_page；count 制终止兼容偷降源的盒
-  var BOX_MAX_PAGES = 50;
+  // 翻页硬上限：只兜「源忽略 page / count 不可信」的死循环，正常靠 count 就停。
+  // 2026-12-11 实测压到 20（原 50 是拍大数）：stashdb 与 javstash 都认 per_page=1000
+  // （stashdb 119 条一页返回、javstash 1000 条一页返回），100 位高活演员 90 天窗
+  // 才 974 条 = 1 页；就算源偷偷把 per_page 压到 100，20 页也有 2000 条，
+  // 仍是上述实测最坏值的 2 倍。TPDB 走自己的 TPDB_MAX_PAGES_BATCH=6，碰不到这里。
+  var BOX_MAX_PAGES = 20;
   // §5 热门榜取头部 100 条（源端单页上限），仍只发 page:1、不翻页 —— 提升只加
   // 单次 payload，请求次数不变。实测 30→100：javstash 2.91s→2.93s / 58→195KB，
   // stashdb 1.86s→2.47s / 130→411KB；slim 后缓存约 117K 字符，占单键预算 3.2%。

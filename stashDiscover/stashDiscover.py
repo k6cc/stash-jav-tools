@@ -496,7 +496,7 @@ def do_meta_merge(stash, zh=True):
                 del perfs[key]
                 deleted += 1
 
-    # 条数口径：场景 / 演员各自 10000，超了淘汰 at 最旧的
+    # 条数口径：场景 / 演员各自 3000（1 万只在工作区试过、从未发版），超了淘汰 at 最旧的
     dropped = 0
     for bag in (scenes, perfs):
         over = len(bag) - IGNORE_MAX_PER_KIND

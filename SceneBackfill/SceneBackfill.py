@@ -35,7 +35,7 @@ if hasattr(sys.stdin, "reconfigure"):
 
 PLUGIN_ID = "SceneBackfill"
 DEFAULT_CATEGORY = "SceneBackfill"   # qB 分类的出厂值；设置里可改
-PLUGIN_VERSION = "1.3.0"
+PLUGIN_VERSION = "1.3.1"
 VIDEO_EXT = (".mp4", ".mkv", ".wmv", ".avi", ".ts", ".m2ts", ".mov", ".flv", ".m4v")
 # Video containers plus disc images: the format rule is release-level, so ISO
 # has to be visible to it even though it is never selected as a video file.
@@ -250,10 +250,13 @@ def purge_stashbox_fields(st):
 # `search` belongs here because the query gate is only useful across process
 # runs: the page searches one scene per request, so a counter that dies with
 # the request never reaches searchPerHour.
-OWN_SCENES = ("scenes", "content", "daemon", "lastCapture", "pipeline",
+OWN_SCENES = ("scenes", "content", "lastCapture", "pipeline",
               "search")
 OWN_CONTROL = ("control",)
 OWN_RULES = ("rules",)
+# `daemon` 故意不在 OWN_SCENES 里（K55）：它是心跳，慢 op（progress 会连着查 qB）
+# 拿着开跑前的整份快照，几秒后再落盘，就把 worker 刚写的心跳盖回旧值——实测
+# 心跳在 3 秒内被改回上一轮的数字，界面据此判活会判错。只允许 patch_daemon 写。
 
 
 def save_state(ctx, st, own=OWN_SCENES):
@@ -282,6 +285,22 @@ def save_state(ctx, st, own=OWN_SCENES):
             if attempt == 5 or getattr(e, "winerror", 0) not in (5, 32):
                 raise
             time.sleep(0.05 * (attempt + 1))
+
+
+def patch_daemon(ctx, upd=None, drop=()):
+    """守护心跳/标记的唯一写入口：读磁盘最新的一份，只改 `daemon` 这一块。
+
+    别用整份 save_state 写心跳（daemon 已从 OWN_SCENES 摘掉）：慢 op 拿着开跑前
+    的快照落盘时，会把 worker 刚写的心跳盖回旧值，界面据此判活就会判错。
+    """
+    st = load_state(ctx)
+    d = st.get("daemon") or {}
+    for k in drop:
+        d.pop(k, None)
+    d.update(upd or {})
+    st["daemon"] = d
+    save_state(ctx, st, own=("daemon",))
+    return d
 
 
 # ─── 运行锁 ──────────────────────────────────────────────────────────────
@@ -440,7 +459,7 @@ def set_control(st, args):
     return cur
 
 
-def daemon_status(st):
+def daemon_status(st, ctx=None):
     d = st.get("daemon") or {}
     last = int(d.get("lastTick") or 0)
     pid = int(d.get("pid") or 0)
@@ -448,14 +467,25 @@ def daemon_status(st):
     # A heartbeat alone is not proof of life: a manual `tick` also stamps one.
     # The worker clears its pid on the way out, so a stale heartbeat plus a
     # pid that is still set means it was killed rather than stopped.
+    stopping = bool(d.get("stopping"))
+    if not stopping and ctx is not None:
+        # K54：state 里的 stopping 会被整份回写盖掉（worker 一轮 tick 里带着更早
+        # 的快照存盘），停止信号必须另有落点，否则点停止会被吞掉。
+        stopping = get_stop(ctx)
+    alive = bool(pid and last) and (now - last) < DAEMON_STALE
+    if alive and ctx is not None and daemon_lock_free(ctx):
+        # K55：心跳还新、守护锁却空着 = 那份 worker 已经没了（退出清理没跑完 /
+        # 被系统杀掉）。原来要等满 300 秒 STALE 窗口，界面上那颗绿按钮会一直
+        # 装作还在跑，点停止也没处停。锁是非阻塞试抢，代价可忽略。
+        alive = False
     return {
-        "alive": bool(pid and last) and (now - last) < DAEMON_STALE,
+        "alive": alive,
         "pid": pid,
         "lastTick": last,
         "ago": (now - last) if last else -1,
         "startedAt": int(d.get("startedAt") or 0),
         "lastAction": d.get("lastAction") or "",
-        "stopping": bool(d.get("stopping")),
+        "stopping": stopping,
     }
 
 
@@ -477,6 +507,29 @@ def set_want(ctx, on):
     try:
         os.makedirs(data_dir(ctx), exist_ok=True)
         with open(want_file(ctx), "w", encoding="utf-8") as f:
+            f.write("1" if on else "0")
+    except OSError:
+        pass
+
+
+# 「现在要不要停」同理，也走小文件（K54）：state 里的 stopping 会被 worker 一轮
+# tick 里那份更早的快照盖掉，实测点停止后 worker 还在跑、界面又变回「守护中」。
+def stop_file(ctx):
+    return os.path.join(data_dir(ctx), "daemon.stop")
+
+
+def get_stop(ctx):
+    try:
+        with open(stop_file(ctx), encoding="utf-8") as f:
+            return f.read().strip() == "1"
+    except OSError:
+        return False
+
+
+def set_stop(ctx, on):
+    try:
+        os.makedirs(data_dir(ctx), exist_ok=True)
+        with open(stop_file(ctx), "w", encoding="utf-8") as f:
             f.write("1" if on else "0")
     except OSError:
         pass
@@ -524,7 +577,7 @@ def do_control(ctx):
     limit = get_control(st)["maxTotalGB"] * 1024 ** 3
     return {
         "control": get_control(st),
-        "daemon": daemon_status(st),
+        "daemon": daemon_status(st, ctx),
         "gate": {"used": used, "limit": limit, "open": gate(st)[0],
                  "reason": gate(st)[1]},
         "search": search_status(st),
@@ -4403,7 +4456,7 @@ def run_prefetch_jobs(ctx, st, left=None):
 def _ensure_worker(ctx):
     """手动操作需要后台帮忙时，临时把守护拉起来；已经活着就复用。"""
     st = load_state(ctx)
-    if daemon_status(st)["alive"]:
+    if daemon_status(st, ctx)["alive"]:
         return int((st.get("daemon") or {}).get("pid") or 0)
     try:
         return start_worker(ctx, st, want=False)
@@ -4870,7 +4923,7 @@ def do_progress(ctx):
     return {
         "torrents": rows,
         "conn": {"ok": not err, "error": err, "qbVersion": ver},
-        "daemon": daemon_status(st),
+        "daemon": daemon_status(st, ctx),
         "control": get_control(st),
         "pipeline": pipe,
     }
@@ -5616,14 +5669,14 @@ def do_tick(ctx):
     idle = not any((ctrl["autoSearch"], ctrl["autoPush"], ctrl["autoImport"])) and not busy_prefetch
     if idle:
         return {"ok": True, "idle": True, "actions": [],
-                "daemon": daemon_status(st), "control": ctrl}
-    if src != "worker" and daemon_status(st)["alive"]:
+                "daemon": daemon_status(st, ctx), "control": ctrl}
+    if src != "worker" and daemon_status(st, ctx)["alive"]:
         return {"ok": True, "skipped": "daemon", "actions": [],
-                "daemon": daemon_status(st), "control": ctrl}
+                "daemon": daemon_status(st, ctx), "control": ctrl}
     lock = RunLock(run_lock_path(ctx))
     if not lock.acquire():
         return {"ok": True, "skipped": "busy", "actions": [],
-                "daemon": daemon_status(st), "control": ctrl}
+                "daemon": daemon_status(st, ctx), "control": ctrl}
     try:
         return run_tick(ctx, st, ctrl, src)
     finally:
@@ -5805,14 +5858,13 @@ def run_tick(ctx, st, ctrl, src):
                     break
             save_state(ctx, st)
 
-    if src == "worker":
-        d = st.setdefault("daemon", {})
-        d["lastTick"] = int(time.time())
-        # One action, not the whole round: the settings line is one short row
-        # and a list of every step just gets truncated mid-word.
-        d["lastAction"] = (actions[-1] if actions else "")[:120]
     save_state(ctx, st)
-    return {"ok": True, "actions": actions, "daemon": daemon_status(st),
+    if src == "worker":
+        # 心跳与「最后一步」单独写，别混进上面那次整份落盘（K55）
+        patch_daemon(ctx, {"lastTick": int(time.time()),
+                           "lastAction": (actions[-1] if actions else "")[:120]})
+    return {"ok": True, "actions": actions,
+            "daemon": daemon_status(load_state(ctx), ctx),
             "control": ctrl}
 
 
@@ -6049,18 +6101,13 @@ def start_worker(ctx, st, want=True):
         kwargs["start_new_session"] = True
     proc = subprocess.Popen([sys.executable, script, json.dumps(conn)], **kwargs)
     started = int(time.time())
-    d = st.setdefault("daemon", {})
-    d["pid"] = proc.pid
-    d["startedAt"] = started
-    # `stopping` is deliberately left alone: the outgoing worker only sees it
-    # while its own pid is still in state, and it clears the block on exit.
-    # Backdated so only a heartbeat written by the worker itself can pass the
-    # check below.
-    d["lastTick"] = started - 5
-    d["lastAction"] = "starting"
+    # `stopping` 故意不动：出门的那份只在 pid 还是它自己时才看得见这个标记，
+    # 它退出时自己会清。lastTick 故意往回写 5 秒，只有 worker 自己写的心跳能通过
+    # 上面那段「起来了没」的判定。
     if want:
         set_want(ctx, True)
-    save_state(ctx, st)
+    patch_daemon(ctx, {"pid": proc.pid, "startedAt": started,
+                       "lastTick": started - 5, "lastAction": "starting"})
 
     # A detached child that dies at once (missing module, dead API key) would
     # otherwise look alive to the UI for a full stale window.
@@ -6075,9 +6122,14 @@ def start_worker(ctx, st, want=True):
             # worker that is not there until the stale window expires. want is
             # cleared too, otherwise every page load would retry a start that
             # already failed.
+            # K54：只有记录还写着我们自己才清空。抢锁失败的那份 child 退得很快，
+            # 而外面本来健康的那份 worker 的 pid 就被这一句抹成 0 过——它还在跑，
+            # 界面上却变成「没开」，之后谁都停不掉它。
             fd = load_state(ctx)
-            fd["daemon"] = {"pid": 0, "lastTick": 0, "stoppedAt": int(time.time())}
-            save_state(ctx, fd)
+            cur = fd.get("daemon") or {}
+            if int(cur.get("pid") or 0) == proc.pid:
+                fd["daemon"] = {"pid": 0, "lastTick": 0, "stoppedAt": int(time.time())}
+                save_state(ctx, fd, own=("daemon",))
             set_want(ctx, False)
             raise RuntimeError(t_(ctx, "守护进程启动后立刻退出，见 worker.log",
                                   "worker exited right after start, see worker.log"))
@@ -6099,34 +6151,59 @@ def do_worker(ctx):
     st = load_state(ctx)
     action = str(ctx.arg("action", "status") or "status").strip().lower()
     if action == "start":
-        stt = daemon_status(st)
+        stt = daemon_status(st, ctx)
         if stt["alive"]:
             # Starting a second copy just loses the lock race, so say what is
             # actually happening instead of reporting a failure.
             return {"ok": True, "daemon": stt,
                     "note": "stopping" if stt["stopping"] else "already running"}
+        # 没有在跑的东西却留着 stopping（上一版 stop 留下的，或 stop 时守护其实已经
+        # 退了）：worker 循环顶部拿它当退出信号，新起的这份会一起步就 break，看着像
+        # 「点了启动没反应」。开新一份之前先清掉。
+        patch_daemon(ctx, drop=("stopping",))
+        set_stop(ctx, False)
+        if not daemon_lock_free(ctx):
+            # 锁还被拿着 = 外面确实有一份 worker，只是它的 pid 记录被某个抢锁失败
+            # 的副本清掉了。别再起一份（起来也是抢锁失败直接退），如实说在跑。
+            return {"ok": True, "daemon": stt, "note": "already running"}
         pid = start_worker(ctx, st)
-        return {"ok": True, "daemon": daemon_status(st), "pid": pid}
+        return {"ok": True, "daemon": daemon_status(st, ctx), "pid": pid}
     if action == "auto":
         # 只有「上次是开着的」才拉起来：用户手动停的、空闲自退的都不算。
-        stt = daemon_status(st)
+        stt = daemon_status(st, ctx)
         if stt["alive"]:
+            if stt["stopping"]:
+                # K54：正在停的守护不能再记账。stop 之后到 worker 真正退出之间
+                # （可能是一整轮 tick，一次搜索二三十秒）alive 仍是 True，页面
+                # 这时候加载就会把 want 写回 1，守护退出后下次开页面又复活，
+                # 手动停等于没停。
+                return {"ok": True, "daemon": stt, "revived": False}
             if not get_want(ctx):
                 set_want(ctx, True)   # 老版本起的守护没有这个标记，正在跑就先记账
             return {"ok": True, "daemon": stt, "revived": False}
         if not get_want(ctx) or stt["stopping"] or not daemon_lock_free(ctx):
             return {"ok": True, "daemon": stt, "revived": False}
         pid = start_worker(ctx, st)
-        return {"ok": True, "daemon": daemon_status(st), "pid": pid, "revived": True}
+        return {"ok": True, "daemon": daemon_status(st, ctx), "pid": pid, "revived": True}
     if action == "stop":
-        d = st.setdefault("daemon", {})
-        d["stopping"] = True
+        if not daemon_status(st, ctx)["alive"]:
+            if daemon_lock_free(ctx):
+                # 本来就没在跑（按钮状态过期了）：只记账「不想跑」，不要留 stopping
+                # 标记，否则下一次启动的 worker 会在循环顶部读到它、一起步就退出。
+                set_stop(ctx, False)
+                set_want(ctx, False)
+                patch_daemon(ctx, drop=("stopping",))
+                return {"ok": True, "daemon": daemon_status(load_state(ctx), ctx),
+                        "note": "not running"}
+            # 心跳/pid 记录坏了但锁还被拿着 = 外面真有一份 worker。它的退出判定认
+            # 「pid 为 0 或自己的 pid」，所以照常写 stopping 就能让它下一轮退出
+            # （K54：否则这份看不见的 worker 从界面上再也停不掉）。
+        set_stop(ctx, True)
         set_want(ctx, False)
-        # Leaving the heartbeat alone lets the UI say "stopping" instead of
-        # flipping to "stopped" while the worker is still finishing a tick.
-        save_state(ctx, st)
-        return {"ok": True, "daemon": daemon_status(st)}
-    return {"ok": True, "daemon": daemon_status(st), "control": get_control(st)}
+        # 心跳不动：让界面先显示「正在停止」，而不是 worker 还在收尾时就翻成「已停」。
+        patch_daemon(ctx, {"stopping": True})
+        return {"ok": True, "daemon": daemon_status(load_state(ctx), ctx), "stopping": True}
+    return {"ok": True, "daemon": daemon_status(st, ctx), "control": get_control(st)}
 
 
 # ─── 入口 ────────────────────────────────────────────────────────────────
@@ -6497,11 +6574,10 @@ def run_tick_whisparr(ctx, st, ctrl, src):
             save_state(ctx, st)
 
     if src == "worker":
-        d = st.setdefault("daemon", {})
-        d["lastTick"] = int(time.time())
-        d["lastAction"] = (actions[-1] if actions else "")[:120]
-    save_state(ctx, st)
-    return {"ok": True, "actions": actions, "daemon": daemon_status(st),
+        patch_daemon(ctx, {"lastTick": int(time.time()),
+                           "lastAction": (actions[-1] if actions else "")[:120]})
+    return {"ok": True, "actions": actions,
+            "daemon": daemon_status(load_state(ctx), ctx),
             "control": ctrl}
 
 

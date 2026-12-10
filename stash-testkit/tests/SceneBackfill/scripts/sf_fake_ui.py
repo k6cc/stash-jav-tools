@@ -109,7 +109,7 @@ PRELUDE = r"""
     },
     bar: function () {
       return Array.prototype.map.call(document.querySelectorAll('.sb-listbar .sb-btn'), function (b) {
-        return { t: (b.innerText || '').trim(), off: !!b.disabled, danger: b.classList.contains('is-danger') };
+        return { t: (b.innerText || '').trim(), off: !!b.disabled, warn: b.classList.contains('is-warn') || b.classList.contains('hv-warn') };
       });
     },
     sel: function () {
@@ -120,7 +120,7 @@ PRELUDE = r"""
           return {
             t: (b.innerText || '').trim(), off: !!b.disabled,
             soft: b.classList.contains('is-off'),
-            danger: b.classList.contains('is-danger')
+            warn: b.classList.contains('is-warn') || b.classList.contains('hv-warn')
           };
         })
       };
@@ -446,7 +446,7 @@ def main(argv):
         dv.wait("!!document.querySelector('.sb-selbar')", 8)
         sel = dv.ev("__sfp.sel()")
         check("已关联多选默认动作",
-              labels(sel["acts"]) == ["删除记录"] and sel["acts"][0]["danger"],
+              labels(sel["acts"]) == ["删除记录"] and sel["acts"][0]["warn"],
               "n=%r acts=%r" % (sel["n"], sel["acts"]))
         # 0 选中时用 is-off 置灰（和其它动作同一个口径，不是 disabled 属性）
         check("已关联多选 0 选中时置灰", sel["acts"][0]["soft"], repr(sel["acts"][0]))
@@ -461,8 +461,14 @@ def main(argv):
         sel = dv.ev("__sfp.sel()")
         check("下载中多选动作集", labels(sel["acts"]) == ["继续", "暂停", "移除"],
               repr(labels(sel["acts"])))
-        check("下载中「移除」不是危险色",
-              not [a for a in sel["acts"] if a["t"] == "移除" and a["danger"]],
+        # K53 第二轮：多选条「移除」改成警告红，跟卡片上那颗图标按钮统一
+        # （旧口径是中性，两处打架；用户 2026-12-10 定了统一到红）
+        check("下载中「移除」是警告色",
+              [a for a in sel["acts"] if a["t"] == "移除" and a["warn"]],
+              repr(sel["acts"]))
+        # 暂停 = 危险（黄），不进 warn 桶；这里顺带钉住「别把黄也当红」
+        check("下载中「暂停」不是警告红",
+              not [a for a in sel["acts"] if a["t"] == "暂停" and a["warn"]],
               repr(sel["acts"]))
         dv.shot(os.path.join(shots_dir, "fake-down-sel.png"))
         dv.ev("__sfp.exitSel()")
@@ -474,7 +480,9 @@ def main(argv):
         bar = dv.ev("__sfp.bar()")
         lost_btn = [b for b in bar if b["t"] == "移除任务丢失"]
         check("移除任务丢失有且可用", len(lost_btn) == 1 and not lost_btn[0]["off"], repr(bar))
-        check("移除任务丢失是中性色", lost_btn and not lost_btn[0]["danger"], repr(lost_btn))
+        # K54：工具条这三颗也要按语义表上色（之前全是中性）；「移除任务丢失」
+        # 与「移除」同档 = 警告红
+        check("移除任务丢失是警告色", lost_btn and lost_btn[0]["warn"], repr(lost_btn))
 
         dv.ev("__sfp.tab(0)")
         dv.wait("__sfp.items() > 0", 10)

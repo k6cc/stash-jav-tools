@@ -6,8 +6,10 @@
       渲染的颜色后写到 html 行内样式。只在 :root 生产，元素上别再声明，
       否则换主题后那一块停在旧值；
    3) 文字与描边的明暗两套值在 :root 用 light-dark() 兜底，跟着根元素
-      color-scheme 走。
-   35 个颜色令牌全在 :root；`--sb-stick-top` 是布局量，由 JS 写在 html 上。
+      color-scheme 走；其中 `--sb-tx-strong`（标题级文字：卡片 / 列表标题、
+      最佳种子标题）不靠这两套字面值，由 JS 从**采样到的主题正文色**派生 ——
+      主题正文比两套固定值亮的页面（Stash 默认 #f5f8fa）以前会让标题发灰。
+   36 个颜色令牌全在 :root；`--sb-stick-top` 是布局量，由 JS 写在 html 上。
    组件只引用令牌，唯一的字面色值是压在封面图上的两处字色（见 .sb-shot-code），
    那是看图不是看主题，跟着主题变反而会糊。
 
@@ -24,6 +26,8 @@
   --sb-sink: light-dark(rgba(0, 0, 0, .055), rgba(0, 0, 0, .26));
   --sb-hover: light-dark(rgba(0, 0, 0, .05), rgba(255, 255, 255, .08));
   --sb-tx: light-dark(#45433e, #c9c7c0);
+  /* 标题级文字：比正文亮一档（这行只是首帧兜底，采样一跑就换成主题正文 + 一档） */
+  --sb-tx-strong: light-dark(#131110, #f6f4ed);
   --sb-hi: light-dark(#100f0f, #eceae1);
   --sb-tx2: light-dark(#78766f, #97958d);
   --sb-tx3: light-dark(#a3a199, #6d6b63);
@@ -181,6 +185,11 @@
 .sb-tab.is-on .sb-count.is-bad { color: var(--sb-re); background: rgba(var(--sb-re-rgb), .18); }
 /* 失败时徽章里装的是三角图标（数字让位），尺寸跟十号字对齐 */
 .sb-count .sb-ico { width: 11px; height: 11px; display: block; }
+/* 徽章里的图标一律继承徽章自己的颜色（K55）：`.sb-tab.is-on .sb-ico` 会把 tab 里所有
+   图标染成该 tab 的色相，下载 tab 的 `--c` 是青，红三角选中时会变成「像确定色」。
+   失败三角必须始终红，绿的 +N 也必须始终绿。 */
+.sb-tab .sb-count .sb-ico,
+.sb-tab.is-on .sb-count .sb-ico { color: inherit; opacity: 1; }
 
 /* ── 统计卡（同时是筛选器）─────────────────────────────── */
 .sb-stats {
@@ -204,7 +213,7 @@
   display: inline-flex; align-items: center; gap: 4px; color: var(--sb-re);
 }
 .sb-stat-warn { display: inline-flex; color: var(--sb-re); }
-.sb-stat-warn.is-slow { color: var(--sb-or); }
+.sb-stat-warn.is-slow { color: var(--sb-ye); }
 .sb-stat-warns .sb-ico { width: 13px; height: 13px; }
 .sb-stat:hover { border-color: rgba(var(--cr, 127, 127, 127), .55); }
 .sb-stat:disabled { cursor: default; opacity: .72; }
@@ -357,7 +366,32 @@
 .sb-icb:disabled { opacity: .45; cursor: default; }
 .sb-icb.is-acc { color: var(--sb-on); background: var(--sb-or); border-color: transparent; }
 .sb-icb.is-acc:hover:not(:disabled) { background: var(--sb-or-d); border-color: transparent; }
-.sb-icb.is-danger:hover:not(:disabled) { color: var(--sb-re); border-color: rgba(var(--sb-re-rgb), .5); }
+/* 关键信息（实底绿）：右上角那颗守护按钮的「运行中」态（K55，用户口径）。
+   绿没有 `-d` 暗档令牌，悬停用 brightness 压一档，与 `is-risk` 那次同一个处理。 */
+.sb-icb.is-ok { color: var(--sb-gr-on); background: var(--sb-gr); border-color: transparent; }
+.sb-icb.is-ok:hover:not(:disabled) { background: var(--sb-gr); filter: brightness(.92); }
+/* 停机中（K54）：点过停止、worker 还在跑完这一轮 tick。灰底描边 + 时钟图标，
+   跟「运行中」的实底橙明显不是一回事，也和「已停」的空心 play 区分开。 */
+.sb-icb.sb-icb--stopping {
+  color: var(--sb-tx2); background: var(--sb-well); border-color: var(--sb-line);
+  opacity: 1; cursor: default;
+}
+/* ── 按钮颜色语义（K53 定稿，用户 2026-12-10）──────────────
+   四种语义：警告 = 红(--sb-re)、危险 = 黄(--sb-ye)、动作 = 强调(--sb-or)、
+   关键信息 = 绿(--sb-gr)。
+   两套命名，别混：
+     `is-*`  = 常驻色（静止就上色，例如「删除记录」的常驻红字、`.is-acc` 的实底橙）
+     `hv-*`  = 只在 :hover 上色（图标按钮的通行做法，静止仍是中性灰）
+   现在落位：继续/恢复 = hv-acc、暂停 = hv-risk（弹窗那颗是常驻黄描边 is-risk）、
+   搁置/移除/移除任务 = hv-warn、多选条与卡片同口径、工具条的 toggle 关闭态也给
+   hv-acc（悬停＝「将要变成实心橙」的预告）、详情与重试保持中性。
+   右上角守护按钮：已停 = hv-acc（悬停橙）、运行中 = 常驻实底绿 is-ok（关键信息）、
+   停机中 = sb-icb--stopping 灰（K55）；「无进度」心跳 = 常驻黄。
+   封面上的徽章不在这套里——它的底是固定深色遮罩，字色用固定亮色板（见 .sb-shot）。
+   `关键信息 = 绿` 目前没有按钮消费，别为此新造令牌。 */
+.sb-icb.hv-acc:hover:not(:disabled) { color: var(--sb-or); border-color: rgba(var(--sb-or-rgb), .5); }
+.sb-icb.hv-warn:hover:not(:disabled) { color: var(--sb-re); border-color: rgba(var(--sb-re-rgb), .5); }
+.sb-icb.hv-risk:hover:not(:disabled) { color: var(--sb-ye); border-color: rgba(var(--sb-ye-rgb), .5); }
 .sb-ico { width: 14px; height: 14px; flex-shrink: 0; display: inline-block; }
 /* 实心自带 viewBox 的图标（扫帚）：比描边图小一号，跟 14px 的垃圾桶摆一起不抢眼 */
 .sb-ico--solid { width: 15px; height: 15px; }
@@ -484,8 +518,21 @@
   border-color: rgba(255, 255, 255, .22);
   text-shadow: 0 1px 2px rgba(0, 0, 0, .8);
 }
-/* 灰档（待搜索 / 搁置）：灰字、不加粗，亮度跟卡片标题一致；图标跟着文字走 */
-.sb-shot .sb-pill.is-h-tx2, .sb-shot .sb-pill.is-h-tx3 { color: var(--sb-tx); font-weight: 400; }
+/* 灰档（待搜索 / 搁置）：灰字、不加粗；图标跟着文字走。
+   字色**不能跟主题**：这枚徽章的底是固定深色遮罩（见上面 .sb-shot .sb-pill，
+   rgba(0,0,0,.7) 压在封面上），亮主题的 --sb-tx(#45433e) 落在 #4d4d4d 上只有
+   1.1:1，等于看不见。跟 .sb-shot-code 一个道理：这是看图，不是看主题的面。
+   #d8d5cc 取暗档 tx 与 hi 之间，对遮罩最坏情况（压在纯白封面上 #4d4d4d）= 5.7:1。 */
+.sb-shot .sb-pill.is-h-tx2, .sb-shot .sb-pill.is-h-tx3 { color: #d8d5cc; font-weight: 400; }
+/* 六种色相同理：遮罩恒为深色，所以照暗档（scenebackfill.js 的 HUES[*][0]）取亮色，
+   否则亮主题的深红深黄落在遮罩上一样糊。只覆盖 --c，边框/底色仍按 --cr。 */
+.sb-shot .sb-pill.is-h-re { --c: #e8705f; }
+.sb-shot .sb-pill.is-h-ye { --c: #dfb431; }
+.sb-shot .sb-pill.is-h-cy { --c: #5abdac; }
+.sb-shot .sb-pill.is-h-bl { --c: #66a0c8; }
+.sb-shot .sb-pill.is-h-gr { --c: #a9ba5a; }
+.sb-shot .sb-pill.is-h-pu { --c: #a699d0; }
+.sb-shot .sb-pill.is-h-ma { --c: #e47da8; }
 .sb-shot .sb-pill .sb-ico { width: 11px; height: 11px; }
 .sb-shot-prog {
   position: absolute; left: 0; right: 0; bottom: 0; height: 4px;
@@ -545,7 +592,7 @@
   padding: 9px 11px 4px; flex: 1 1 auto; min-width: 0;
 }
 .sb-tile-title {
-  font-size: 13px; line-height: 1.35; color: var(--sb-tx);
+  font-size: 13px; line-height: 1.35; color: var(--sb-tx-strong);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -633,7 +680,7 @@
 .sb-row-main { grid-area: main; min-width: 0; }
 /* 列表行标题/副标题与卡片模式同一套字体：13px/1.35 常规字重、11.5px 次级色 */
 .sb-row-title {
-  font-size: 13px; font-weight: 400; line-height: 1.35; color: var(--sb-tx); cursor: pointer;
+  font-size: 13px; font-weight: 400; line-height: 1.35; color: var(--sb-tx-strong); cursor: pointer;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .sb-row-title:hover { color: var(--sb-or); }
@@ -778,10 +825,38 @@
   border-color: var(--sb-line); font-weight: 500;
 }
 .sb-btn-ghost:hover:not(:disabled) { background: var(--sb-hover); color: var(--sb-hi); filter: none; }
-/* 「删除」类：真删记录（场景文件本身还在），红字红边提示不可逆 */
-.sb-btn.is-danger { color: var(--sb-re); border-color: rgba(var(--sb-re-rgb), .45); }
-.sb-btn.is-danger:hover:not(:disabled) {
+/* 常驻警告（红字红边 = 警告档）：真删记录（场景文件本身还在）用；
+   语义见上方「按钮颜色语义」，危险档（黄）留给 .is-risk，目前没有常驻黄字按钮 */
+.sb-btn.is-warn { color: var(--sb-re); border-color: rgba(var(--sb-re-rgb), .45); }
+.sb-btn.is-warn:hover:not(:disabled) {
   background: rgba(var(--sb-re-rgb), .14); color: var(--sb-re); filter: none;
+}
+/* 仅悬停警告（ghost 按钮）：静止是中性灰，指上去才亮红边红字——弹窗里的
+   「移除任务」「搁置」用这一档，跟卡片上的图标按钮同一个观感 */
+.sb-btn.hv-warn:hover:not(:disabled) {
+  background: rgba(var(--sb-re-rgb), .1); color: var(--sb-re);
+  border-color: rgba(var(--sb-re-rgb), .45); filter: none;
+}
+/* 仅悬停动作（ghost 按钮）：弹窗里的「恢复」——和卡片上的「继续」同一档 */
+.sb-btn.hv-acc:hover:not(:disabled) {
+  background: rgba(var(--sb-or-rgb), .1); color: var(--sb-or);
+  border-color: rgba(var(--sb-or-rgb), .45); filter: none;
+}
+/* 仅悬停危险（ghost 按钮）：多选条上的「暂停」——黄字黄边 */
+.sb-btn.hv-risk:hover:not(:disabled) {
+  background: rgba(var(--sb-ye-rgb), .1); color: var(--sb-ye);
+  border-color: rgba(var(--sb-ye-rgb), .45); filter: none;
+}
+/* 常驻危险（黄描边）：下载弹窗的「暂停」。按语义表「危险 = 黄」，上一版做的是实底黄，
+   实测中间调黄配 on 色不好看：亮主题白字只有 3.5:1，退而用近黑字又压在饱和黄上过硬。
+   用户三选一（深黄底白字 / 黄边黄字+主题底 / 换更亮的黄）后取第二条：静止黄边黄字、
+   悬停只加一层淡黄底，不填实、不再出现黑字，观感与全站 hv-risk 同一套。 */
+.sb-btn.is-risk {
+  background: transparent; color: var(--sb-ye); border-color: rgba(var(--sb-ye-rgb), .55);
+}
+.sb-btn.is-risk:hover:not(:disabled) {
+  background: rgba(var(--sb-ye-rgb), .14); color: var(--sb-ye);
+  border-color: rgba(var(--sb-ye-rgb), .75); filter: none;
 }
 .sb-btn-link {
   background: transparent; color: var(--sb-or);
@@ -827,7 +902,7 @@
 .sb-cand-main { flex: 1 1 auto; min-width: 0; }
 .sb-cand-title {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px; line-height: 1.4; color: var(--sb-tx);
+  font-size: 11.5px; line-height: 1.4; color: var(--sb-tx-strong);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .sb-cand-side { display: flex; align-items: center; gap: 6px; flex-shrink: 0; padding-top: 2px; }
@@ -1358,7 +1433,7 @@ select.sb-input option {
 }
 .sb-pick-name {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px; line-height: 1.45; color: var(--sb-tx);
+  font-size: 11.5px; line-height: 1.45; color: var(--sb-tx-strong);
   word-break: break-all;
 }
 .sb-pick-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }

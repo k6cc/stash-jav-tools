@@ -16,7 +16,7 @@
   window.__sbLoaded = true;
 
   var PLUGIN_ID = "SceneBackfill";
-  var PLUGIN_VERSION = "1.3.0";
+  var PLUGIN_VERSION = "1.3.1";
   var Api = window.PluginApi;
 
   // The nav entry and the page logo are the same magnet. Resolved lazily so a
@@ -542,6 +542,9 @@
         "--sb-opt-bg": dark ? "#1e1d1b" : "#fffdf7",
         "--sb-opt-fg": dark ? "#e6e4d9" : "#100f0f",
         "--sb-well": dark ? "#100809" : "#f4f2ea",
+        // 采样失败时保留的字面值：暗页面几乎白、亮页面几乎黑，与兜底的
+        // light-dark() 同值，首帧观感一致
+        "--sb-tx-strong": dark ? "#f6f4ed" : "#131110",
         "--sb-k": shadowK(dark),
       };
       var n0 = neutrals(dark);
@@ -626,12 +629,22 @@
 
         var h2 = hueTokens(dark, [surface, bg]);
         var n2 = neutrals(dark);
+        // 标题级文字（卡片标题 / 列表标题 / 最佳种子 / 弹窗里的最佳选择）：
+        // 在**采到的主题正文色**上再提一档。原来这四处用的是 neutrals() 里写死的
+        // #c9c7c0，遇到正文接近纯白的主题（Stash 默认就是 #f5f8fa）就明显发灰，
+        // 也就是「卡片标题雾蒙蒙」。取不到主题正文才退回中性 tx；提一档后再对
+        // [卡片面, 种子块] 拉够 7:1（标题档，比正文的 4.5 高一档）。fit 只朝白
+        // （暗）/ 朝黑（亮）单向抬，够对比就一步不动。
+        var strong = fit(
+          mix(txt || parse(n2["--sb-tx"]), parse(dark ? "#ffffff" : "#000000"), 0.18),
+          [surface, well], 7, dark);
         out = {
           "--sb-or": hex(acc), "--sb-or-rgb": triple(acc), "--sb-or-d": hex(accD),
           "--sb-on": hex(on),
           "--sb-gr": hex(gr), "--sb-gr-rgb": triple(gr), "--sb-gr-on": hex(onColour(gr)),
           "--sb-opt-bg": hex(optBg), "--sb-opt-fg": hex(optFg),
           "--sb-well": hex(well),
+          "--sb-tx-strong": hex(strong),
           "--sb-k": shadowK(dark),
         };
         Object.keys(h2).forEach(function (k) { out[k] = h2[k]; });
@@ -1795,6 +1808,7 @@
       op({ mode: "worker", action: alive ? "stop" : "start" }).then(function (d) {
         setCtrl(function (c) { return c ? Object.assign({}, c, { daemon: d.daemon }) : c; });
         if (d.note === "already running") toast(tc("守护已在运行", "Worker is already running"));
+        else if (d.note === "not running") toast(tc("守护已经停了", "Worker was already stopped"));
         else toast(alive ? tc("守护正在停止", "Stopping worker") : tc("守护已启动", "Worker started"));
       }).catch(function (e) { toast(String(e.message || e), true); })
         .then(function () { setBusy(""); });
@@ -2126,7 +2140,7 @@
 
     function selToggle() {
       return h("button", {
-        className: "sb-icb" + (selOn ? " is-acc" : ""),
+        className: "sb-icb" + (selOn ? " is-acc" : " hv-acc"),
         title: selOn ? tc("退出多选（Esc）", "Exit selection (Esc)") : tc("多选", "Select"),
         "aria-label": tc("多选", "Select"), "aria-pressed": selOn,
         onClick: function () {
@@ -2141,7 +2155,7 @@
 
     function refreshBtn() {
       return h("button", {
-        className: "sb-icb" + (refreshing ? " is-busy" : ""), disabled: refreshing,
+        className: "sb-icb" + (refreshing ? " is-busy" : "") + " hv-acc", disabled: refreshing,
         title: tc("刷新", "Refresh"), "aria-label": tc("刷新", "Refresh"),
         onClick: doRefresh,
       }, ico("refresh"));
@@ -2170,7 +2184,7 @@
           })),
         // 窄屏唯一的一枚「更多」：筛选项、视图、多选、刷新，加上当前 tab 的批量动作
         h("button", {
-          className: "sb-icb sb-tools-more" + (toolsOpen ? " is-acc" : ""),
+          className: "sb-icb sb-tools-more" + (toolsOpen ? " is-acc" : " hv-acc"),
           title: tc("更多工具", "More tools"), "aria-label": tc("更多工具", "More tools"),
           "aria-expanded": toolsOpen,
           onClick: function () { setToolsOpen(!toolsOpen); },
@@ -2201,7 +2215,7 @@
         });
         if (!allFound && !nonFound) {
           return [h("button", {
-            className: "sb-btn sb-btn-sm sb-btn-ghost" + dis(),
+            className: "sb-btn sb-btn-sm sb-btn-ghost hv-warn" + dis(),
             onClick: function () { runSel("ignore"); },
           }, ico("ban"), tc("搁置", "Park"))];
         }
@@ -2216,7 +2230,7 @@
             onClick: function () { runSel("search"); },
           }, ico("search"), tc("立即搜索", "Search")),
           h("button", {
-            className: "sb-btn sb-btn-sm sb-btn-ghost" + dis(),
+            className: "sb-btn sb-btn-sm sb-btn-ghost hv-warn" + dis(),
             onClick: function () { runSel("ignore"); },
           }, ico("ban"), tc("搁置", "Park")),
         ];
@@ -2228,13 +2242,15 @@
             onClick: function () { runSel("resume"); },
           }, ico("play"), tc("继续", "Resume")),
           isWsp() ? null : h("button", {
-            className: "sb-btn sb-btn-sm sb-btn-ghost" + dis(),
+            // 暂停 = 危险（黄）
+            className: "sb-btn sb-btn-sm sb-btn-ghost hv-risk" + dis(),
             onClick: function () { runSel("pause"); },
           }, ico("pause"), tc("暂停", "Pause")),
           h("button", {
-            // 移除 = 种子从下载器删掉、记录留在插件里（卡落到「搁置」），
-            // 跟条上那颗「移除任务丢失」同性质，所以是中性色，不是危险色
-            className: "sb-btn sb-btn-sm sb-btn-ghost" + dis(),
+            // 移除 = 种子从下载器删掉、记录留在插件里（卡落到「搁置」）。
+            // 卡片上那颗一直是红悬停（警告档），这里跟卡片统一：旧口径「中性」
+            // 是两处打架留下的，K53 第二轮改成红（2026-12-10 用户定）。
+            className: "sb-btn sb-btn-sm sb-btn-ghost hv-warn" + dis(),
             onClick: function () { runSel("remove"); },
           }, ico("trash"), tc("移除", "Remove")),
         ].filter(Boolean);
@@ -2248,7 +2264,7 @@
         // 都看不到待入库，默认摆「入库」会误导，那里只有「删除记录」一件事
         if (!rows.length) {
           return doneView() === "linked" ? [h("button", {
-            className: "sb-btn sb-btn-sm sb-btn-ghost is-danger" + dis(),
+            className: "sb-btn sb-btn-sm sb-btn-ghost is-warn" + dis(),
             onClick: function () { runSel("forget"); },
           }, ico("broom"), tc("删除记录", "Delete"))] : [h("button", {
             className: "sb-btn sb-btn-sm" + dis(),
@@ -2270,7 +2286,7 @@
             onClick: function () { runSel("clearfail"); },
           }, ico("trash"), tc("移除失败", "Remove failures")) : null,
           allImp ? h("button", {
-            className: "sb-btn sb-btn-sm sb-btn-ghost is-danger" + dis(),
+            className: "sb-btn sb-btn-sm sb-btn-ghost is-warn" + dis(),
             onClick: function () { runSel("forget"); },
           }, ico("broom"), tc("删除记录", "Delete")) : null,
         ].filter(Boolean);
@@ -2331,7 +2347,7 @@
           // 全选 / 取消全选合成一枚：图标自己就是状态（空盒 ↔ 勾选盒）。
           // 只选第一个未折叠的组——跨组全选会把动作打成混选，等于选完没得做。
           h("button", {
-            className: "sb-icb" + (allSel ? " is-acc" : ""), disabled: !SEL_ALL.length,
+            className: "sb-icb" + (allSel ? " is-acc" : " hv-acc"), disabled: !SEL_ALL.length,
             "aria-pressed": allSel,
             title: allSel ? tc("取消全选", "Deselect all")
               : tc("全选本组", "Select this group"),
@@ -2955,7 +2971,7 @@
               onClick: function () { doSearch(s.id); },
             }, isBusy ? tc("搜索中…", "Searching…") : tc("立即搜索", "Search")),
           iconBtn("ban", tc("搁置", "Park"), function () { doIgnore(s.id, false); },
-            "is-danger"),
+            "hv-warn"),
         ]);
     }
 
@@ -2974,7 +2990,7 @@
               function () { doPush(s.id, 0); }, "is-acc")
             : iconBtn("search", tc("立即搜索", "Search"), function () { doSearch(s.id); },
               isBusy ? "is-busy" : ""),
-          iconBtn("ban", tc("搁置", "Park"), function () { doIgnore(s.id, false); }, "is-danger"),
+          iconBtn("ban", tc("搁置", "Park"), function () { doIgnore(s.id, false); }, "hv-warn"),
         ],
       });
     }
@@ -3082,12 +3098,13 @@
         paused ? "play" : "pause",
         paused ? tc("继续", "Resume") : tc("暂停", "Pause"),
         function () { doTorrent(p, paused ? "resume" : "pause"); },
-        acting ? "is-busy" : ""));
+        // 继续 = 动作（橙）；暂停 = 危险（黄）。语义表见 CSS「按钮颜色语义」
+        (paused ? "hv-acc" : "hv-risk") + (acting ? " is-busy" : "")));
       if (!isWsp() && dlRetryable(p)) foot.push(iconBtn("refresh",
         tc("重试", "Retry"), function () { doTorrent(p, "retry"); },
         acting ? "is-busy" : ""));
       foot.push(iconBtn("trash", tc("移除", "Remove"),
-        function () { doTorrent(p, "remove"); }, "is-danger"));
+        function () { doTorrent(p, "remove"); }, "hv-warn"));
       return tile(p.sceneId, coverOf({
         id: p.sceneId, code: p.code || "", query: sc.query || "",
         queryKind: sc.queryKind || "", title: sc.title || "",
@@ -3148,11 +3165,12 @@
             function () { doImport(p.sceneId); }, "is-acc" + (importing ? " is-busy" : "")) : null,
           !isWsp() && !p.ready && p.state !== "missing" ? iconBtn(paused ? "play" : "pause",
             paused ? tc("继续", "Resume") : tc("暂停", "Pause"),
-            function () { doTorrent(p, paused ? "resume" : "pause"); }, acting ? "is-busy" : "") : null,
+            function () { doTorrent(p, paused ? "resume" : "pause"); },
+            (paused ? "hv-acc" : "hv-risk") + (acting ? " is-busy" : "")) : null,
           !isWsp() && dlRetryable(p) ? iconBtn("refresh", tc("重试", "Retry"),
             function () { doTorrent(p, "retry"); }, acting ? "is-busy" : "") : null,
           !p.ready ? iconBtn("trash", tc("移除", "Remove"),
-            function () { doTorrent(p, "remove"); }, "is-danger") : null,
+            function () { doTorrent(p, "remove"); }, "hv-warn") : null,
           iconBtn("list", tc("详情", "Details"), function () { openDl(p.sceneId); }, "sb-act-detail"),
         ],
       });
@@ -3216,8 +3234,9 @@
         h("div", { className: "sb-auto-flags" }, flags),
         h("span", { className: "sb-meta" },
           on === 0 ? tc("自动化全部关闭，不会自己动", "all automation off")
-            : d.alive ? tc("守护中 · " + agoText(d.ago) + "前心跳", "worker alive · " + agoText(d.ago) + " ago")
-              : tc("页面驱动，关页即停", "Page-only · stops on close")),
+            : d.stopping ? tc("正在停止，等这一轮跑完", "stopping")
+              : d.alive ? tc("守护中 · " + agoText(d.ago) + "前心跳", "worker alive · " + agoText(d.ago) + " ago")
+                : tc("页面驱动，关页即停", "Page-only · stops on close")),
         d.alive ? null : h("button", {
           className: "sb-btn sb-btn-sm", disabled: busy === "daemon",
           onClick: toggleDaemon,
@@ -3328,7 +3347,8 @@
             cands + " 个候选", cands + " candidates") : null,
           timeBadge(s.parkedAt || s.holdAt || 0, "进入搁置：", "Parked: "),
           lockMark()].filter(Boolean),
-        actions: [iconBtn("plus", tc("恢复", "Restore"), function () { doIgnore(s.id, true); })],
+        actions: [iconBtn("plus", tc("恢复", "Restore"), function () { doIgnore(s.id, true); },
+          "hv-acc")],
       });
     }
 
@@ -4117,10 +4137,10 @@
           href: appUrl("/scenes/" + s.id), target: "_blank", rel: "noreferrer",
         }, ico("external"), tc("打开场景", "Open scene")),
         s.status === "ignored" ? h("button", {
-          className: "sb-btn sb-btn-md sb-btn-ghost",
+          className: "sb-btn sb-btn-md sb-btn-ghost hv-acc",
           onClick: function () { doIgnore(s.id, true); },
         }, ico("plus"), tc("恢复", "Restore")) : h("button", {
-          className: "sb-btn sb-btn-md sb-btn-ghost",
+          className: "sb-btn sb-btn-md sb-btn-ghost hv-warn",
           onClick: function () { close(); doIgnore(s.id, false); },
         }, ico("ban"), tc("搁置", "Park")),
       ];
@@ -4269,8 +4289,9 @@
           onClick: function () { doImport(dlId); },
         }, ico("download"), importing ? tc("入库中…", "Importing…") : tc("入库", "Import")));
       } else if (!isWsp() && live2 && p.state !== "missing") {
+        // 暂停 = 危险（实底黄）；继续 = 动作（实底强调色）
         actions.push(h("button", {
-          className: "sb-btn sb-btn-md", disabled: acting,
+          className: "sb-btn sb-btn-md" + (paused ? "" : " is-risk"), disabled: acting,
           onClick: function () { doTorrent(p, paused ? "resume" : "pause"); },
         }, ico(paused ? "play" : "pause"), paused ? tc("继续", "Resume") : tc("暂停", "Pause")));
       }
@@ -4280,7 +4301,7 @@
           onClick: function () { doTorrent(p, "retry"); },
         }, ico("refresh"), tc("重试", "Retry")));
         actions.push(h("button", {
-          className: "sb-btn sb-btn-md sb-btn-ghost", disabled: acting,
+          className: "sb-btn sb-btn-md sb-btn-ghost hv-warn", disabled: acting,
           onClick: function () { doTorrent(p, "remove"); },
         }, ico("trash"), tc("移除任务", "Remove")));
       }
@@ -4773,7 +4794,7 @@
       // 没有任务时按钮照常占位（置灰），否则这行只剩连接状态，高度会比有卡片时矮一截
       var noLive = !live.length;
       var removeLost = h("button", {
-        className: "sb-btn sb-btn-sm sb-btn-ghost", key: "b3",
+        className: "sb-btn sb-btn-sm sb-btn-ghost hv-warn", key: "b3",
         disabled: noLive || busy === "bulk:remove_missing" || !anyMissing,
         title: anyMissing ? "" : (isWsp()
           ? tc("Whisparr 里都还在", "Nothing is missing")
@@ -4787,7 +4808,7 @@
           onClick: function () { doBulk("resume"); },
         }, ico("play"), tc("全部继续", "Resume all")),
         isWsp() ? null : h("button", {
-          className: "sb-btn sb-btn-sm sb-btn-ghost", key: "b2",
+          className: "sb-btn sb-btn-sm sb-btn-ghost hv-risk", key: "b2",
           disabled: !hasBusy || busy === "bulk:pause",
           onClick: function () { doBulk("pause"); },
         }, ico("pause"), tc("全部暂停", "Pause all")),
@@ -4834,7 +4855,7 @@
         onClick: function () { doBulk("clearfail"); },
       }, ico("trash"), tc("移除入库失败", "Remove failures"));
       var clearBtn = h("button", {
-        className: "sb-btn sb-btn-sm sb-btn-ghost is-danger", key: "clr",
+        className: "sb-btn sb-btn-sm sb-btn-ghost is-warn", key: "clr",
         // 没有已关联记录时没什么可删：置灰，别点出一句「已删 0 条」
         disabled: !doneList.length || busy === "done:clear",
         // 「删除」= 记录从插件里抹掉，场景文件已经在了
@@ -4911,6 +4932,9 @@
     var healthy = self && self.ok;
     var fails = ((self && self.checks) || []).filter(function (c) { return !c.ok; });
     var daemonAlive = !!(ctrl && ctrl.daemon && ctrl.daemon.alive);
+    // K54：点过停止但 worker 还在跑完这一轮 tick —— 必须看得见「在停」，
+    // 否则那二三十秒里按钮跟运行中一模一样，用户以为点击没生效。
+    var daemonStopping = daemonAlive && !!ctrl.daemon.stopping;
     return h("div", { className: "sb-page sb-fx-" + coverFx() +
         " sb-r-" + coverRatio() + (selOn ? " is-selecting" : "") },
       h("header", { className: "sb-head" },
@@ -4941,13 +4965,16 @@
             healthy ? h("span", { className: "sb-pill-txt" }, tc("自检通过", "Checks OK"))
               : String(fails.length)) : null,
           h("button", {
-            className: "sb-icb" + (daemonAlive ? " is-acc" : ""),
-            disabled: busy === "daemon",
-            title: daemonAlive ? tc("后台守护中，点击停止", "Worker running, click to stop")
-              : tc("后台运行（关页也能继续）", "Run in background"),
+            className: "sb-icb" + (daemonStopping ? " sb-icb--stopping"
+              : (daemonAlive ? " is-ok" : " hv-acc")),
+            disabled: busy === "daemon" || daemonStopping,
+            title: daemonStopping
+              ? tc("正在停止，等这一轮跑完", "Stopping, waiting for this round")
+              : (daemonAlive ? tc("后台守护中，点击停止", "Worker running, click to stop")
+                : tc("后台运行（关页也能继续）", "Run in background")),
             "aria-label": tc("后台运行", "Run in background"),
             onClick: toggleDaemon,
-          }, ico(daemonAlive ? "pause" : "play")))),
+          }, ico(daemonStopping ? "clock" : (daemonAlive ? "pause" : "play"))))),
 
       h("div", { className: "sb-tabrow" },
         h("nav", { className: "sb-tabs" }, tabs.map(function (t) {

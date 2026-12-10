@@ -21,7 +21,8 @@
 |---|---|
 | 改 TPDB 适配层 / 加新源 | `SEMANTICS.md`「TPDB 适配层」→ 跑 `probe_tpdb_api.py` 确认语义 |
 | 调缓存预算、缓存字段、图片张数 | `SEMANTICS.md`「发现页缓存只到卡片级」+ `HISTORY.md`「发现页缓存字段压缩」 |
-| 动忽略记录结构或导出格式 | `SEMANTICS.md`「忽略记录」「忽略快照字段」+ `PITFALLS.md`「再点一次忽略」 |
+| 动忽略记录结构或导出格式 | `SEMANTICS.md`「忽略记录」「忽略快照字段」+ `PITFALLS.md`「再点一次忽略」「忽略记录：本地 id 集 + 服务端分块」 |
+| 改 `meta_query` / 分块取数 / 开页 rev 校验，或怀疑它变慢了 | `PITFALLS.md`「忽略记录」四条 + `scripts/bench_meta_query.py`（量各路径与对照）+ `scripts/probe_meta_peek_rev.py`（验 rev 只读文件头的四种边角） |
 | 改多选入口 / 选中态样式 | `FEATURES.md` 两节多选 + `PITFALLS.md`「状态环」「入口图标层级」 |
 | 改弹窗按钮 / 搜索结果按钮 | `FEATURES.md`「按钮同源」两节 |
 | 改入库流程 | `FEATURES.md`「入库弹窗 + 演员建档四步」+ `verify_add_to_library.py` |

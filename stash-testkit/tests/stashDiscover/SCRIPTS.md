@@ -82,11 +82,18 @@ MSYS_NO_PATHCONV=1 python stash_dev.py eval \
 
 ## 忽略记录与已忽略管理页
 
+> 2026-12-10 起：本地只存 id 集（`SSD:dp:ignore.v3`），管理页分块向服务端取数（`meta_query`，一块 96 行），
+> 搜索也在服务端做。原来「本地存记录快照 + 本地过滤」那套探针已过期，见本节末尾。
 
 | 脚本 | 验什么 | 会写数据吗 |
 |---|---|---|
-| `probe_ign_export.js` | 快照字段、`IGN_TEXT_CAP` 截断、导出结构、导入握手与无效条目计数 | **会临时清空 `ignore.v1`**，跑完还原 |
-| `probe_ignored_page.js` | `?view=ignored`：搜索 / 切 tab / 分页 / 单条恢复 / 还原全部 / 淘汰提示 / 渲染耗时 | 自动还原 `ignore.v1` |
+| `bench_meta_query.py` | **量 `meta_query` 各路径的服务端耗时**（直连 GraphQL 调 `runPluginOperation`，不经浏览器）：`limit=0` / `limit=96` / `idsOnly` / 服务端搜索，每组取中位数，并用 `meta_get prefs` 作对照（它同样起一次插件进程，所以「某路径减对照」剩下的才是这条路径自己的成本）。判据：`limit=0` 应≈对照（实测 +3.6 ms，说明只读了文件头），`limit=96` / `idsOnly` 约 +66 ms（整份解析），搜索约 +102 ms。`--fill N` 造 N + N 条真实结构数据；`--restore` 还原备份 | `--fill` 会覆盖 `meta-ignore.json`（先自动备份 `.bench-bak`） |
+| `probe_meta_peek_rev.py` | **`limit=0` 只读文件头的四个边角**（8 项断言）：peek 与整份 rev 一致 / 改文件 rev 后立刻跟到（证明每次都读实时文件、没有缓存）/ 缺文件回退整份给 rev 0 且响应无 `peek` 标记 / 半截文件回退并留 `.bad` 现场 | 临时改写 `meta-ignore.json`，结束自动还原 |
+| `probe_ignore_sync_offpage.py` | **关掉发现页后 tab 仍然能用**：把 `enableDiscoverPage` 写成 `"false"` + `reloadPlugins` → 打开 `/performers/<id>` → 等「发现」tab 出现（页面会被 SPA 弹到 `/scenes`，**必须轮询等 `a.nav-link.ssd-nav-link`**，9 秒时 nav 还是空的）→ 断言页面里没有 `discover.js` 但仍有点击 tab 与 `SSD.dpMeta` → 点 tab 出 40 张卡 → 忽略一条 → 服务端 `meta-ignore.json` 的 `rev` 前进且 `scenes` 里有该键 → 撤销 → 配置还原 | **改插件配置 `enableDiscoverPage`（结束还原）**、写一条 `meta-ignore` 测试记录（结束撤销） |
+
+旧口径脚本（**本地存整份记录时写的，跑出来的结论不作数**，只作追溯）：
+`probe_ignored_page.js`（搜索 / 分页 / 恢复 / 淘汰提示全基于本地过滤）、`probe_ign_export.js`（基于 `ignore.v1` 快照）。
+
 
 ## 共享元数据（plugin-data）与已读提交
 

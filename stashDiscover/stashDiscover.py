@@ -223,6 +223,38 @@ def meta_empty():
     return {"rev": 0, "updatedAt": 0, "data": None}
 
 
+# meta_save 的写入顺序固定为 rev / updatedAt / data，所以 rev 永远是文件第一个键。
+# 只问「现在是第几版」时读前 96 字节就够：满额 5.5MB 的忽略表整份 json.load 约 60ms，
+# 读文件头不到 1ms（2026-12-10 实测，见 docs/dev/stashdiscover）。
+_REV_HEAD = re.compile(r'\s*\{\s*"rev"\s*:\s*(\d+)')
+
+
+def meta_peek_rev(name):
+    """只读文件头取 rev，顺带确认文件尾是 `}`。
+
+    取不到（不存在 / 空 / 头部不是 rev 开头 / 尾部不是 `}`）返回 None，由调用方回退
+    meta_load。尾部校验是必需的：meta_save 走 tmp+fsync+replace，正常不会有半截文件，
+    但磁盘故障或手工改坏会留下「头部 rev 完整、后面被截断」的那种 —— 那时必须让原路
+    接手，才能照旧留 .bad 现场并从空重建，而不是拿着一个可疑 rev 继续用。
+    """
+    p = meta_path(name)
+    try:
+        size = os.path.getsize(p)
+        with open(p, "rb") as f:
+            head = f.read(96)
+            if size > 96:
+                f.seek(size - 64)
+                tail = f.read()
+            else:
+                tail = head
+    except OSError:
+        return None
+    m = _REV_HEAD.match(head.decode("utf-8", "ignore"))
+    if not m or not tail.decode("utf-8", "ignore").rstrip().endswith("}"):
+        return None
+    return int(m.group(1))
+
+
 def meta_load(name):
     p = meta_path(name)
     try:
@@ -332,6 +364,15 @@ def do_meta_query(stash, zh=True):
     ids_only = bool(stash.get_arg_raw("idsOnly", False))
     q = _safe_text(stash.get_arg_raw("q", "") or "")
     qq = ign_norm(q)
+
+    # 只问 rev（limit=0、无搜索、不取 id 集）：读文件头即可，不解析整份。
+    # 前端这条路径只读 rev；trimmed / total 在这里回 0（不保证），要真值请用 limit>0。
+    if not limit and not qq and not ids_only:
+        peek = meta_peek_rev(name)
+        if peek is not None:
+            emit_result({"mode": "meta_query", "name": name, "ok": True, "rev": peek,
+                         "trimmed": 0, "kind": kind, "total": 0, "peek": True}, quiet=True)
+            return
 
     doc = meta_load(name)
     data = doc.get("data") if isinstance(doc.get("data"), dict) else {}

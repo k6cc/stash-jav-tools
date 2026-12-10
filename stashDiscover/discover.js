@@ -1677,7 +1677,7 @@
     var linked = entry.linked || [];
     var filtered = filterPipeline(entry.scenes || [], base.source, entry.ownedKeys || {}, linked);
     return {
-      source: base.source, boxes: base.boxes,
+      source: base.source,
       since: base.since, previewCutoff: base.previewCutoff,
       recentDays: base.recentDays, previewDays: base.previewDays,
       fetchedAt: entry.fetchedAt, fromCache: fromCache,
@@ -2191,6 +2191,16 @@
     // 先丢配置缓存：用户点了刷新就是要按当前插件设置重来（改了回看窗口 /
     // 默认源 / 加了新 box 之后，不该读到 30s 内的旧配置）。
     try { if (SSD.clearConfigCache) SSD.clearConfigCache(); } catch (_) {}
+    // 源列表也属于「配置」：刷新按当前配置重读一次（Stash 里加了/删了 box 之后
+    // 不必重载页面）。与 resolveBase 共用 getStashBoxes 的缓存与在途请求，不多发
+    // 一枪；只填 `_dp.boxes` 再同步下拉，不整页重建 —— 刷新中途重建会把滚动拽走。
+    // 计数一起重置：启动时源列表读失败两次后，刷新必须能重新尝试（2026-12-10）。
+    _srcListTries = 0;
+    try {
+      SSD.getStashBoxes().then(function (list) {
+        if (list && list.length) { _dp.boxes = list; syncSourceSelect(); }
+      }).catch(function () {});
+    } catch (_) {}
     return resolveBase().then(function (base) {
       // 等清完再返回：IDB 删除是异步的，提前放行会让紧接着的 force 拉取又把
       // 刚写完的新缓存盖上（或读到还没删掉的旧条目）
@@ -3769,7 +3779,9 @@
         // 这一集拿到新的了：撤掉降暗标记，全部撤完页头失败字样自然消失
         clearStale(k);
         stampFetchedAt();
-        if (k === "latest") { _dp.boxes = r.boxes || []; syncSourceSelect(); }
+        // 源列表不再由取数结果回吐（2026-12-10）：它是配置面，只由 ensureSourceList
+        // 与 refreshAll 从 getStashBoxes 写；这里只把下拉的选中项同步一次。
+        if (k === "latest") syncSourceSelect();
         // 本轮刷新记账要在 syncChrome 之前（afterDataset 里就会读进度和文案）
         if (_dp.refreshPending) delete _dp.refreshPending[k];
         bootDone(k);
@@ -3797,7 +3809,7 @@
           clearStale(k);
           clearFailNoteIfRecovered();
           stampFetchedAt();
-          if (k === "latest") { _dp.boxes = fresh.boxes || []; syncSourceSelect(); }
+          if (k === "latest") syncSourceSelect();
           afterDataset(k);
         });
       }).catch(function (e) {
@@ -8166,10 +8178,11 @@
     if (!_wsp.fetched && !_wsp.loading) loadWhisparrProfiles(paint);
   }
 
-  // 源列表自救（2026-12-09，论坛 #73）：下拉的 option 只按 `_dp.boxes` 生成，而它以前
-  // 只在 latest 成功时才被赋值 —— latest 一失败，设置里的「查询源」就是一个空下拉，
-  // 用户看不到自己选过哪个源、也没法切源，整页就"无从操作"。这里在设置为空时
-  // 独立取一次（失败重试一次），拿到就填进 `_dp.boxes` 并重画。
+  // 源列表的独立取数入口（2026-12-09 起，原名「设置页自救」）：`_dp.boxes` 只在这里
+  // 和 refreshAll 写，两处都直接读 getStashBoxes()（配置面），不再由取数结果回吐 ——
+  // 源列表属于配置，不该跟着 latest 走，latest 失败也不该让下拉变空。
+  // 调用方只有 syncSourceSelect()（渲染时按需补，失败 800ms 后重试一次）；
+  // `_srcListTries` 在 refreshAll 里重置：用户点刷新就是明确的「再试一次」。
   var _srcListTrying = false, _srcListTries = 0;
   function ensureSourceList() {
     if ((_dp.boxes || []).length) return;
@@ -8191,7 +8204,6 @@
   }
 
   function renderSettings(c) {
-    ensureSourceList();
     var prefs = dpPrefs();
     var wrap = el("div", "ssd-dp-settings");
 
@@ -8336,7 +8348,10 @@
       resetDataState();
       // 角标按当前数据源统计（单源口径），切源后立即重算一次
       if (SSD.pollFollowed) SSD.pollFollowed(true);
-      ensureData(viewDataKeysWithHeader(_dp.view));
+      // 切源必须压过上一轮还在飞的请求（2026-12-10 实测：不带 force 时 ensureData
+      // 见 loading 直接 return，旧源那一轮照旧按 seq 落地，下拉被弹回旧源、prefs
+      // 却已是新源）。force 换 seq，旧轮回来即被丢弃。
+      ensureData(viewDataKeysWithHeader(_dp.view), true);
       render();
     });
     rowS.appendChild(srcSel);
@@ -9240,19 +9255,20 @@
 
   function syncSourceSelect() {
     var refs = _dp.refs;
-    if (!refs.srcWrap) return;
+    if (!refs || !refs.srcWrap) return;
     // 数据源下拉（§4.5：仅多源时显示；与设置弹窗同一持久化值）
-    // 源列表为空先单独补一次（2026-12-10）：boxes 以前只随 latest 结果赋值，
-    // latest 未回/失败时工具栏就没有切源入口，而这里才是用户切源的主入口。
-    // ensureSourceList 复用 getStashBoxes 的缓存与在途请求，正常不多发一枪。
+    // 源列表为空先单独补一次：这是用户切源的主入口，不能等取数结果（源列表
+    // 归配置面，见 ensureSourceList 注释）。复用 getStashBoxes 的缓存与在途
+    // 请求，正常不多发一枪。
     if (!(_dp.boxes || []).length) { ensureSourceList(); refs.srcWrap.innerHTML = ""; return; }
     if (_dp.boxes.length < 2) { refs.srcWrap.innerHTML = ""; return; }
-    var d = _dp.d.latest;
     // value 一律用 endpoint（和设置面板同一口径）：显示的是品牌名，存的是域名，
     // 用户怎么改 box 名都不影响选源与查询。
-    // 回显与设置面板统一（2026-12-10）：latest 没回来就退到本地下拉记住的
-    // endpoint，不再"取不到就不动"（那时它会停在旧源上）。
-    var curEp = d && d.source ? String(d.source.endpoint || "") : String(dpPrefs().source || "");
+    // 回显只读配置（2026-12-10 定）：与设置面板同一条链 resolveSource（prefs →
+    // preferredBox → boxes[0]），不再先看 latest —— 下拉回答的是「下一轮会查哪个源」，
+    // 那是配置；「这轮数据出自哪个源」由页头 chip 用 d.source 承担。两个问题分开问。
+    var pick = resolveSource(_dp.boxes || [], _dp.yml || null);
+    var curEp = pick && pick.endpoint ? String(pick.endpoint) : String(dpPrefs().source || "");
     if (!refs.srcWrap.firstChild) {
       var sel = document.createElement("select");
       // 同 §13.4：不占文字标签，当前源名自己就是标签，补无障碍文案
@@ -9263,7 +9279,8 @@
         resetDataState();
         // 角标按当前数据源统计（单源口径），切源后立即重算一次
         if (SSD.pollFollowed) SSD.pollFollowed(true);
-        ensureData(viewDataKeysWithHeader(_dp.view));
+        // 同设置页：force 压过在飞请求，否则下拉会被旧源的这一轮弹回去
+        ensureData(viewDataKeysWithHeader(_dp.view), true);
         render();
       });
       refs.srcWrap.appendChild(sel);

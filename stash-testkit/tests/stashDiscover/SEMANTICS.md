@@ -367,8 +367,12 @@ Jackett 版本不输出，所以老的 `tracker` 字段恒为空串 —— 前�
   只被 tab 的 `fetchBoxPage → callBoxSceneList(…, BOX_PAGE_TIMEOUT_MS)` 用到。发现页（`discover.js`）自带一套：
   `BOX_TIMEOUT = 20000`、`BOX_TIMEOUT_HEAVY = 35000`（`callBoxSceneList` 显式传 timeout）、`BOX_PAGE_SIZE` 分页、
   `BOX_MAX_PAGES = 50`，本轮一个数都没动。改其中一边的口径时先确认命中的是哪一套。
-- 设置页「查询源」下拉：`ensureSourceList()` 在 `renderSettings` 开头独立取源列表（最多 2 次、间隔 800ms），
-  不再依赖 latest 成功时顺带赋的 `_dp.boxes`——否则 latest 一挂，下拉连一个 option 都没有，整页无法操作。
+- 源列表 `_dp.boxes` 归**配置面**（2026-12-10 定）：只有 `ensureSourceList()`（渲染时按需补，最多 2 次、间隔 800ms，调用方只有
+  `syncSourceSelect`）与 `refreshAll()`（点刷新时按当前配置重读并重置计数）写它，都直接读 `getStashBoxes()`。取数结果不再回吐源列表
+  （`buildResult` 的 `boxes` 字段与两处 `_dp.boxes = r.boxes` 已删）——latest 一挂不该让下拉没有 option，也不该让旧快照盖掉新列表。
+- 两个源下拉的回显都走 `resolveSource`（prefs → `preferredBox` → `boxes[0]`），回答「下一轮查哪个源」；「这轮数据出自哪个源」由页头 chip
+  用 `d.source` 回答。切源一律 `ensureData(keys, true)`：force 换 seq，旧源在飞那一轮回来即被丢弃（不带 force 时会因
+  `_dp.loading` 提前 return，旧轮照 seq 落地，下拉被弹回旧源而 prefs 已是新源——2026-12-10 实测复现）。
 
 ## 各视图的「已拥有」口径（2026-11-06 定）
 

@@ -22,7 +22,7 @@
   window.__ssdLoaded = true;
 
   var PLUGIN_ID = "stashDiscover";
-  var PLUGIN_VERSION = "2.9.34";
+  var PLUGIN_VERSION = "2.9.35";
   // DOM event fired after a discover-page scene is saved to the library;
   // discover.js listens and drops the card from its results
   var SCENE_SAVED_EVENT = "ssd:scene-saved";
@@ -12330,23 +12330,9 @@
 
   // 条数上限（§3.2）：场景 / 演员各自 1 万。**淘汰不在本地做** ——
   // 本地只有 id 集，没有 at，排不出谁最旧。裁决交给服务端（它按 at 淘汰），
-  // 它把被淘汰的键放在 droppedKeys 回传，这里照着从 id 集删掉并累计 trimmed。
-  // 这样「本地删了但服务端还留着」和「服务端删了本地还藏着」两种偏差都不会积累。
-  function ignDropKeys(list) {
-    if (!list || !list.length) return 0;
-    var st = ignoreStore();
-    var n = 0;
-    list.forEach(function (text) {
-      var head = String(text).slice(0, String(text).indexOf(":"));
-      var key = String(text).slice(String(text).indexOf(":") + 1);
-      var bag = head === "performers" ? st.performers : head === "scenes" ? st.scenes : null;
-      if (!bag || !bag[key]) return;
-      delete bag[key];
-      n++;
-    });
-    if (n) ignSaveLocal();
-    return n;
-  }
+  // 它把被淘汰的键放在 droppedKeys 回传，收尾处照着从 id 集删掉并累计 trimmed
+  // （见 ignorePersistNow）。这样「本地删了但服务端还留着」和「服务端删了本地
+  // 还藏着」两种偏差都不会积累。
 
   // 写本地 id 集（整份，满额约 400KB）。写失败不拦功能：内存那份仍是准的，
   // 下次写入再试；真正丢不掉的是服务端那份。

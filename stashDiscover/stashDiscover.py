@@ -15,6 +15,7 @@ Modes:
   meta_get        — read the shared metadata file (follow / ignore / gender / read)
   meta_put        — replace it, args: rev (int), data (object)
   meta_patch      — merge read marks, args: rev (int), add (object), cut (int ms)
+  meta_merge      — merge ignore records, args: rev (int), add {scenes,performers}, del [kind:key]
   meta_reset      — delete all shared metadata files (plugin reset)
 """
 
@@ -165,6 +166,8 @@ def emit_result(obj, quiet=False):
         n = len(obj.get("results") or [])
         if mode == "meta_patch":
             tail = f"→ ok (+{obj.get('added') or 0}/-{obj.get('pruned') or 0})"
+        elif mode == "meta_merge":
+            tail = f"→ ok (+{obj.get('added') or 0}/-{obj.get('deleted') or 0}/drop {obj.get('dropped') or 0})"
         elif n:
             tail = f"→ {n} items"
         else:
@@ -186,7 +189,12 @@ def emit_error(msg):
 # 忽略记录可以到几百 KB，关注只有几 KB，合成一份会让每次点关注都重传整包；
 # prefs 是发现页设置（入库字段 / 通用 / Whisparr / 通知），几 KB，改动频繁但都是碎片写。
 META_NAMES = ("follow", "ignore", "gender", "read", "prefs")
-META_MAX_BYTES = 4 * 1024 * 1024   # 单份上限，防写错东西把磁盘塞满
+META_MAX_BYTES = 8 * 1024 * 1024   # 单份上限，防写错东西把磁盘塞满
+# 忽略名单的条数口径（与前端 IGNORE_MAX_PER_KIND 一致）：场景 / 演员各 3000 条。
+# 这个数是被本地镜像预算反推出来的：3000 + 3000 约 1.5M 字符，前端镜像 1.6M 刚好装下，
+# 镜像因此永远完整、开页零拉取。满额约 1.0MB 文件，8MB 的 META_MAX_BYTES 只是护栏。
+IGNORE_MAX_PER_KIND = 3000
+IGNORE_MERGE_MAX = 5000            # 单次增量合并的条数上限，防调用方把整包当 patch
 
 
 def config_dir():
@@ -407,6 +415,123 @@ def do_meta_patch(stash, zh=True):
         return
     emit_result({"mode": "meta_patch", "name": name, "ok": True, "rev": doc["rev"],
                  "added": added, "pruned": pruned})
+
+
+def do_meta_merge(stash, zh=True):
+    """增量合并忽略名单：只接收这批新增 / 删除，服务端读旧文件合并后写回。
+
+    为什么不复用 meta_put：满额 3000 + 3000 约 1.0MB，每点一次
+    忽略就整包上传一次 —— 慢网络必超时，很多反代默认 1MB body 上限还会 413。
+    整包替换只留给「服务器为空 → 迁移本机旧数据」这一种一次性场景。
+
+    幂等：按 key 覆盖 / 删除，重发同一批安全；stale 时把服务器那份带回去，
+    前端 adopt 后重放本批（不再丢这次操作）。
+    """
+    name = meta_name_arg(stash, zh)
+    if not name:
+        return
+    if name != "ignore":
+        emit_error(_t(zh, "meta_merge 只支持 ignore", "meta_merge only supports ignore"))
+        return
+    try:
+        rev = int(stash.get_arg_raw("rev", 0))
+    except (TypeError, ValueError):
+        emit_error(_t(zh, "meta_merge 缺少 rev", "meta_merge requires rev"))
+        return
+    add = stash.get_arg_raw("add", None)
+    if add is None:
+        add = {}
+    if not isinstance(add, dict):
+        emit_error(_t(zh, "meta_merge 的 add 必须是对象", "meta_merge add must be an object"))
+        return
+    dels = stash.get_arg_raw("del", None)
+    if dels is None:
+        dels = []
+    if not isinstance(dels, list):
+        emit_error(_t(zh, "meta_merge 的 del 必须是数组", "meta_merge del must be an array"))
+        return
+    add_scenes = add.get("scenes") if isinstance(add.get("scenes"), dict) else {}
+    add_perfs = add.get("performers") if isinstance(add.get("performers"), dict) else {}
+    if len(add_scenes) + len(add_perfs) > IGNORE_MERGE_MAX:
+        emit_error(_t(zh,
+                      f"meta_merge 单批超过 {IGNORE_MERGE_MAX} 条",
+                      f"meta_merge batch exceeds {IGNORE_MERGE_MAX} records"))
+        return
+
+    cur = meta_load(name)
+    cur_rev = int(cur.get("rev") or 0)
+    if rev != cur_rev:
+        emit_result({"mode": "meta_merge", "name": name, "ok": False, "stale": True,
+                     "rev": cur_rev, "data": cur.get("data")})
+        return
+
+    cur_data = cur.get("data")
+    if not isinstance(cur_data, dict):
+        cur_data = {}
+    scenes = dict(cur_data.get("scenes") or {}) if isinstance(cur_data.get("scenes"), dict) else {}
+    perfs = dict(cur_data.get("performers") or {}) if isinstance(cur_data.get("performers"), dict) else {}
+    trimmed = int(cur_data.get("trimmed") or 0)
+
+    added = 0
+    for k, rec in add_scenes.items():
+        if isinstance(rec, dict):
+            scenes[str(k)] = rec
+            added += 1
+    for k, rec in add_perfs.items():
+        if isinstance(rec, dict):
+            perfs[str(k)] = rec
+            added += 1
+
+    deleted = 0
+    for item in dels:
+        text = str(item)
+        # 键形如 "scenes:<endpoint>:<id>"，endpoint 自带 "://" 冒号，所以只按第一个冒号切
+        head, _, key = text.partition(":")
+        if head == "scenes":
+            if key in scenes:
+                del scenes[key]
+                deleted += 1
+        elif head == "performers":
+            if key in perfs:
+                del perfs[key]
+                deleted += 1
+
+    # 条数口径：场景 / 演员各自 10000，超了淘汰 at 最旧的
+    dropped = 0
+    for bag in (scenes, perfs):
+        over = len(bag) - IGNORE_MAX_PER_KIND
+        if over <= 0:
+            continue
+        order = sorted(bag.keys(), key=lambda kk: int((bag.get(kk) or {}).get("at") or 0))
+        for kk in order[:over]:
+            del bag[kk]
+            dropped += 1
+    if dropped:
+        trimmed += dropped
+
+    if not added and not deleted and not dropped:
+        # 空批（重复 flush / 重放已合进去的写）：不写盘，rev 原样回去
+        emit_result({"mode": "meta_merge", "name": name, "ok": True, "rev": cur_rev,
+                     "added": 0, "deleted": 0, "dropped": 0}, quiet=True)
+        return
+
+    payload = {"scenes": scenes, "performers": perfs, "trimmed": trimmed}
+    blob = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    if len(blob.encode("utf-8")) > META_MAX_BYTES:
+        emit_error(_t(zh,
+                      f"忽略名单超过 {META_MAX_BYTES // 1048576} MB，拒绝写入",
+                      f"Ignore list exceeds {META_MAX_BYTES // 1048576} MB — write rejected"))
+        return
+    try:
+        doc = meta_save(name, cur_rev + 1, payload)
+    except OSError as e:
+        log_warn(f"meta_merge {name} failed: {e}")
+        emit_error(_t(zh,
+                      f"共享数据写入失败：{_oserror_reason(e)}",
+                      f"Could not write the shared metadata: {e}"))
+        return
+    emit_result({"mode": "meta_merge", "name": name, "ok": True, "rev": doc["rev"],
+                 "added": added, "deleted": deleted, "dropped": dropped})
 
 
 def do_meta_reset(stash, zh=True):
@@ -1704,6 +1829,8 @@ def main():
             do_meta_put(stash, zh)
         elif mode == "meta_patch":
             do_meta_patch(stash, zh)
+        elif mode == "meta_merge":
+            do_meta_merge(stash, zh)
         elif mode == "meta_reset":
             do_meta_reset(stash, zh)
         else:

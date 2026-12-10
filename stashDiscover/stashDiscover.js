@@ -22,7 +22,7 @@
   window.__ssdLoaded = true;
 
   var PLUGIN_ID = "stashDiscover";
-  var PLUGIN_VERSION = "2.9.33";
+  var PLUGIN_VERSION = "2.9.34";
   // DOM event fired after a discover-page scene is saved to the library;
   // discover.js listens and drops the card from its results
   var SCENE_SAVED_EVENT = "ssd:scene-saved";
@@ -4749,6 +4749,29 @@
 
   function urlHost(u) {
     try { return new URL(u).host.replace(/^www\./i, ""); } catch (e) { return String(u || ""); }
+  }
+
+  function decodeSeg(x) {
+    try { return decodeURIComponent(x); } catch (_) { return x; }
+  }
+
+  // 同站多条链接的区分段：从两条地址「第一处不同」起取最多两段
+  // （`mono/dvd` / `digital/videoa`）。取末两段不行 —— DMM 的末两段是 `=` 与
+  // `cid=xxx`，两条一模一样，等于没区分。路径完全一致就看 query（`?v=1`）。
+  function urlDiffTail(u, ref) {
+    var a, b;
+    try {
+      a = new URL(String(u), location.origin);
+      b = new URL(String(ref), location.origin);
+    } catch (_) { return ""; }
+    var sa = a.pathname.split("/").filter(function (x) { return !!x; });
+    var sb = b.pathname.split("/").filter(function (x) { return !!x; });
+    var k = 0;
+    while (k < sa.length && k < sb.length && sa[k] === sb[k]) k++;
+    if (k < sa.length) return sa.slice(k, k + 2).map(decodeSeg).join("/");
+    if (k < sb.length) return sb.slice(k, k + 2).map(decodeSeg).join("/");
+    if (a.search && a.search !== b.search) return a.search.slice(0, 16);
+    return "";
   }
 
   // Case-insensitive trim/dedupe — keeps the first spelling seen
@@ -9575,28 +9598,47 @@
     // 信息面板先落位，链接组再单独挂在面板外（直接铺弹窗底色）
     if (infoPanel.children.length) container.appendChild(infoPanel);
 
-    // URLs
+    // URLs：全部列出（入库时也是一条不落全写）。只合并「完全相同的地址」——
+    // 以前按标签去重，同站不同详情页（DMM 的 mono/dvd 与 digital/video）被并成一个，
+    // 等于给用户少一个入口（用户 2026-12-10）。
     if (sc.urls && sc.urls.length > 0) {
       var urlGroup = group(tc("链接", "URLs"));
       var urlWrap = document.createElement("div");
-      var seenHost = {};
+      var seenUrl = {};
+      var rows = [];
       sc.urls.forEach(function (u) {
-        if (!u.url) return;
-        // 源站的 site.name 最准确；缓存投影不存 site（省体积），这时退回域名缩写 ——
-        // 之前没回退，缓存命中的弹窗会把整条 URL 铺出来（用户 2026-11-28 发现）
-        var label = (u.site && u.site.name) ? u.site.name : urlHost(u.url);
+        if (!u || !u.url) return;
+        var key = String(u.url).trim().replace(/\/+$/, "").toLowerCase();
+        if (!key || seenUrl[key]) return;
+        seenUrl[key] = 1;
+        // 源站的 site.name 最准确；老缓存没存 site，退回域名缩写
+        var label = (u.site && u.site.name) ? String(u.site.name) : urlHost(u.url);
         if (!label) return;
-        // 同一个主网址名只列一次：一部片常带两条同站链接（r18.dev 两条），
-        // 铺出来就是「r18.dev r18.dev」，读着像坏了
-        if (seenHost[label]) return;
-        seenHost[label] = 1;
+        rows.push({ url: u.url, label: label });
+      });
+      // 标签撞车才补区分段：参照取组内另一条（自己和自己比没有差异）
+      var byLabel = {};
+      rows.forEach(function (r) { (byLabel[r.label] = byLabel[r.label] || []).push(r.url); });
+      var used = {};
+      rows.forEach(function (r) {
+        var label = r.label;
+        var grp = byLabel[r.label];
+        // 同站多条：补差异段，否则铺出来是「DMM DMM」，读着像坏了；
+        // 差异段也取不到（同路径同参数）就补序号，绝不吞入口
+        if (grp && grp.length > 1) {
+          var ref = grp[0] === r.url ? grp[1] : grp[0];
+          var tail = urlDiffTail(r.url, ref);
+          if (tail) label = label + " · " + tail;
+        }
+        var n = used[label] = (used[label] || 0) + 1;
+        if (n > 1) label = label + " (" + n + ")";
         var a = document.createElement("a");
-        a.href = u.url;
+        a.href = r.url;
         a.target = "_blank";
         a.rel = "noopener noreferrer";
         a.className = "ssd-detail-link";
         a.textContent = label;
-        a.title = u.url;
+        a.title = r.url;
         urlWrap.appendChild(a);
       });
       if (urlWrap.children.length) {
@@ -12152,8 +12194,23 @@
   // 快照不是可选的：只存 id 的话管理页显示不出「288 条是什么」，反查 box 又慢、
   // 已下架的还查不到。卡片上现成有，忽略时顺手带上。
   var DP_IGNORE_KEY = "SSD:dp:ignore.v1";
-  var IGNORE_MAX_PER_KIND = 3000;  // 场景 / 演员各自条数上限
-  var IGNORE_MAX_CHARS = 1000000;  // 整包字符预算（配额约 5.24M，留足余量）
+  // 口径（2026-12-10 定稿）：场景 / 演员各自 3000 条，权威副本是 data 目录里的
+  // meta-ignore.json。这个数不是按「能存多少」定的，而是被本地镜像预算反推出来的：
+  // 满额（3000 + 3000）约 1.0MB 文件 / 1.5M 字符，镜像 1.6M 装得下 ⇒ 镜像永远完整
+  // ⇒ 开页永远不用拉服务器。早先取 10000/10000（3.4MB、5.0M 字符）比镜像大一个量级，
+  // 真到几千条的重用户会一直处于「镜像不完整」状态，每次开页都得拉整份文件。
+  var IGNORE_MAX_PER_KIND = 3000;  // 场景 / 演员各自条数上限（服务端同口径）
+  // 镜像预算：按 at 从新到旧装到这条线。它和上面的条数上限是**绑定的**：
+  // 3000 + 3000 约 1.5M 字符（实测单条 253 / 247），这里给 1.6M 留 6% 余量，
+  // 保证「满额名单也装得下镜像」这条不变量成立 —— 镜像完整 ⇒ flag=1 ⇒ 开页零拉取。
+  // 改任一边都要同步另一边（stated cap × 单条字符 ≤ IGNORE_MIRROR_CHARS）。
+  // localStorage 的配额按**来源**算（scheme+host+port），Stash 上所有插件共用同一个
+  // 5.2M 字符池和同一个键空间：1.6M 占 31%，剩下的留给别人（已读标记、偏好、其他插件）。
+  var IGNORE_MIRROR_CHARS = 1600000;
+  var IGNORE_MERGE_MAX = 5000;     // 单次增量合并的条数上限（只防误用，正常是 1 条）
+  // 镜像是否装着「完整名单」：装不下（超 IGNORE_MIRROR_CHARS）就是 0，
+  // 这时首屏的 5 分钟节流不能跳过去服务器的拉取，否则内存里只有最近那一段。
+  var DP_IGN_MIRROR_FULL_KEY = "SSD:ign:mirrorFull";
   var IGNORE_SNAPSHOT_P = 4;       // 场景快照只留前 4 位演员名（管理页搜索用）
   var IGNORE_SNAPSHOT_A = 12;      // 演员快照只留前 12 个别名（同上）
   // 超出上面两个上限时，额外记一个总数（pn / an），管理页据此在末尾挂「+N」徽章 ——
@@ -12207,9 +12264,11 @@
     });
   }
 
-  // 硬上限（§3.2）：条数 + 整包字符。不按时间过期 —— 老片在窗口调大后会
-  // 「复活」，而且将来导出时数据已经不完整。超限只淘汰最旧的，并把累计淘汰
+  // 条数硬上限（§3.2）：场景 / 演员各自 10000。不按时间过期 —— 老片在窗口调大后
+  // 会「复活」，而且将来导出时数据已经不完整。超限只淘汰最旧的，并把累计淘汰
   // 条数写进 store.trimmed，管理页显性提示，不做静默衰减。
+  // 体积不在这里管：权威副本在 data 目录（服务端同一个 10000 口径），本地镜像
+  // 另有一份更小的预算（IGNORE_MIRROR_CHARS），两份互不牵连。
   function ignoreTrim(st) {
     var dropped = 0;
     ["scenes", "performers"].forEach(function (kind) {
@@ -12222,24 +12281,43 @@
         dropped++;
       }
     });
-    var payload = ignorePayload(st, dropped);
-    // 字符预算：两头一起按 at 最旧逐个淘汰，直到进预算
-    while (payload.length > IGNORE_MAX_CHARS) {
-      var kind = null, k = null, at = Infinity;
-      ["scenes", "performers"].forEach(function (kd) {
-        var bag = st[kd];
-        Object.keys(bag).forEach(function (kk) {
-          var v = bag[kk] && bag[kk].at || 0;
-          if (v < at) { at = v; kind = kd; k = kk; }
-        });
-      });
-      if (!kind) break;
-      delete st[kind][k];
-      dropped++;
-      payload = ignorePayload(st, dropped);
-    }
     st.trimmed = (st.trimmed || 0) + dropped;
-    return { payload: payload, dropped: dropped };
+    return { dropped: dropped };
+  }
+
+  // 本地镜像：按 at 从新到旧装，装到字符预算为止。丢了不影响正确性 —— 读路径
+  // 以服务器那份为准（ignoreSyncShared 会 adopt），镜像只在「服务器读不到」时兜底。
+  function ignoreMirror() {
+    var st = ignoreStore();
+    var items = [];
+    ["scenes", "performers"].forEach(function (kind) {
+      var bag = st[kind] || {};
+      Object.keys(bag).forEach(function (k) {
+        var rec = bag[k] || {};
+        var cost = 0;
+        try { cost = JSON.stringify(rec).length + k.length + 8; } catch (_) { cost = 400; }
+        items.push({ kind: kind, key: k, at: rec.at || 0, cost: cost, rec: rec });
+      });
+    });
+    items.sort(function (a, b) { return b.at - a.at; });
+    var out = { scenes: {}, performers: {}, trimmed: st.trimmed || 0 };
+    var used = 40;                       // {"scenes":{},"performers":{},"trimmed":N} 的壳
+    var kept = 0;
+    for (var i = 0; i < items.length; i++) {
+      if (used + items[i].cost > IGNORE_MIRROR_CHARS) break;
+      out[items[i].kind][items[i].key] = items[i].rec;
+      used += items[i].cost;
+      kept++;
+    }
+    var wrote = false;
+    try { localStorage.setItem(DP_IGNORE_KEY, JSON.stringify(out)); wrote = true; }
+    catch (e) { /* 配额满：镜像退化成更少（或没有），服务器那份仍是准的 */ }
+    // 写失败时必须落 "0"：否则下次开页会误判镜像完整而跳过去服务器拉取，
+    // 内存里只剩上一次的那份，老记录会「复活」成未忽略
+    try {
+      localStorage.setItem(DP_IGN_MIRROR_FULL_KEY, (wrote && kept === items.length) ? "1" : "0");
+    } catch (_) {}
+    return out;
   }
 
   // 写失败不能静默（§3.2）：缓存写失败只是下次重拉，忽略记录写失败等于
@@ -12300,6 +12378,25 @@
         return { ok: false, error: (e && e.message) || String(e) };
       });
   }
+  // 忽略名单的增量合并（2026-12-10）：只传这批「新增 / 删除」，服务端读旧文件
+  // 合并后写回。为什么不用 put —— 满额 1 万 + 1 万约 3.4MB（外推上界 5MB），点一次忽略就整包
+  // 上传一次，慢网络必超时，反代默认 1MB body 上限还会 413。
+  function dpMetaMerge(name, args, timeoutMs) {
+    return dpMetaCall({
+      mode: "meta_merge", name: name, rev: _dpMetaRev[name] || 0,
+      add: (args && args.add) || {}, del: (args && args.del) || [],
+    }, timeoutMs || DP_META_TIMEOUT_MS).then(function (r) {
+      if (r && r.ok) {
+        _dpMetaRev[name] = r.rev;
+        return { ok: true, rev: r.rev, added: r.added || 0, deleted: r.deleted || 0, dropped: r.dropped || 0 };
+      }
+      if (r && r.stale) { _dpMetaRev[name] = r.rev; return { ok: false, stale: true, data: r.data, rev: r.rev }; }
+      return { ok: false, error: (r && r.error) || "" };
+    }, function (e) {
+      return { ok: false, error: (e && e.message) || String(e) };
+    });
+  }
+
   // 已读增量：只传本批 add 和过期裁剪线 cut，服务端合并。成功响应不回整份
   // marks；只有 stale（别的设备先写过）才带回服务器那份，供前端并集后重发。
   function dpMetaPatch(name, patch, timeoutMs) {
@@ -12350,7 +12447,13 @@
         var at = Number(sessionStorage.getItem(DP_IGN_SYNC_KEY) || 0);
         var rv = sessionStorage.getItem(DP_IGN_REV_KEY);
         // 只有「时间没到」且「rev 也知道」才敢跳过：缺 rev 就不知道从哪个版本往上写
-        if (at && Date.now() - at < DP_IGN_SYNC_MS && rv !== null && rv !== "") {
+        // 镜像不完整（超了镜像预算）就必须去服务器拿全量：跳过会只剩最近那一段，
+        // 老记录「复活」成未忽略
+        // 只认明确的 "1"：标记缺失（老版本写的镜像 / 还没写过）一律当不完整，
+        // 宁可多拉一次，也别拿半份名单当全部（老记录会「复活」成未忽略）
+        var full = false;
+        try { full = localStorage.getItem(DP_IGN_MIRROR_FULL_KEY) === "1"; } catch (_) {}
+        if (full && at && Date.now() - at < DP_IGN_SYNC_MS && rv !== null && rv !== "") {
           // 跳过这次拉取，但把上次记下的 rev 接上 —— 否则本页第一次写会带 rev 0
           // 撞 stale，白白丢掉用户这次操作
           _dpMetaRev.ignore = Number(rv) || 0;
@@ -12373,7 +12476,7 @@
         return null;
       }
       if (!have) return null;
-      return SSD.dpIgnore.persist();      // 一次性迁移：服务器空 → 上传本机这份
+      return SSD.dpIgnore.putAll();       // 一次性迁移：服务器空 → 上传本机这份
     }).then(function (res) {
       try { sessionStorage.setItem(DP_IGN_SYNC_KEY, String(Date.now())); } catch (_) {}
       return res || null;
@@ -12392,12 +12495,88 @@
       if (typeof data.trimmed === "number" && data.trimmed > 0) st.trimmed = data.trimmed;
     }
     _ignoreMemo = st;
-    try { localStorage.setItem(DP_IGNORE_KEY, ignorePayload(st)); }
-    catch (e) { /* 本地存不下就只留内存，服务器那份是准的 */ }
+    ignoreMirror();          // 镜像只装最近一段（1 万条装不进 5.24M 配额）
     return st;
   }
 
-  function ignorePersist() {
+  // 待写队列：只记「这次改了什么」，flush 时按增量发（meta_merge）。
+  // 早先是整包 meta_put：满额 1 万 + 1 万约 3.4MB（外推上界 5MB），点一次忽略就上传一次，
+  // 慢网络必然超时、反代默认 1MB body 上限还会直接 413（2026-12-10）。
+  var _ignPending = { scenes: {}, performers: {}, del: {} };   // del 键 = kind + "\u0000" + key
+  function ignMarkAdd(kind, k, rec) {
+    var dk = kind + "\u0000" + k;
+    if (_ignPending.del[dk]) delete _ignPending.del[dk];
+    _ignPending[kind][k] = rec;
+  }
+  function ignMarkDel(kind, k) {
+    delete _ignPending[kind][k];
+    _ignPending.del[kind + "\u0000" + k] = 1;
+  }
+  function ignPendingCount() {
+    return Object.keys(_ignPending.scenes).length + Object.keys(_ignPending.performers).length +
+      Object.keys(_ignPending.del).length;
+  }
+  function ignPendingClear() { _ignPending = { scenes: {}, performers: {}, del: {} }; }
+  function ignPendingArgs() {
+    return {
+      add: { scenes: _ignPending.scenes, performers: _ignPending.performers },
+      del: Object.keys(_ignPending.del).map(function (kk) {
+        var i = kk.indexOf("\u0000");
+        return kk.slice(0, i) + ":" + kk.slice(i + 1);
+      }),
+    };
+  }
+  // stale：服务器那份覆盖内存后，把本批改动重放上去（幂等，重发安全）
+  function ignReapplyPending(st) {
+    Object.keys(_ignPending.scenes).forEach(function (k) { st.scenes[k] = _ignPending.scenes[k]; });
+    Object.keys(_ignPending.performers).forEach(function (k) { st.performers[k] = _ignPending.performers[k]; });
+    Object.keys(_ignPending.del).forEach(function (kk) {
+      var i = kk.indexOf("\u0000"), kind = kk.slice(0, i), k = kk.slice(i + 1);
+      if (st[kind]) delete st[kind][k];
+    });
+  }
+
+  function ignorePersistNow() {
+    var st = ignoreStore();
+    var r = ignoreTrim(st);
+    var M = window.SSD && SSD.dpMeta;
+    if (!M || typeof M.merge !== "function") {
+      return Promise.resolve({ ok: false, dropped: r.dropped,
+        error: tc("共享存储还没就绪", "shared storage is not ready") });
+    }
+    if (!ignPendingCount()) { ignoreMirror(); return Promise.resolve({ ok: true, dropped: r.dropped }); }
+    if (ignPendingCount() > IGNORE_MERGE_MAX) {      // 只可能是导入这种整批操作
+      return ignorePutAll().then(function (x) { x.dropped = (x.dropped || 0) + r.dropped; return x; });
+    }
+    var attempt = function (n) {
+      return M.merge("ignore", ignPendingArgs()).then(function (res) {
+        if (res && res.ok) {
+          ignPendingClear();
+          ignoreMirror();
+          try { sessionStorage.setItem(DP_IGN_REV_KEY, String(_dpMetaRev.ignore)); } catch (_) {}
+          // 以服务端的淘汰数为准：本地 trim 与服务端是同一个 10000 口径，
+          // 两边相加会把同一次淘汰记两遍（用户看到的「已淘汰 N」会虚高）
+          return { ok: true, dropped: res.dropped || 0 };
+        }
+        if (res && res.stale && res.data && n < 2) {
+          var adopted = ignoreAdopt(res.data);           // 服务器为准
+          ignReapplyPending(adopted);                    // 再叠上本批
+          return attempt(n + 1);
+        }
+        // 真失败：本批作废（调用方会把内存改动回滚），下次操作重新计数
+        ignPendingClear();
+        return { ok: false, stale: !!(res && res.stale), dropped: r.dropped,
+          error: (res && res.error) || "" };
+      }, function (e) {
+        ignPendingClear();
+        return { ok: false, dropped: r.dropped, error: (e && e.message) || String(e) };
+      });
+    };
+    return attempt(0);
+  }
+
+  // 整包写入：只给「服务器为空 → 迁移本机旧数据」用（一次性，之后都走增量）
+  function ignorePutAllNow() {
     var st = ignoreStore();
     var r = ignoreTrim(st);
     var M = window.SSD && SSD.dpMeta;
@@ -12408,16 +12587,12 @@
     return M.put("ignore", { scenes: st.scenes, performers: st.performers, trimmed: st.trimmed || 0 })
       .then(function (res) {
         if (res && res.ok) {
-          try { localStorage.setItem(DP_IGNORE_KEY, ignorePayload(ignoreStore())); }
-          catch (e) { /* 服务器已存下，本地镜像写不进只影响下次启动前的读 */ }
+          ignPendingClear();
+          ignoreMirror();
           try { sessionStorage.setItem(DP_IGN_REV_KEY, String(_dpMetaRev.ignore)); } catch (_) {}
           return { ok: true, dropped: r.dropped };
         }
-        // 别的设备刚改过：以服务器为准整包覆盖，本地这次的改动作废（不自动重发）
-        if (res && res.stale && res.data) {
-          ignoreAdopt(res.data);
-          try { sessionStorage.setItem(DP_IGN_REV_KEY, String(_dpMetaRev.ignore)); } catch (_) {}
-        }
+        if (res && res.stale && res.data) ignoreAdopt(res.data);
         return { ok: false, stale: !!(res && res.stale), dropped: r.dropped,
           error: (res && res.error) || "" };
       }, function (e) {
@@ -12463,6 +12638,7 @@
       // 演员总数只在被截断时存（约 +8 字符/条），管理页用它算「+N」
       if (allNames.length > names.length) snap.pn = allNames.length;
       st.scenes[k] = snap;
+      ignMarkAdd("scenes", k, snap);
     }
     return ignorePersist().then(function (r) {
       // 服务器没存下：把内存里刚加的那条撤掉，界面才不会显示「已忽略」却其实没落盘
@@ -12497,6 +12673,7 @@
       if (o.birthdate) snap.birthdate = String(o.birthdate).slice(0, 10);
       if (o.gender) snap.gender = String(o.gender).slice(0, 24);
       st.performers[k] = snap;
+      ignMarkAdd("performers", k, snap);
     }
     return ignorePersist().then(function (r) {
       if (!r.ok && !r.stale && !prev) {
@@ -12507,6 +12684,18 @@
       return r;
     });
   }
+
+  // 写请求串行化：并发 flush 会拿同一个 rev 去写，后到的那条必然 stale
+  // （实测「恢复全部场景」和「恢复全部演员」同时点，就有一条被判 stale）。
+  // 串行之后第二条带上前一条回来的 rev，不会白丢一次操作。
+  var _ignWriteChain = Promise.resolve();
+  function ignQueue(fn) {
+    var p = _ignWriteChain.then(fn, fn);
+    _ignWriteChain = p.then(function () {}, function () {});
+    return p;
+  }
+  function ignorePersist() { return ignQueue(ignorePersistNow); }
+  function ignorePutAll() { return ignQueue(ignorePutAllNow); }
 
   // ─── 快照补全：把「国籍 / 生日 / 性别 / 别名」补进已有记录 ─────────────────
   // 为什么需要：忽略的入口有三处，手上有多少字段取决于那一处的数据来源。
@@ -12575,6 +12764,7 @@
                 wrote = true;
               }
               if (!wrote) return;
+              ignMarkAdd("performers", k, cur);
               n++;
             }).catch(function () { /* 单条失败不影响其它条 */ });
         });
@@ -12599,6 +12789,7 @@
     var prev = bag[key];
     if (!prev) return Promise.resolve({ ok: true, removed: 0 });
     delete bag[key];
+    ignMarkDel(name, key);
     return ignorePersist().then(function (r) {
       // 服务器没删掉：把记录放回去，别显示成已恢复
       if (!r.ok && !r.stale) {
@@ -12616,6 +12807,7 @@
     var bag = st[name];
     var n = Object.keys(bag).length;
     var prev = bag;
+    Object.keys(bag).forEach(function (k) { ignMarkDel(name, k); });
     st[name] = {};
     return ignorePersist().then(function (r) {
       if (!r.ok && !r.stale) {
@@ -12645,6 +12837,7 @@
     // 进页面时用服务器那份覆盖本地（ignoreBootstrap），以及手动重推
     adopt: ignoreAdopt,
     persist: ignorePersist,
+    putAll: ignorePutAll,
     // 统一的失败文案（stale 与真失败分开说），各页共用
     failText: ignFailText,
     trimmed: function () { return ignoreStore().trimmed || 0; },
@@ -12718,6 +12911,7 @@
             if (v.gender) rec.gender = String(v.gender).slice(0, 24);
           }
           st[kind][k] = rec;
+          ignMarkAdd(kind, k, rec);
           added++;
         });
       });
@@ -12735,8 +12929,16 @@
                    : (w.error || tc("服务器没写进去", "server did not accept the write"))) };
       });
     },
-    // 存储被外部改动（另一个页面 / 手动清过）后重新读盘
-    reload: function () { _ignoreMemo = null; return ignoreStore(); },
+    // 存储被外部改动（另一个页面 / 手动清过）后重新读盘。
+    // 镜像装不下全量时（IGNORE_MIRROR_CHARS）别拿磁盘那份换掉内存：内存里是刚
+    // 从服务器 adopt 下来的全量，磁盘只有最近一段，换掉等于把老记录「放出来」。
+    reload: function () {
+      var full = false;
+      try { full = localStorage.getItem(DP_IGN_MIRROR_FULL_KEY) === "1"; } catch (_) {}
+      if (!full && _ignoreMemo) return _ignoreMemo;
+      _ignoreMemo = null;
+      return ignoreStore();
+    },
   };
 
   // ─── 入库字段开关（§C6）：全局键 SSD:dp:import.v1 ─────────────────────────
@@ -13234,6 +13436,7 @@
     // 共享元数据通道（关注/忽略/性别偏好/已读）：四份数据、一张 rev 表
     dpMeta: {
       rev: _dpMetaRev, get: dpMetaGet, put: dpMetaPut, patch: dpMetaPatch,
+      merge: dpMetaMerge,
       reload: dpMetaReload,
       resetAll: dpMetaReset,
       setRev: function (name, rev) { _dpMetaRev[name] = rev || 0; },

@@ -879,10 +879,13 @@
   // 第 4 张起没有任何读取点 —— 弹窗 detail 一到就整份换掉，存了也是白存。
   var CACHE_IMAGES_PER_SCENE = 3;
   var CACHE_DETAILS_CHARS = 400;    // 卡片描述是 2 行截断，400 字足够且可被搜索
-  // 单份缓存 payload 的字符预算（IDB 路径）。8000 条 × 单条 1.2–1.6KB 约 10–13M，
-  // 取 8M：stashdb（788 字符/条）装得下 8000，TPDB（1181）会先撞预算、约削到 6,700 条
-  // （`totalSeen` 记裁剪前条数，所以这种裁剪在 UI 上看得见）。gzip 后远低于 32MB 总容量（2026-12-09）。
-  var CACHE_BUDGET_CHARS = 8000000;
+  // 单份缓存 payload 的字符预算（IDB 路径）。口径是「单源 8000 条」（2026-12-10）：
+  // 实测单条 newScenes：javstash 1,364 / TPDB 1,414 / stashdb 866 字符；trending 最肥的
+  // TPDB 1,653。按最肥的 1,653 × 8000 ≈ 13.2M 定 14M —— 任何家族装 8000 条都不撞预算。
+  // 早先 8M 只有 stashdb 装得下 8000，TPDB 会先撞预算、约削到 6,700 条
+  // （`totalSeen` 记裁剪前条数，所以这种裁剪在 UI 上看得见）。
+  // gzip 后单源 3–6MB，三源合计仍在 32MB 总容量线下（IDB_CAP_BYTES）。
+  var CACHE_BUDGET_CHARS = 14000000;
   var CACHE_BUDGET_CHARS_LS = 3200000; // localStorage 回退路径：配额 5.24M 字符，留余量
   // 参与容量淘汰的家族；owned / linked / coAvatar / trendingPerf 不在其列（用户数据 + 小缓存）
   var CACHE_FAMILIES = ["newScenes", "trending", "popular", "studios"];
@@ -909,6 +912,15 @@
         if (p.g) o.performer.gender = p.g;
         if (p.i) o.performer.images = [{ url: p.i }];
         return o;
+      });
+    });
+    // 链接：新条目把站点名压成 sn，还原回 {url, site:{name}}；老条目没有 sn → 原样，
+    // 弹窗那边退回域名显示。
+    (e.scenes || []).forEach(function (sc) {
+      if (!sc || !Array.isArray(sc.urls)) return;
+      sc.urls = sc.urls.map(function (u) {
+        if (!u || typeof u !== "object" || !u.sn) return u;
+        return { url: u.url, site: { name: u.sn } };
       });
     });
     // 标签：新条目存的是词典下标，老条目本来就是 [{name}]（没有 tagDict → 原样返回）
@@ -959,7 +971,15 @@
       details: sc.details ? String(sc.details).slice(0, CACHE_DETAILS_CHARS) : sc.details,
       studio: sc.studio ? { id: sc.studio.id, name: sc.studio.name } : sc.studio,
       performers: perf, tags: tags, images: imgs,
-      urls: (sc.urls || []).map(function (u) { return { url: u && u.url }; }),
+      // 站点名一并留着：弹窗的链接标签优先用它（「DMM」），丢了就只能退回域名，
+      // 于是同一个弹窗「网络命中显示品牌、缓存命中显示网址」。老条目没有 sn，
+      // 读取端容忍缺省（退回域名），不必升 fmt。
+      urls: (sc.urls || []).map(function (u) {
+        var o = { url: u && u.url };
+        var sn = u && u.site && u.site.name;
+        if (sn) o.sn = String(sn);
+        return o;
+      }),
     };
   }
 
@@ -1814,18 +1834,19 @@
     });
   }
 
-  // 累计热度榜的发行时间范围（K3）：发现页偏好，跨会话保留，默认不限时间。
+  // 累计热度榜的发行时间范围（K3）：发现页偏好，跨会话保留，默认近一个月（2026-12-10）。
   // tag 标识「这是哪一份数据」：只认起始日。相对范围（近一周/月/年）每天都会算出
   // 新的起始日，所以必须把算出来的日期算进 tag；而「自某日起…」只要日期相同，
   // 拿到的就是同一份数据 —— 两者共用一个 tag，切过去才不会平白重查一次源站。
-  var POP_RANGE_KEYS = ["", "7", "30", "365", "all", "since"];
+  var POP_RANGE_KEYS = ["7", "30", "365", "all", "since"];
+  var POP_DEFAULT_RANGE = "30";   // 未设/非法值 → 近一个月（用户 2026-12-10 定）
   function popularRange() {
     var p = dpPrefs();
-    var key = POP_RANGE_KEYS.indexOf(p.popRange) >= 0 ? (p.popRange || "") : "all";
+    var key = POP_RANGE_KEYS.indexOf(p.popRange) >= 0 ? (p.popRange || "") : POP_DEFAULT_RANGE;
     var since = key === "since" && SSD.range && SSD.range.validDate(p.popSince) ? p.popSince : "";
     if (key === "since" && !since) key = "all";
     var cutoff = key === "all" ? null : (SSD.range ? SSD.range.cutoff(key, since) : null) || null;
-    if (key !== "all" && !cutoff) key = "all";   // 起始日非法（'' 范围）→ 退回不限
+    if (key !== "all" && !cutoff) key = POP_DEFAULT_RANGE;   // 起始日非法 → 退回默认范围
     return { key: key, since: since, cutoff: cutoff, tag: cutoff || "all" };
   }
 
@@ -1963,7 +1984,8 @@
     [["trending", tc("近期热门", "Trending"),
       tc("最近 7 天在 stash-box 上被匹配最多的场景", "Matched most on the stash-box in the last 7 days")],
      ["popular", tc("累计热度", "Popular"),
-      tc("在 stash-box 上被最多用户匹配过的场景（全时段）", "Matched by the most users on the stash-box, all time")]].forEach(function (t) {
+      tc("在 stash-box 上被最多用户匹配过的场景（热度按全时段匹配人数，列表默认近一个月）",
+         "Matched by the most users on the stash-box (popularity is all-time; list defaults to the past month)")]].forEach(function (t) {
       var b = el("button", "ssd-dp-tab" + (sub === t[0] ? " on" : ""), t[1]);
       b.type = "button";
       b.title = t[2];
@@ -7536,8 +7558,8 @@
     // 超上限淘汰过 → 显性提示，不做静默（§3.2）
     if (trimmed > 0) {
       c.appendChild(el("div", "ssd-dp-igntrim",
-        tc("已自动淘汰 " + trimmed + " 条最旧记录（超过 3000 条 / 1,000,000 字符上限）",
-           trimmed + " oldest record(s) were dropped automatically (over the 3000 / 1,000,000-char cap)")));
+        tc("已自动淘汰 " + trimmed + " 条最旧记录（场景 / 演员各 3000 条上限）",
+           trimmed + " oldest record(s) were dropped automatically (over the per-kind cap of 3000)")));
     }
 
     if (!rows.length) {

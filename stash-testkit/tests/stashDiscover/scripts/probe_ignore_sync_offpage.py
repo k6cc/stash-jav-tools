@@ -142,10 +142,18 @@ def main():
         time.sleep(2)
 
         sd.open_stash_page(cli, "/performers/" + performer)
+        # 开关是异步校正的（2026-12-10 实测踩到）：第一次导航仍按 localStorage 里的
+        # `SSD:dp:discoverOn` 缓存注入 discover.js，只有设置拉回来、缓存写成 "0" 之后
+        # 的**下一次文档加载**才真的不注入。所以要再导航一次，否则会误判「关不掉」。
+        time.sleep(3)
+        sd.open_stash_page(cli, "/performers/" + performer)
         st = wait_tab(cli)
         print("page", json.dumps(st, ensure_ascii=False))
         if not st.get("tabLink"):
             print("FAIL no-tab")
+            return
+        if st.get("discoverJs"):
+            print("FAIL discover.js still injected on load #2")
             return
         print("click", sd.eval_async(cli, CLICK_TAB, timeout=20))
         time.sleep(6)

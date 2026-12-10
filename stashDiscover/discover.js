@@ -3434,12 +3434,25 @@
   // 永远 > 0 —— 页头就永远停在「加载中 n/N」，finishBoot 也永远不写失败口径，屏幕上
   // 只剩「在跑、不报错、没结果」。到点强制判超时，让失败口径有机会落地。
   var BOOT_WATCH_MS = 60000;
+  // TPDB 的「先把库内演员的 uuid 解析成整数 id」是本地排队代价：gate 900ms/请求且
+  // 串行预约，每位演员约 +0.9s，60s 只够约 67 位（2026-12-11 基准：100 位 ≈ 89s，
+  // 300 位 ≈ 269s）。不分开档，超过 67 位的库必然被误报成「源没响应」。
+  var BOOT_WATCH_TPDB_MS = 180000;
+  function bootWatchMs() {
+    var tpdb = false;
+    // popSourceIsTPDB 专治「首屏第一帧 _dp.boxes / 数据集都还没到」，这里就用它
+    try { tpdb = popSourceIsTPDB(); } catch (_) {}
+    return tpdb ? BOOT_WATCH_TPDB_MS : BOOT_WATCH_MS;
+  }
   var _bootWatch = {}, _bootAt = {};
   function disarmBootWatch(k) {
     if (_bootWatch[k]) { clearTimeout(_bootWatch[k]); delete _bootWatch[k]; }
   }
   function armBootWatch(k, seq) {
     disarmBootWatch(k);
+    // 分档必须在「装表」时算一次：TPDB 下真实等待要像文案说的那么长，
+    // 否则会出现「第 60 秒报：用了 180 秒还没完成」这种自相矛盾的提示
+    var wms = bootWatchMs();
     _bootWatch[k] = setTimeout(function () {
       delete _bootWatch[k];
       // 期间已经重开一轮 / 已经落地：这条看门狗不作数
@@ -3453,11 +3466,17 @@
       // 直接造 {ssdKind, message}。写 ssdError 会抛 ReferenceError，看门狗当场中断：
       // loading/booting 都不清，页头就永远停在「加载中 n/N」，失败口径也永远不写
       // （2026-12-09 实测：单条 datasets 永不 resolve → 停在 3/4）
+      var wsecs = Math.round(wms / 1000);
+      var prog = (SSD.tpdbProgress && SSD.tpdbProgress()) || null;
       _dp.err[k] = {
         ssdKind: "timeout",
-        message: tc(
-          "数据源 " + Math.round(BOOT_WATCH_MS / 1000) + " 秒内没有响应（" + k + "）",
-          "Source did not answer within " + Math.round(BOOT_WATCH_MS / 1000) + "s (" + k + ")"),
+        // 还在解析演员 = 本地在排队，不是源站没响应（2026-12-11）：两种口径分开说，
+        // 否则用户按「源挂了」的方向去查网络，实际上源一直有回。
+        message: (prog && prog.busy > 0)
+          ? tc("解析演员 " + prog.done + " 位用了 " + wsecs + " 秒还没完成（" + k + "）",
+               "Still resolving cast after " + wsecs + "s — " + prog.done + " done (" + k + ")")
+          : tc("数据源 " + wsecs + " 秒内没有响应（" + k + "）",
+               "Source did not answer within " + wsecs + "s (" + k + ")"),
       };
       if (_dp.refreshPending) delete _dp.refreshPending[k];
       bootDone(k);
@@ -3469,7 +3488,7 @@
       }
       finishBoot();
       afterDataset(k);
-    }, BOOT_WATCH_MS);
+    }, wms);
   }
 
   // 刷新级的同一道闸：doRefresh 先等 refreshAll()（内部先 resolveBase 取源列表），
@@ -3477,22 +3496,30 @@
   // 连一个失败都没有。这里给整轮刷新一个上限。
   var REFRESH_WATCH_MS = 75000;
   var _refreshWatch = 0;
+  // TPDB 下整轮刷新同样要扛「常驻间隔 + 串行解析演员」，75s 会在数据到达之前
+  // 先把页头判死（2026-12-11）：跟首屏共用一档长上限。
+  function refreshWatchMs() {
+    var tpdb = false;
+    try { tpdb = popSourceIsTPDB(); } catch (_) {}
+    return tpdb ? BOOT_WATCH_TPDB_MS : REFRESH_WATCH_MS;
+  }
   function disarmRefreshWatch() {
     if (_refreshWatch) { clearTimeout(_refreshWatch); _refreshWatch = 0; }
   }
   function armRefreshWatch() {
     disarmRefreshWatch();
+    var rms = refreshWatchMs();
     _refreshWatch = setTimeout(function () {
       _refreshWatch = 0;
       if (!_dp.refreshing) return;
-      console.warn("[SSD] refresh stalled:", REFRESH_WATCH_MS + "ms", "view=" + _dp.view);
+      console.warn("[SSD] refresh stalled:", rms + "ms", "view=" + _dp.view);
       _dp.refreshing = false;
       _dp.refreshPending = null;
       setRefreshNote({ text: tc("刷新超时：数据源没有响应",
         "Refresh timed out — the source did not answer"), fail: true });
       syncChrome();
       if (_dp.view !== "overview") render();
-    }, REFRESH_WATCH_MS);
+    }, rms);
   }
 
   function bootMark(k) {    if (_dp.refreshing) return;                 // 手动刷新有自己的 n/N，别两套叠着写

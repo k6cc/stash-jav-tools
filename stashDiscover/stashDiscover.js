@@ -1210,15 +1210,27 @@
 
   // 一批 uuid → { ids: [整数], skipped: [uuid], byId: {整数: uuid} }，并发 4。
   // byId 用于「按工作室查询」时把召回的场景归回被查的那个工作室（见 tpdbSinceScenes）。
+  // 解析进度（2026-12-11，论坛 TheShark 的「发现页 TPDB 60s 超时」）：uuid → 整数 id
+  // 是 TPDB 独有的前置步骤，gate 900ms/请求且串行预约 ⇒ 每位演员约 +0.9s，60s 只够
+  // 约 67 位。这里只累计「已完成多少位、还有几路在跑」，供发现页把「本地排队」和
+  // 「源没响应」分开说，不参与任何取数判断（读不到就当 0）。
+  var _tpdbProg = { busy: 0, done: 0 };
+  function tpdbProgress() { return { busy: _tpdbProg.busy, done: _tpdbProg.done }; }
+
   function tpdbResolveIds(box, kind, uuids, timeoutMs) {
     var ids = [], skipped = [], byId = {}, idx = 0;
+    _tpdbProg.busy++;
     function wave() {
-      if (idx >= uuids.length) return { ids: ids, skipped: skipped, byId: byId };
+      if (idx >= uuids.length) {
+        _tpdbProg.busy--;
+        return { ids: ids, skipped: skipped, byId: byId };
+      }
       var chunk = uuids.slice(idx, idx + 4);
       idx += 4;
       return Promise.all(chunk.map(function (u) {
         return tpdbResolveId(box, kind, u, timeoutMs);
       })).then(function (res) {
+        _tpdbProg.done += chunk.length;
         res.forEach(function (id, i) {
           if (id != null) { ids.push(id); byId[id] = chunk[i]; }
           else skipped.push(chunk[i]);
@@ -13554,6 +13566,8 @@
     // per_page 上限自学习（2026-12-09）：手动刷新时清掉学到的值，逼下一次查询重探
     tpdbPerPage: tpdbPerPage,
     tpdbPerPageReset: tpdbPerPageReset,
+    // 演员解析进度（2026-12-11）：{busy, done}，只给「排队中 vs 源没响应」分口径用
+    tpdbProgress: tpdbProgress,
     boxRateLimiter: _boxRateLimiter,
     // 失败原因槽位（2026-12-09）：取数层把 kind/status 记在这里，页面层用 null 的原位
     // 换成带原因的错误，别再统一成「Unknown error (partial fetch failure)」

@@ -1675,9 +1675,13 @@ body .ssd-tab-pane .filtered-list-toolbar .ssd-range .ssd-range-since > :last-ch
   line-height: 1;
   /* Same small tier as .ssd-btn-sm (11px / 22px), weight 500 (non-clickable badge);
      translucent fill — solid = interactive */
-  background: rgba(233, 236, 239, 0.14);
-  border: 1px solid rgba(233, 236, 239, 0.28);
-  color: #f1f3f5;
+  /* 底色/边框/字一律取主题 token：场景详情弹窗作用域里 --ssd-modal-* 已映射到
+     --sx-*（css:1339-1342），白/深主题各自有一套值。原先硬编码
+     rgba(233,236,239,.14) + #f1f3f5 是深色主题那一档，白主题下底与字都近白
+     ⇒ 白底白字（用户 2026-12-11 反馈）。深色主题下 token 取值与旧值等价。 */
+  background: color-mix(in srgb, var(--ssd-modal-text) 12%, transparent);
+  border: 1px solid var(--ssd-modal-border);
+  color: var(--ssd-modal-text);
   white-space: nowrap;
 }
 /* Clickable performer name — solid button (interactive = solid), pill radius.

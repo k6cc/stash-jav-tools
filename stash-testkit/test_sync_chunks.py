@@ -152,6 +152,57 @@ def main():
     keys = sorted(c["key"] for c in r.get("chunks") or [])
     check("catalog 只剩本周", keys == [week], str(keys))
 
+    # ── 超 2MB 自动切分（§14）──────────────────────────────────────────────
+    def bulk(prefix, day, n, details_pad=400):
+        return [scene("%s%04d" % (prefix, i), day, ["p1"], ["t1"],
+                      details="明细" * details_pad) for i in range(n)]
+
+    print("[9] 整周超 2MB → 按天切")
+    big = bulk("91", "2026-12-09", 480) + bulk("92", "2026-12-10", 480)
+    r = run_op(host, key, {"mode": "sync_put", "host": HOST_TAG, "syncMode": "full", "scenes": big})
+    keys = sorted(c["key"] for c in r.get("chunks") or [])
+    check("切成两天分片", keys == [week + "#1209", week + "#1210"], str(keys))
+    check("没有 oversized", not (r.get("oversized") or []), str(r.get("oversized")))
+    rows = {c["key"]: c["rows"] for c in r.get("chunks") or []}
+    check("每天 480 行", rows.get(week + "#1209") == 480 and rows.get(week + "#1210") == 480, str(rows))
+    check("只有周块消失", week not in keys, str(keys))
+
+    print("[10] incr 往已拆分的周里加一条")
+    r = run_op(host, key, {"mode": "sync_put", "host": HOST_TAG, "syncMode": "incr",
+                           "scenes": [scene("9301", "2026-12-10", ["p2"], ["t2"], details="新来的一条")]})
+    check("只写当天那一片", (r.get("written") or []) == [week + "#1210"], str(r.get("written")))
+    check("另一天保持不动", (week + "#1209") in (r.get("skipped") or []), str(r.get("skipped")))
+    rows = {c["key"]: c["rows"] for c in r.get("chunks") or []}
+    check("当天变 481 行、另一天仍 480",
+          rows.get(week + "#1210") == 481 and rows.get(week + "#1209") == 480, str(rows))
+    check("没有多出分片", len(r.get("written") or []) == 1, str(r.get("written")))
+
+    print("[11] 数据缩回整周 → 分片收回")
+    r = run_op(host, key, {"mode": "sync_put", "host": HOST_TAG, "syncMode": "full",
+                           "scenes": [scene("9401", "2026-12-09", ["p1"], ["t1"]),
+                                      scene("9402", "2026-12-10", ["p1"], ["t1"])]})
+    keys = sorted(c["key"] for c in r.get("chunks") or [])
+    check("又只剩整周块", keys == [week], str(keys))
+    check("旧分片全下线",
+          sorted(r.get("dropped") or []) == [week + "#1209", week + "#1210"], str(r.get("dropped")))
+    r = run_op(host, key, {"mode": "chunk_get", "host": HOST_TAG, "keys": [week + "#1209"]})
+    check("分片文件已删", (r.get("missing") or []) == [week + "#1209"], str(r.get("missing")))
+
+    print("[12] 单天仍超 2MB → 固定 4 桶")
+    big2 = bulk("81", "2026-12-10", 900)
+    r = run_op(host, key, {"mode": "sync_put", "host": HOST_TAG, "syncMode": "full", "scenes": big2})
+    keys = sorted(c["key"] for c in r.get("chunks") or [])
+    check("切成 4 个桶", len(keys) == 4 and all(k.startswith(week + "#1210-") for k in keys), str(keys))
+    rows = {c["key"]: c["rows"] for c in r.get("chunks") or []}
+    check("桶行数合计 900", sum(rows.values()) == 900, str(rows))
+    check("桶号连续 0..3", [k[-1] for k in keys] == ["0", "1", "2", "3"], str(keys))
+
+    print("[13] 分片各按自己的 maxDate 被 prune")
+    r = run_op(host, key, {"mode": "sync_put", "host": HOST_TAG, "syncMode": "full",
+                           "windowDays": 1, "spillDays": 0, "scenes": big2})
+    check("4 个分片全被 prune", len(r.get("pruned") or []) == 4 and not (r.get("chunks") or []),
+          str(r.get("pruned")) + " / " + str(r.get("chunks")))
+
     print()
     if fails:
         print("FAILED: %d" % len(fails))

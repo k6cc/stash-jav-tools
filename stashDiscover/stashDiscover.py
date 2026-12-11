@@ -1951,6 +1951,9 @@ SYNC_WINDOW_DEFAULT = 30       # 只在调用方没传 windowDays 时兜底；�
 SYNC_PREVIEW_KEY = "preview"   # 未来日期（预告）单独成块
 SYNC_IMAGES_PER_SCENE = 3
 SYNC_CHUNK_MAX_BYTES = 2 * 1024 * 1024
+# 超限切分：键只由「日期 + id 哈希」决定（不看体积），增量落点才稳定。
+# 周 → 天（#MMDD）→ 固定 4 桶（-0..3）；4 桶仍超就照写并记 oversized。
+SYNC_SPLIT_BUCKETS = 4
 
 
 def sync_dir(host):
@@ -2151,30 +2154,72 @@ def _arg_raw(stash, key, default=None):
     return v
 
 
-def _merge_chunk(d, key, raw_scenes):
-    """增量：把新场景并进已有块，只扩字典不重排（下标必须稳定）。"""
-    old = _read_chunk(d, key) or {}
-    perf_index = dict(old.get("perfIndex") or {})
-    tag_dict = list(old.get("tagDict") or [])
-    tag_idx = {nm: i for i, nm in enumerate(tag_dict)}
-    by_id = {str(s.get("id")): s for s in (old.get("scenes") or [])}
+def _base_of(key):
+    """分片键 → 所属基准块：2026-W50#1210-2 → 2026-W50；preview#1224 → preview。"""
+    k = str(key or "")
+    i = k.find("#")
+    return k[:i] if i >= 0 else k
+
+
+def _bucket_of(sid):
+    h = hashlib.sha1(str(sid or "").encode("utf-8")).hexdigest()
+    return int(h[:2], 16) % SYNC_SPLIT_BUCKETS
+
+
+def _day_key(base, day):
+    d = str(day or "")[:10]
+    mmdd = (d[5:7] + d[8:10]) if len(d) == 10 else "0000"
+    return "%s#%s" % (base, mmdd)
+
+
+def _expand_slim(chunk, sc):
+    """把已落盘的瘦场景还原成 _build_chunk 吃得下的形状（标签下标、演员 id 都要展开）。"""
+    perf_index = chunk.get("perfIndex") or {}
+    tag_dict = chunk.get("tagDict") or []
+    perf = []
+    for pid in sc.get("performers") or []:
+        rec = perf_index.get(str(pid)) or {}
+        perf.append({"performer": {"id": pid, "name": rec.get("n") or "", "gender": rec.get("g")}})
+    tags = []
+    for idx in sc.get("tags") or []:
+        if isinstance(idx, int) and 0 <= idx < len(tag_dict):
+            tags.append({"name": tag_dict[idx]})
+    urls = []
+    for u in sc.get("urls") or []:
+        item = {"url": (u or {}).get("url")}
+        if (u or {}).get("sn"):
+            item["site"] = {"name": u["sn"]}
+        urls.append(item)
+    out = dict(sc)
+    out["performers"] = perf
+    out["tags"] = tags
+    out["images"] = [{"url": (im or {}).get("url")} for im in sc.get("images") or []]
+    out["urls"] = urls
+    return out
+
+
+def _parts_for(base, raw_scenes):
+    """按 2MB 上限把一组场景切成 1..N 个块；键只由日期与 id 决定，重跑结果一致。"""
+    whole, text = _build_chunk(base, raw_scenes)
+    if len(text.encode("utf-8")) <= SYNC_CHUNK_MAX_BYTES:
+        return [whole]
+    by_day = {}
     for sc in raw_scenes:
-        slim = _slim_scene(sc, perf_index, tag_dict, tag_idx)
-        by_id[str(slim.get("id"))] = slim
-    slim = _sort_scenes(list(by_id.values()))
-    dates = [s["release_date"] for s in slim if s.get("release_date")]
-    payload = {
-        "key": key,
-        "fm": SYNC_FMT,
-        "rows": len(slim),
-        "hash": _chunk_hash(slim, perf_index, tag_dict),
-        "minDate": min(dates) if dates else "",
-        "maxDate": max(dates) if dates else "",
-        "perfIndex": perf_index,
-        "tagDict": tag_dict,
-        "scenes": slim,
-    }
-    return payload, old.get("hash") or ""
+        by_day.setdefault(str((sc or {}).get("release_date") or "")[:10], []).append(sc)
+    parts = []
+    for day in sorted(by_day):
+        group = by_day[day]
+        dkey = _day_key(base, day)
+        dwhole, dtext = _build_chunk(dkey, group)
+        if len(dtext.encode("utf-8")) <= SYNC_CHUNK_MAX_BYTES:
+            parts.append(dwhole)
+            continue
+        buckets = {}
+        for sc in group:
+            buckets.setdefault(_bucket_of((sc or {}).get("id")), []).append(sc)
+        for b in sorted(buckets):
+            parts.append(_build_chunk("%s-%d" % (dkey, b), buckets[b])[0])
+    return parts
 
 
 def _ingest(host, scenes, mode="full", window=None, spill=None, sweep=False,
@@ -2197,45 +2242,79 @@ def _ingest(host, scenes, mode="full", window=None, spill=None, sweep=False,
         groups.setdefault(_chunk_key((sc or {}).get("release_date")), []).append(sc)
 
     written, new_meta, skipped, oversized = [], {}, [], []
-    for key, group in groups.items():
-        old_hash = ""
-        # 预告块每次都整块重取：未来日期会被改期/删条目，增量合并会留下幽灵
-        if mode == "incr" and key in old_meta and not (sweep and key == SYNC_PREVIEW_KEY):
-            payload, old_hash = _merge_chunk(d, key, group)
-        else:
-            payload, _ = _build_chunk(key, group)
-            old_hash = ""
+    dropped_early = []
+    # 旧块按「基准块」归族：2026-W50 / 2026-W50#1210 / 2026-W50#1210-2 同属 2026-W50
+    family_old = {}
+    for k, m in old_meta.items():
+        family_old.setdefault(_base_of(k), {})[k] = m
+
+    for base, group in groups.items():
+        fam = family_old.get(base) or {}
+        # 预告整块重取：未来日期会被改期/删条目，合并会留下幽灵
+        rebuild = fam and mode == "incr" and not (sweep and base == SYNC_PREVIEW_KEY)
+        raw = list(group)
+        if rebuild:
+            # 以「周」为单位重建而不是按分片并：分片边界随体积变，按块合并会错位
+            by_id = {}
+            for k in sorted(fam):
+                ch = _read_chunk(d, k) or {}
+                for sc in ch.get("scenes") or []:
+                    by_id[str(sc.get("id"))] = _expand_slim(ch, sc)
+            for sc in raw:
+                by_id[str(sc.get("id"))] = sc
+            raw = list(by_id.values())
+
+        keep_keys = set()
+        for payload in _parts_for(base, raw):
+            key = payload["key"]
+            keep_keys.add(key)
+            text = _canonical(payload)
+            prev = fam.get(key)
             # 内容一样就不必重写（文件不在、清单里没记，都当作"要写"）
-            if key in old_meta and os.path.isfile(_chunk_path(d, key)):
-                old_hash = old_meta[key].get("hash") or ""
-        text = _canonical(payload)
-        if payload["hash"] == old_hash:
-            skipped.append(key)          # 没变就不重写，mtime 可作排查依据
-            continue
-        if len(text.encode("utf-8")) > SYNC_CHUNK_MAX_BYTES:
-            oversized.append(key)        # 超 2MB 的块留给 §1.3 的 3 天切分
-        _write_atomic(_chunk_path(d, key), text)
-        written.append(key)
-        new_meta[key] = _chunk_meta(payload, text)
+            old_hash = ""
+            if prev and os.path.isfile(_chunk_path(d, key)):
+                old_hash = prev.get("hash") or ""
+            if payload["hash"] == old_hash:
+                skipped.append(key)
+                new_meta[key] = prev
+                continue
+            if len(text.encode("utf-8")) > SYNC_CHUNK_MAX_BYTES:
+                oversized.append(key)    # 单日 4 桶仍超限：照写，留痕（治源站口径而非继续拆）
+            _write_atomic(_chunk_path(d, key), text)
+            written.append(key)
+            new_meta[key] = _chunk_meta(payload, text)
+
+        # 这一族里没再出现的分片（数据缩回整周、或某天整片消失）整块下线
+        for k in sorted(fam):
+            if k in keep_keys:
+                continue
+            dropped_early.append(k)
+            try:
+                os.remove(_chunk_path(d, k))
+            except OSError:
+                pass
 
     # full 的语义是"这一次就是该窗口的全貌"：没出现在本轮的块属于源站已删，整块下线
-    dropped = []
+    dropped = list(dropped_early)
     if mode != "incr":
         for key in list(old_meta):
-            if key in groups:
+            if _base_of(key) in groups or key in dropped:
                 continue
             dropped.append(key)
             try:
                 os.remove(_chunk_path(d, key))
             except OSError:
                 pass
-    elif sweep and SYNC_PREVIEW_KEY in old_meta and SYNC_PREVIEW_KEY not in groups:
+    elif sweep and SYNC_PREVIEW_KEY not in groups:
         # 整轮扫过却没有未来日期的条目 → 源站已把预告下架/改期
-        dropped.append(SYNC_PREVIEW_KEY)
-        try:
-            os.remove(_chunk_path(d, SYNC_PREVIEW_KEY))
-        except OSError:
-            pass
+        for k in [x for x in old_meta if _base_of(x) == SYNC_PREVIEW_KEY]:
+            if k in dropped:
+                continue
+            dropped.append(k)
+            try:
+                os.remove(_chunk_path(d, k))
+            except OSError:
+                pass
 
     # 窗口外（窗口 + 余量）的块整块丢掉，文件一起删
     cutoff = (datetime.date.today() - datetime.timedelta(days=window + spill)).isoformat()
@@ -2287,10 +2366,15 @@ def _ingest(host, scenes, mode="full", window=None, spill=None, sweep=False,
 
 
 def _arg_int(stash, key, default, lo, hi):
-    try:
-        v = int(_arg_raw(stash, key, default) or default)
-    except (TypeError, ValueError):
+    raw = _arg_raw(stash, key, None)
+    if raw is None or raw == "":
         v = default
+    else:
+        try:
+            # 显式 0 是有效值（spillDays=0 = 不留余量），不能走 `or default`
+            v = int(raw)
+        except (TypeError, ValueError):
+            v = default
     return max(lo, min(v, hi))
 
 
@@ -2314,7 +2398,7 @@ def do_sync_put(stash, zh=True):
     emit_result(out)
 
 
-# ─── 取数：py 直连 stash-box（GraphQL 源；TPDB 仍由前端取数）────────────────
+# ─── 取数：py 直连源站（GraphQL 源走 stash-box；TPDB 走它自家 REST）──────────
 SYNC_BOX_PAGE_SIZE = 500
 SYNC_BOX_MAX_PAGES = 20
 SYNC_PERF_BATCH = 200

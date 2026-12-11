@@ -8,7 +8,7 @@
 
 **用户说「发版」但没给版本号时，默认只递增最后一位（patch）**（2026-12-11 用户定的口径）：`v1.3.1 → v1.3.2`，不做 minor / major 判断、不因为「这轮改动看起来大」自己跳号。只有用户明确写出 `vX.Y.Z`、或明说「升 minor / major」时才按那个来；拿不准就问一句，别先改版本号。
 
-**rc / 测试版（2026-12-11 定）**：大功能先给部分用户试装时版本号带 `-rcN`（如 `2.10.0-rc1`），tag 同名 `stashDiscover-v2.10.0-rc1`。`release.yml` 会照常打包并建 Release，但**跳过 `index.yml` 更新**、Release 标 Pre-release；手工装的 rc 从此不走自动更新，要换回正式版得先删再加。完整口径（install/回退/数据约束/验证清单）见 `docs/reference/rc-release.md`。
+**rc / 测试版（2026-12-11 定，2026-12-12 改口径）**：大功能先给部分用户试装时版本号带 `-rcN`（如 `2.10.0-rc1`），tag 同名 `stashDiscover-v2.10.0-rc1`。`release.yml` 照常打包、建 Release（Pre-release）、**并更新插件源 `index.yml`**（方便指定用户直接从「插件源」安装/升级），但 **`sync_readme.py` 跳过、README 版本表只反映正式版**（`stash-plugins` 侧 `sync_readme.py` 也忽略带 `-` 的预发布版本，两道闸缺一不可）。代价：rc 在源里期间，任何装本源的实例点「检查更新」都会看到它。完整口径见 `docs/reference/rc-release.md`。
 
 **权威版本号 = 各插件 `<name>.yml` 的 `version:`**，其余位置必须与之一致。通用同步项：
 

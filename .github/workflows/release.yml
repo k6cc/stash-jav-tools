@@ -14,10 +14,14 @@ name: release
 # 需要 STASH_PLUGINS_TOKEN secret（PAT with repo scope）跨仓库 push。
 # secret 未设置时跳过 index.yml 更新，仅创建 release。
 #
-# rc / beta（tag 带 -rc）：照常打包与建 Release，但**跳过 index.yml 更新**、Release 标
-# Pre-release。这样测试版不进插件源，用户点「检查更新」看不到它，只能从 Release 页手动
-# 下载 zip 安装。注意 tag 通配 `v*.*.*` 仍然匹配 `v2.10.0-rc1`，所以拦截点必须在这一步
-# 的 if 上，而不是靠 tag 命名。
+# rc / beta（tag 带 -rc）：2026-12-12 用户改口径 —— rc **也写进插件源**，让指定用户能
+# 直接从「插件源」安装/升级（省掉 Release 页下载 zip 那步）；但 **README 版本表始终只
+# 反映正式版**：本 workflow rc 时跳过 sync_readme.py、只 stage index.yml；
+# stash-plugins 侧被 push 触发的 sync-readme.yml 里，sync_readme.py 同样忽略带 `-` 的
+# 预发布版本，两侧同一口径，README 不会被 rc 覆盖。
+# 代价（必须知道）：index.yml 是所有人共用的那条源，rc 进源后任何人点「检查更新」都会
+# 看到这个 rc（Stash 比的是 date 而非 version）。rc 收敛成正式版时，正式版的 release
+# 会用同一条 awk 规则覆盖同一 id 的 version/date/path/sha，无需手工删条目。
 
 on:
   push:
@@ -86,11 +90,9 @@ jobs:
           echo "date     : $TS"
           echo "path     : $PATH_URL"
 
-      - name: Update stash-plugins index.yml and README
-        # rc / beta 版本不进插件源（用户 2026-12-11 定）：tag 里带 -rc 时只出 Release 产物，
-        # 不更新 index.yml —— 否则用户点「检查更新」会拉到未定型的测试版。
+      - name: Update stash-plugins index.yml (+ README on stable only)
+        # rc 进源但不进 README：这一步 rc 时照常改 index.yml，只跳 sync_readme.py。
         # 判断用 tag 而非 version，两者本来就同源（version = tag 去掉 `<插件>-v` 前缀）。
-        if: ${{ !contains(github.ref_name, '-rc') }}
         env:
           PLUGIN_ID: ${{ steps.ver.outputs.plugin_id }}
           VERSION: ${{ steps.ver.outputs.version }}
@@ -98,6 +100,7 @@ jobs:
           DATE: ${{ steps.meta.outputs.ts }}
           PATH_URL: ${{ steps.meta.outputs.path_url }}
           SHA: ${{ steps.meta.outputs.sha }}
+          PRERELEASE: ${{ contains(github.ref_name, '-rc') }}
           STASH_PLUGINS_TOKEN: ${{ secrets.STASH_PLUGINS_TOKEN }}
         run: |
           if [ -z "$STASH_PLUGINS_TOKEN" ]; then
@@ -143,10 +146,15 @@ jobs:
             # .github/workflows/validate-index.yml
             python3 scripts/validate_index.py plugins/main/index.yml || {
               echo "✗ plugins/main/index.yml is not valid YAML — refusing to push"; exit 1; }
-            # 从 index.yml 同步 README 版本表（复用仓库自带脚本，幂等）；
-            # 失败不阻塞 index.yml 提交，README 由 stash-plugins 的 sync-readme.yml 兜底
-            python3 scripts/sync_readme.py || echo "⚠ sync_readme.py failed — README left to fallback workflow"
-            git add plugins/main/index.yml README.md
+            # README 版本表只在正式版同步（复用仓库自带脚本，幂等）；rc 一律跳过，
+            # README 保持上一个正式版。失败不阻塞 index.yml 提交，由 sync-readme.yml 兜底
+            if [ "$PRERELEASE" = "true" ]; then
+              echo "rc build — index.yml 照常更新，README 版本表跳过"
+              git add plugins/main/index.yml
+            else
+              python3 scripts/sync_readme.py || echo "⚠ sync_readme.py failed — README left to fallback workflow"
+              git add plugins/main/index.yml README.md
+            fi
             if git diff --cached --quiet; then
               echo "index.yml and README.md already up to date — nothing to commit"
               exit 0

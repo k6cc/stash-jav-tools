@@ -22,7 +22,7 @@
   window.__ssdLoaded = true;
 
   var PLUGIN_ID = "stashDiscover";
-  var PLUGIN_VERSION = "2.9.36";
+  var PLUGIN_VERSION = "2.10.0-rc1";
   // DOM event fired after a discover-page scene is saved to the library;
   // discover.js listens and drops the card from its results
   var SCENE_SAVED_EVENT = "ssd:scene-saved";
@@ -14203,11 +14203,15 @@
       var genAt = cat ? Number(cat.generatedAt || 0) : 0;
       // py 写的是秒级时间戳（实测 1797002728），前端一律按毫秒比 —— 不换算会永远判过期
       if (genAt && genAt < 1e11) genAt *= 1000;
-      // 没有镜像 / 生成时间太旧 / 窗口跟发现页设置不一致 → 先让服务端补一轮
-      var stale = !cat || !genAt || (Date.now() - genAt) > DP_SYNC_REFRESH_MS ||
-                  (ctx.recentDays > 0 && Number(cat.windowDays) !== ctx.recentDays);
+      // 窗口口径（2026-12-12 实测修）：镜像落在 plugin-data 里、跨设备共享，轮询**完全不碰窗口**
+      // —— 收窄会把别人的长窗镜像裁掉（实测 catalog.windowDays 被改成 7、7 块掉到 4 块），
+      // 加宽走 incr 又补不上历史（incr 只从水位退一天）。窗口变化一律交给发现页：
+      // 它按「窗口变大 / 无 catalog → full，变小 → incr」处理（§6#7）。轮询只按「镜像太旧」补一轮。
+      var catDays = cat ? Number(cat.windowDays || 0) : 0;
+      var stale = !cat || !genAt || (Date.now() - genAt) > DP_SYNC_REFRESH_MS;
       if (!stale) return cat;
-      return runPluginOp({ mode: "sync_fetch", host: host, syncMode: "incr", windowDays: ctx.recentDays })
+      var fetchDays = cat ? catDays : (Number(ctx.recentDays) || 0);
+      return runPluginOp({ mode: "sync_fetch", host: host, syncMode: "incr", windowDays: fetchDays })
         .then(function (r) {
           var src = (r && r.sources && r.sources[0]) || null;
           if (src && src.ok === false) throw new Error(String(src.error || "sync_fetch failed"));
@@ -14229,6 +14233,14 @@
           });
         });
         if (!scenes.length) return dpCachedUnread();
+        // 镜像可能比本机窗口宽（另一台设备加宽过）→ 计数前按本机 cutoff 剔一遍下界，
+        // 否则短窗用户的角标会把镜像里窗口外的片也算进来（与发现页口径不符）
+        if (ctx.cutoff) {
+          scenes = scenes.filter(function (sc) {
+            return !(sc && sc.release_date && sc.release_date < ctx.cutoff);
+          });
+          if (!scenes.length) return dpCachedUnread();
+        }
         var skipPrev = ctx.prefs.notifyPreviewScenes !== true;
         var pollToday = localDateStr(new Date());
         return dpCountUnread(ctx.ep, ctx.mine, scenes, skipPrev, pollToday).then(function (n) {

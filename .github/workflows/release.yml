@@ -13,6 +13,11 @@ name: release
 #   5. 创建 GitHub Release（上传 zip）
 # 需要 STASH_PLUGINS_TOKEN secret（PAT with repo scope）跨仓库 push。
 # secret 未设置时跳过 index.yml 更新，仅创建 release。
+#
+# rc / beta（tag 带 -rc）：照常打包与建 Release，但**跳过 index.yml 更新**、Release 标
+# Pre-release。这样测试版不进插件源，用户点「检查更新」看不到它，只能从 Release 页手动
+# 下载 zip 安装。注意 tag 通配 `v*.*.*` 仍然匹配 `v2.10.0-rc1`，所以拦截点必须在这一步
+# 的 if 上，而不是靠 tag 命名。
 
 on:
   push:
@@ -82,6 +87,10 @@ jobs:
           echo "path     : $PATH_URL"
 
       - name: Update stash-plugins index.yml and README
+        # rc / beta 版本不进插件源（用户 2026-12-11 定）：tag 里带 -rc 时只出 Release 产物，
+        # 不更新 index.yml —— 否则用户点「检查更新」会拉到未定型的测试版。
+        # 判断用 tag 而非 version，两者本来就同源（version = tag 去掉 `<插件>-v` 前缀）。
+        if: ${{ !contains(github.ref_name, '-rc') }}
         env:
           PLUGIN_ID: ${{ steps.ver.outputs.plugin_id }}
           VERSION: ${{ steps.ver.outputs.version }}
@@ -162,3 +171,5 @@ jobs:
           files: ${{ steps.ver.outputs.plugin_id }}-v${{ steps.ver.outputs.version }}.zip
           generate_release_notes: true
           fail_on_unmatched_files: true
+          # rc 打上 Pre-release 标记：Release 页明确标注、不出现在 Latest 里
+          prerelease: ${{ contains(github.ref_name, '-rc') }}

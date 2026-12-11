@@ -13922,13 +13922,50 @@
     }).catch(function () { return false; });
   }
 
+  // ── 轮询状态（poll.v1）──────────────────────────────────────────────────
+  // 2026-12-11 扩成 { lastAt, watermark, fullAt, scenes[] }，旧结构 { lastAt } 照读：
+  //  · watermark  已计入角标的水位 = 见过的「≤今天」的 release_date 最大值。下轮只查
+  //               date > watermark；**预告永不进水位**，否则水位被推到未来会静默漏片。
+  //  · fullAt     上次全窗口对账时间，超过 7 天强制跑一次全窗口（增量必漏三类：
+  //               后补挂演员、release_date 往早改、源站删下架）。
+  //  · scenes     窗口内场景的本地镜像（最小字段 {i:id,d:release_date,p:[关注内演员],c:code}）。
+  //               必须存：角标是「窗口内还有多少未读」的绝对数，只数增量会让老未读
+  //               突然消失（打开一次角标从 5 掉到 1）。镜像同时兼任早停的已知集。
+  //  · 预告不需要单独存 —— 它就在镜像里，跨天后 release_date 到今天就自然被计入。
+  var DP_POLL_MIRROR_MAX = 2000;
+  var DP_POLL_RECONCILE_MS = 7 * 24 * 3600 * 1000;
+
+  function dpPollState() {
+    var s = null;
+    try { s = JSON.parse(localStorage.getItem(DP_POLL_KEY) || "null"); } catch (_) {}
+    s = s || {};
+    return {
+      lastAt: s.lastAt || 0,
+      watermark: s.watermark || null,
+      fullAt: s.fullAt || 0,
+      scenes: Array.isArray(s.scenes) ? s.scenes : [],
+    };
+  }
+  function dpPollSaveState(s) {
+    try { localStorage.setItem(DP_POLL_KEY, JSON.stringify(s)); } catch (_) {}
+  }
+
   function dpPollRun() {
     var follow = {};
     try { follow = JSON.parse(localStorage.getItem(DP_FOLLOW_KEY) || "{}") || {}; } catch (_) {}
     var list = (follow && follow.performers) || {};
     var ids = Object.keys(list);
-    var stamp = function (n) {
-      try { localStorage.setItem(DP_POLL_KEY, JSON.stringify({ lastAt: Date.now() })); } catch (_) {}
+    // 写回状态时保留 watermark / scenes 等富字段，只推 lastAt（旧实现整份覆盖成
+    // { lastAt }，会把增量水位一并抹掉）
+    var stamp = function (n, patch) {
+      var st = dpPollState();
+      st.lastAt = Date.now();
+      if (patch) {
+        if (patch.watermark) st.watermark = patch.watermark;
+        if (patch.fullAt) st.fullAt = patch.fullAt;
+        if (patch.scenes) st.scenes = patch.scenes;
+      }
+      dpPollSaveState(st);
       dpWriteUnread(n);
       return n;
     };
@@ -13947,34 +13984,54 @@
     // TPDB 场景端点自 2026-12 起 per_page 上限 25，请求值会被 callBoxSceneList 按
     // 学到的上限夹住（2026-12-09）；TPDB 只发 1 次逻辑调用，页数上限在
     // tpdbSinceScenes 内部（TPDB_MAX_PAGES_BATCH=6），所以实际是 6×25=150 条。
-    // 其余源仍是 5 页 × 100 = 500 条。改这里的数字之前先回来问一句。
+    // 其余源：无水位时 5 页 × 100 = 500 条；有水位（增量）时 3 页 × 100 = 300 条。
+    // 改这里的数字之前先回来问一句。
     var POLL_PER_PAGE = 100;
-    var POLL_MAX_PAGES = 5;
-    var POLL_PAGE_TARGET = POLL_PER_PAGE * POLL_MAX_PAGES;
-    function pollCollectScenes(box, input) {
+    var POLL_MAX_PAGES = 5;        // 全窗口（首次开启 / 7 天对账）
+    var POLL_INCR_MAX_PAGES = 3;   // 有水位：只补新片，300 条足够
+    // 关注演员分批（2026-12-11）：以前把整个关注列表塞一个 performers INCLUDES。
+    // 现在 >100 位就分批，批间由全局限速器管；批内不再串页等别批。
+    var POLL_BATCH = 100;
+
+    // 一批关注演员的增量取数。dateFrom=null 表示不限窗口（recentDays=0）。
+    // knownSet 有值就做早停：DATE DESC 下整页都已在本地见过 → 后面不会再有新的。
+    function pollFetchBatch(box, mine, dateFrom, maxPages, knownSet) {
       // TPDB 走 REST：tpdbSinceScenes 自己会从第 1 页往后翻到窗口边界（内部上限
       // TPDB_MAX_PAGES_BATCH = 6 页 / 10 秒），而且它**不认调用方传的 page**。
       // 外层再要第 2、3 页就是把它刚拉过的那批重新拉一遍（2026-12-08 修）——
       // 所以 TPDB 只发一次逻辑调用，它的 6 页在内部完成。
-      var maxPages = isTPDBBox(box) ? 1 : POLL_MAX_PAGES;
+      var pages = isTPDBBox(box) ? 1 : maxPages;
+      var target = POLL_PER_PAGE * maxPages;
       var all = [];
       var page = 1;
       function step() {
-        var q = { page: page, per_page: POLL_PER_PAGE };
-        Object.keys(input).forEach(function (k) { q[k] = input[k]; });
-        return callBoxSceneList(box, q).then(function (qs) {
+        var q = {
+          performers: { value: mine, modifier: "INCLUDES" },
+          sort: "DATE", direction: "DESC",
+          page: page, per_page: POLL_PER_PAGE,
+        };
+        if (dateFrom) q.date = { value: dateFrom, modifier: "GREATER_THAN" };
+        return _boxRateLimiter.submit(function () { return callBoxSceneList(box, q); }).then(function (qs) {
           // null = 这批失败：抛出去走 catch（保留旧角标），别当成「一条都没有」清零
           if (!qs || !qs.scenes) throw ssdError("blocked", "poll batch failed");
           var scenes = qs.scenes || [];
           all = all.concat(scenes);
+          // 早停（增量专用）：整页都是已知场景 → 后面不会再有新的
+          if (knownSet && scenes.length) {
+            var allKnown = true;
+            for (var i = 0; i < scenes.length; i++) {
+              if (!knownSet[String(scenes[i].id || "").toLowerCase()]) { allKnown = false; break; }
+            }
+            if (allKnown) return all;
+          }
           var usable = 0;
           all.forEach(function (sc) {
             if (skipPrev && sc.release_date && sc.release_date > pollToday) return;
             usable++;
           });
-          // 补页只到「5 页以内凑满 500 条有效数据」为止：再往下拉就是给后台轮询白等。
-          // TPDB 不进这段（maxPages=1），它的 6 页在 tpdbSinceScenes 内部完成。
-          if (scenes.length >= POLL_PER_PAGE && usable < POLL_PAGE_TARGET && page < maxPages) {
+          // 补页只到「maxPages 页以内凑满有效数据」为止：再往下拉就是给后台轮询白等。
+          // TPDB 不进这段（pages=1），它的 6 页在 tpdbSinceScenes 内部完成。
+          if (scenes.length >= POLL_PER_PAGE && usable < target && page < pages) {
             page++;
             return step();
           }
@@ -14026,7 +14083,9 @@
             n++;
           });
         });
-        return stamp(n);
+        // 只写角标，状态由调用方在全部批成功后一次写回（失败不留半份状态）
+        dpWriteUnread(n);
+        return n;
       });
     }
 
@@ -14074,21 +14133,97 @@
       // 关注了演员、但都不在当前源：关注页同样是空的，角标 0 才对
       if (!mine.length) return stamp(0);
 
-      var input = {
-        performers: { value: mine, modifier: "INCLUDES" },
-        sort: "DATE", direction: "DESC",
-      };
-      // 0 = 不限：不带日期过滤
-      if (cutoff) input.date = { value: cutoff, modifier: "GREATER_THAN" };
-      // 一次逻辑查询（TPDB 内部自己翻 6 页，见 pollCollectScenes）；
-      // 页面自己的完整管线会分页并纠正角标。
-      return _boxRateLimiter.submit(function () { return pollCollectScenes(box, input); })
-        .then(function (scenes) { return countUnread(ep, mine, scenes || []); })
-        .catch(function (e) {
-          // 失败：不写 poll.v1、不覆盖角标，下次刷新自然重试（2026-12-08 定）。
-          console.warn("[SSD] follow poll failed:", e);
-          return dpCachedUnread();
+      // 水位与对账（2026-12-11）：无水位 / 7 天没对账 / 窗口不限（recentDays=0）
+      // 都跑全窗口；否则只查 date > watermark 的增量。预告不进水位（见 DP_POLL_STATE 注释）。
+      var st = dpPollState();
+      var reconcile = !st.watermark || !st.fullAt ||
+                      (Date.now() - st.fullAt) > DP_POLL_RECONCILE_MS ||
+                      !cutoff;   // 不限窗口时水位没有意义，按全窗口跑
+      var dateFrom = reconcile ? cutoff : st.watermark;
+      var maxPages = reconcile ? POLL_MAX_PAGES : POLL_INCR_MAX_PAGES;
+      var knownSet = null;
+      if (!reconcile) {
+        knownSet = {};
+        st.scenes.forEach(function (e) { if (e && e.i) knownSet[String(e.i).toLowerCase()] = true; });
+      }
+      // 关注演员分批：TPDB 一批 400（REST 多键），其余源 100
+      var batchSize = isTPDBBox(box) ? (typeof TPDB_PERF_BATCH === "number" ? TPDB_PERF_BATCH : 400) : POLL_BATCH;
+      var batches = [];
+      for (var bi = 0; bi < mine.length; bi += batchSize) batches.push(mine.slice(bi, bi + batchSize));
+
+      // 逐批取回（限速器是全局闸，串批不会更慢；某批失败 → 整轮失败，不写状态）
+      var collected = [];
+      var chain = Promise.resolve();
+      batches.forEach(function (b) {
+        chain = chain.then(function () {
+          return pollFetchBatch(box, b, dateFrom, maxPages, knownSet).then(function (scenes) {
+            collected = collected.concat(scenes || []);
+          });
         });
+      });
+
+      // 关注内演员集合（镜像只留这些演员，角标口径本来就只看他们）
+      var mineSet = {};
+      mine.forEach(function (id) { mineSet[String(id).toLowerCase()] = true; });
+
+      return chain.then(function () {
+        // 镜像合并：全窗口轮次直接以本轮结果为准（顺手清掉源站已删的条目）；
+        // 增量轮次在旧镜像上按 id 覆盖。预告就留在镜像里 —— release_date 到今天
+        // 自然被 countUnread 计入，不需要另发请求。
+        var byId = {};
+        if (!reconcile) {
+          st.scenes.forEach(function (e) { if (e && e.i) byId[e.i] = e; });
+        }
+        collected.forEach(function (sc) {
+          var id = String(sc.id || "").toLowerCase();
+          if (!id) return;
+          var ps = [];
+          (sc.performers || []).forEach(function (pf2) {
+            var pid = pf2 && pf2.performer && pf2.performer.id;
+            if (pid && mineSet[String(pid).toLowerCase()]) ps.push(String(pid));
+          });
+          byId[id] = { i: id, d: sc.release_date || "", p: ps, c: sc.code || "" };
+        });
+        var list = Object.keys(byId).map(function (k) { return byId[k]; });
+        // 窗口裁剪：date 过滤是严格大于 cutoff，镜像也按同一口径丢窗口外的；预告（>今天）保留
+        if (cutoff) {
+          list = list.filter(function (e) {
+            if (!e.d) return true;
+            return e.d > cutoff || e.d > pollToday;
+          });
+        }
+        // 计数用的 scene 形状（countUnread 只读 id / release_date / code / performers[].performer.id）
+        var countList = list.map(function (e) {
+          return {
+            id: e.i, release_date: e.d, code: e.c,
+            performers: (e.p || []).map(function (pid) { return { performer: { id: pid } }; }),
+          };
+        });
+        return countUnread(ep, mine, countList).then(function (n) {
+          // 状态写回：全部批成功后才写，失败路径不碰（沿用 2026-12-08 约定）
+          var wm = st.watermark;
+          list.forEach(function (e) {
+            if (!e.d) return;
+            if (e.d > pollToday) return;          // 预告不进水位
+            if (!wm || e.d > wm) wm = e.d;
+          });
+          var mirror = list;
+          if (mirror.length > DP_POLL_MIRROR_MAX) {
+            mirror = mirror.slice().sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); })
+                           .slice(0, DP_POLL_MIRROR_MAX);
+          }
+          stamp(n, {
+            watermark: wm,
+            fullAt: reconcile ? Date.now() : st.fullAt,
+            scenes: mirror,
+          });
+          return n;
+        });
+      }).catch(function (e) {
+        // 失败：不写 poll.v1、不覆盖角标，下次刷新自然重试（2026-12-08 定）。
+        console.warn("[SSD] follow poll failed:", e);
+        return dpCachedUnread();
+      });
     });
   }
 

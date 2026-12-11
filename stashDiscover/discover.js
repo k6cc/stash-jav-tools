@@ -42,10 +42,17 @@
   // 超时即判失败、不再重试：剩余预算放不下完整一次，重试只是把失败推迟 10 秒
   // （实测 46.2s → 35.0s，判定见 stashDiscover.js 的 retryWaitFor）。
   var BOX_TIMEOUT_HEAVY = 35000;
-  var PERFORMER_BATCH = 100;      // §4.1 演员分批
+  // 200（2026-12-11，试运行值）：线上库真实 200 个 stash_id 连发十次全部 HTTP 200、
+  // 无 errors，单页 1.0–3.8s。id 列表长度近固定成本（100 个 uuid 1.38s / 800 个 1.63s），
+  // 所以放大只降批次数（4000 演员 40 → 20 批），不抬单请求耗时；代价是失败重跑粒度变大。
+  var PERFORMER_BATCH = 200;      // §4.1 演员分批
   var BATCH_CONCURRENCY = 3;      // binge 实测：3 宽并发对源友好且冷加载快
-  var BOX_PAGE_SIZE = 1000;       // 实测源不封顶 per_page；count 制终止兼容偷降源的盒
-  var BOX_MAX_PAGES = 50;
+  // 批数 > 20 的库把并发压到 2（突发更平）；按「批数」判，不按演员数，批大小再变不用改公式。
+  function batchConcurrency(total) { return total > 20 ? 2 : 3; }
+  // 500（2026-12-11）：源不封顶 per_page，但单响应 ≈ 条数 × 2.3–3.1KB，500 条 ≈ 1.1–1.55MB
+  // 是慢网/反代的安全区间（1000 条 2.2–3MB 会逼近 35s 档）；count 制终止兼容偷降源的盒
+  var BOX_PAGE_SIZE = 500;
+  var BOX_MAX_PAGES = 20;         // ×500 = 1 万条/批，只兜「源忽略 page」的死循环
   // §5 热门榜取头部 100 条（源端单页上限），仍只发 page:1、不翻页 —— 提升只加
   // 单次 payload，请求次数不变。实测 30→100：javstash 2.91s→2.93s / 58→195KB，
   // stashdb 1.86s→2.47s / 130→411KB；slim 后缓存约 117K 字符，占单键预算 3.2%。
@@ -53,7 +60,7 @@
   // 累计热度榜（K3）：POPULARITY 是「在 stash-box 上匹配过该场景的用户数」，
   // 也是源端单页 100 的上限 —— 取前 100 就够做榜，不再翻页
   var POPULAR_PER_PAGE = 100;
-  var STUDIO_PAGE_SIZE = 100;     // §4.6 工作室管线
+  var STUDIO_PAGE_SIZE = 500;     // §4.6 工作室管线（与发现页同一档；每页都要重发整份 studios 列表）
   // 显示上限（设置页可改；分组/详情内不受限 — 用户 2026-10-25 第七轮）
   // 2026-12-03 拆成五个口径：总览演员/共演/工作室、最新列表、工作室列表。
   // 旧 capPerActor/capPerStudio 没有迁移写入，读取时按旧键兜底即可 —— 用户
@@ -477,7 +484,7 @@
     _dpTrunc[k] = Date.now();
   }
 
-  // 一批演员（≤100）的新场景：date GREATER_THAN + performers INCLUDES，懒分页。
+  // 一批演员（≤PERFORMER_BATCH）的新场景：date GREATER_THAN + performers INCLUDES，懒分页。
   // null = 该批失败（调用方不得把部分结果当全量缓存）；[] = 确实没有。
   function fetchScenesBatch(box, performerStashIds, sinceIsoDate, prio) {
     var out = [];
@@ -512,7 +519,7 @@
     return one().then(next);
   }
 
-  // 全量演员新场景：100/批 × 3 宽并发；任一批失败 → 整体 null（不缓存部分）。
+  // 全量演员新场景：PERFORMER_BATCH/批 × 3 宽并发（大库降到 2）；任一批失败 → 整体 null（不缓存部分）。
   // 会话内 in-flight 去重（binge 模式）。
   var _newScenesFlight = null;
 
@@ -557,8 +564,7 @@
     var p = (function () {
       var batches = [];
       // 单批演员数按源取：TPDB 走 REST 多键 OR，一批能塞 400 个 id（URL ~8KB，
-      // 实测 900 也能 200，卡的是 24KB 上限），4000 演员从 40 批降到 10 批；
-      // GQL 源仍维持 100（那边 per_page=1000 / 最多 50 页，不吃这个约束）。
+      // 实测 900 也能 200，卡的是 24KB 上限）；GQL 源用 PERFORMER_BATCH（200）。
       var batchSize = (SSD.isTPDBBox && SSD.isTPDBBox(box))
         ? (SSD.TPDB_PERF_BATCH || PERFORMER_BATCH)
         : PERFORMER_BATCH;
@@ -584,7 +590,7 @@
       function runWave() {
         if (idx >= batches.length) return merged;
         var wave = [];
-        for (var w = 0; w < BATCH_CONCURRENCY && idx < batches.length; w++) wave.push(batches[idx++]);
+        for (var w = 0; w < batchConcurrency(batches.length) && idx < batches.length; w++) wave.push(batches[idx++]);
         return Promise.all(wave.map(runBatch)).then(function (results) {
           var fresh = 0, okB = done;
           for (var r = 0; r < results.length; r++) {
@@ -645,8 +651,10 @@
     });
   }
 
-  // §4.6 工作室新发布：收藏工作室单查询 studios INCLUDES + date 窗，懒分页
-  function fetchStudioScenes(box, studioStashIds, sinceIsoDate, prio) {
+  // §4.6 工作室新发布：studios INCLUDES + date 窗，懒分页
+  // 一批工作室（≤PERFORMER_BATCH）的新场景：studios INCLUDES + date 窗，懒分页。
+  // studios 是过滤条件，每页请求都会重发整份列表，所以必须分批（2026-12-11）。
+  function fetchStudioScenesBatch(box, studioStashIds, sinceIsoDate, prio) {
     var out = [];
     var page = 1;
     function one() {
@@ -672,6 +680,42 @@
       return one().then(next);
     }
     return one().then(next);
+  }
+
+  // 全部收藏工作室：按 PERFORMER_BATCH 切批 + 并发取回（与演员侧同一套波次）。
+  // 任一批失败 → 整体 null（不缓存部分）；合并后按场景 id 去重（一个场景可含两个
+  // 收藏工作室）。页头截断提示由批内的 noteTruncated 触发，不重算总 count。
+  function fetchStudioScenes(box, studioStashIds, sinceIsoDate, prio) {
+    if (!studioStashIds.length) return Promise.resolve([]);
+    var batches = [];
+    for (var i = 0; i < studioStashIds.length; i += PERFORMER_BATCH) {
+      batches.push(studioStashIds.slice(i, i + PERFORMER_BATCH));
+    }
+    var merged = [];
+    var idx = 0;
+    function runWave() {
+      if (idx >= batches.length) return merged;
+      var wave = [];
+      for (var w = 0; w < batchConcurrency(batches.length) && idx < batches.length; w++) wave.push(batches[idx++]);
+      return Promise.all(wave.map(function (b) {
+        return fetchStudioScenesBatch(box, b, sinceIsoDate, prio);
+      })).then(function (results) {
+        for (var r = 0; r < results.length; r++) {
+          if (results[r] == null) return null;
+          merged = merged.concat(results[r]);
+        }
+        return runWave();
+      });
+    }
+    return runWave().then(function (all) {
+      if (all == null) return null;
+      var seen = {}, dedup = [];
+      all.forEach(function (s) {
+        if (!s || seen[s.id]) return;
+        seen[s.id] = true; dedup.push(s);
+      });
+      return dedup;
+    });
   }
 
   // §3.5 发现演员·热门演员榜（复用 binge getTrendingStashDBPerformers）：

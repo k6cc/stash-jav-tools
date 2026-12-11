@@ -91,9 +91,16 @@
   1. `chunk_get`（无 keys）→ catalog
   2. 与 IDB 里的块指纹表比对
   3. 只对变化块 `chunk_get(keys)` → 解析 → 写 IDB
-  4. `fmt / windowDays / sourceHost` 不符 → 转 `sync_full`
-- IDB：`cache` store 改成按块存（`<host>:chunk:<key>`），新增 `meta` store 存 `catalogSnapshot + chunkHashes`；`CACHE_FMT` 升档，旧条目自然 miss
+  4. `fmt / windowDays / sourceHost` 不符 → 整源重拉
+- **实现口径（2026-12-11 落地，`stashDiscover/sync.js`）**：
+  - 自成一套库：`ssdDiscoverSync`（不像原计划那样塞进 `ssdDiscoverCache`）。理由：`ssdDiscoverCache` 已开在 v1，同一库加 store 要升版本，会和 discover.js 那条长连接互相 block；分库后同步层可以独立演进，迁移时整库删掉即可（§5）。
+  - `chunks` store：`{key:"<host>|<块key>", host, ck, hash, rows, fm, at, bytes, gz, payload}`；`meta` store 存每源指纹表 `{fm, rev, windowDays, spillDays, chunks:{块key:hash}}`
+  - 对外只有 `SSD.sync = {pull, assemble, refresh, stats, clearHost, clearAll, capBytes, enforceCap}`，不碰 DOM
+  - `assemble()` 负责两块最容易错的事：块内 `tags` 下标**重映射**到全局 `tagDict`；`perfIndex` 按 id 合并去重；场景按 `release_date` 倒序
+  - 拉取按体积分批（单次 ≤4MB），慢网不至于一次传 20MB
+- **容量上限不再写死 32MB**：`capBytes()` 取 `navigator.storage.estimate()` 配额的一半，下限 96MB、上限 512MB；超线从最旧的块删到 85% 线下（删掉的那块下次 pull 只补它）。原 `IDB_CAP_BYTES=32MB` 的毛病是「一条记录 = 一个源的全部场景」，一淘汰就是整源丢；按块存之后这个粒度问题不存在了。gzip 保留（1MB 文本压到约 0.25MB，代价只有一次几十毫秒的压缩）。
 - 失败：单块失败保留旧块 + 页头 chip「N 块未更新」；整轮失败降级到旧镜像 + 重试按钮
+- **离线实测**：`node stash-testkit/test_sync_js.mjs`（内存版 IndexedDB + 假 `runPluginOp`，真读测试站 javstash 的 6 个块）15 条断言全过：首次全 changed、条数=行数、日期倒序、标签重映射、二次 reused 不取块、服务端删块 → removed、force 重拉、cap 按配额算、stats 记账
 
 ---
 

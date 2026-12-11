@@ -10,7 +10,7 @@
 
 | 项 | 标准模式（默认） | 增量模式（开关打开） |
 |---|---|---|
-| 开关名 | — | **「增量模式」**，放发现页 → 设置；yml 只给默认值 |
+| 开关名 | — | ~~「增量模式」~~ → **2026-12-11 取消开关，直接覆盖主线**（§15） |
 | 默认 | 开（标准） | **关** |
 | 查询起点 | 窗口起点 `since`（30 天窗 = 今天 − 30） | **水位**（已发布且 ≤ 今天的最大 `release_date`） |
 | 写缓存 | 整窗覆盖写 | **按批合并写**（成功批立即落库并推进该批水位） |
@@ -274,12 +274,13 @@
 
 ### 14.6 实现约束（已实测/已核代码）
 
-- **通道可用**：yml 已声明 `ui.assets: /: .`（整个插件目录挂到 `/plugin/stashDiscover/assets/…`）。实测往部署目录写 `data/probe.json` 后直接 `GET` 返回 200、`Content-Type: application/json`。
-- **需要认证**：无凭据访问该路由返回 401；浏览器内用会话 cookie 天然通过。**不要在 py 侧假设它匿名可取。**
-- **不做 gzip**：`.gz` 文件返回 `Content-Type: application/x-gzip`、**无 `Content-Encoding`**。前端必须 `fetch → arrayBuffer → DecompressionStream("gzip")`（插件里已有同样用法：`stashDiscover.js:13831`）。
-- **索引重装不清 data/**：实测给 tagMerge（索引安装、有 manifest）放 `data/probe.json`，再用 `installPackages` 重装同版本 —— manifest 列出文件全部重写，`data/probe.json` 幸存。原因在 `pkg/pkg/manager.go:356-374`：只删 `manifest.Files`。
-- **写者只能是 py**：前端不能写文件、不能调 py 任意端点，只能 `runPluginTask`（schema 已确认）。yml 已有 `exec: - python`，`stashDiscover.py` 已存在（90KB）。
-- **新模块怎么挂**：`discover.js` 并不是 yml 条目，而是 `stashDiscover.js` 的 `injectDiscoverScript()` 动态插入（`stashDiscover.js:14546`）。新模块沿用同一方式，不用动 yml。
+- **通道：不用 assets 路由**。技术上可用（yml 已声明 `ui.assets: /: .`，实测写 `data/probe.json` 后带 ApiKey 200、`Content-Type: application/json`；无凭据 401），但插件里早有相反的实测记录（`stashDiscover.py:153-157`）：**该目录匿名可读且可列目录**，当年的搜索结果就是这么泄出去的。版本间行为不一致，不赌。
+  ⇒ 数据一律落 `plugin-data/stashDiscover/`（与 `meta_path()` 同目录），只经 `runPluginOperation` 交给前端（会话鉴权、不截断输出）。
+- **状态复用现有机制**：`meta_patch`（已读，rev + cut）、`meta_merge`（忽略，add/del）、`meta_peek_rev`（只读文件头取版本）已具备增量合并语义，**不新造 op log**，避免第三套同步语义。
+- **不做 gzip**：FileServer 不管压缩（`.gz` 返回 `application/x-gzip`、无 `Content-Encoding`）。但走 `runPluginOperation` 后由 HTTP 层压缩，前端不需要 `DecompressionStream`；IDB 侧的 gzip 沿用现状（`stashDiscover.js:13831`）。
+- **索引重装不清 plugin-data**：实测给 tagMerge（索引安装、有 manifest）放 `data/probe.json`，再用 `installPackages` 重装同版本，manifest 列出文件全部重写、探针幸存（`pkg/pkg/manager.go:356-374` 只删 `manifest.Files`）。`plugin-data/` 本就在插件目录外，更不受影响。
+- **写者只能是 py**：前端不能写文件、不能调 py 任意端点，只能 `runPluginOperation` / `runPluginTask`。yml 已有 `exec: - python`，`stashDiscover.py` 90KB。
+- **新模块怎么挂**：`discover.js` 不是 yml 条目，而是 `stashDiscover.js` 的 `injectDiscoverScript()` 动态插入（`stashDiscover.js:14546`）。新模块沿用同一方式，不动 yml。
 
 ### 14.7 真实工程量
 
@@ -294,17 +295,17 @@ py 侧要重建取数管线：200/批、并发 2–3、35s 超时、过滤链（
 
 要做"弹窗永远完整"，服务端与镜像就都存完整 `details`：3200 条窗从 ≈5MB 涨到 ≈8MB 原始（gzip ≈0.8MB），仍可接受。
 
-### 14.9 待拍
+### 14.9 已拍（2026-12-11）
 
-1. 块边界：ISO 周（建议）还是从窗口起点对齐。
-2. `details` 存完整还是继续截 400 字（见 14.8）。
-3. 开关形态与模块拆分（见 §15）。
+1. 块边界：**ISO 周（周一起）**。
+2. `details`：**存完整**，取消 400 字截断（见 14.8）。
+3. 形态：**取消开关、rc 稳定后覆盖主线**（§15 方案 A）。
+4. 施工步骤见 `fix-checklist-2026-12-11-incremental-sync.md`。
 
 ---
 
-## 15. 形态：保留开关，还是 rc 后直接覆盖主线？（待拍，2026-12-11）
+## 15. 形态：保留开关，还是 rc 后直接覆盖主线？（已定 A，2026-12-11）
 
-- **A. 覆盖主线，取消开关**：rc 稳定后增量成为唯一路径，只留「重建本源缓存」入口。优点：单一代码路径，回归矩阵减半，不会出现"开着开关的用户报的 bug 说不清"。代价：增量必漏的三类变化（补链/改期/删除）由 7 天对账兜底，一旦逻辑错就是全用户错，没有"关掉退化"的逃生门。
-- **B. 保留开关、默认开**：多一条逃生门，但两条路径要各自维护与回归。
-- **建议 A**，理由：对账 + 强制全量已经提供了两个安全阀，"关开关"并不比"点重建"更有效；而双路径的维护成本会长期拖慢迭代。
-- **模块拆分**：不建议把增量做成第二个 UI 模块（会引入第二套 DOM 生命周期与注入顺序问题）；建议把**同步层**（manifest/块/ops/IDB 读写/游标）抽成独立文件（如 `sync.js`），用现有 `injectDiscoverScript()` 方式加载。理由：`discover.js` 532KB、`stashDiscover.js` 723KB，继续堆新逻辑会让回归成本失控，而同步层是纯数据逻辑、无 UI 依赖，最适合先切出去。
+- **A. 覆盖主线，取消开关（已采纳）**：rc 稳定后增量成为唯一路径，只留「重建本源缓存」入口。理由：对账（7 天）+ 强制全量已是两个安全阀，"关开关"并不比"点重建"更有效；双路径要各自回归，长期是纯负担。
+- B. 保留开关、默认开：否决。
+- **模块拆分**：不把增量做成第二个 UI 模块（会引入第二套 DOM 生命周期与注入顺序问题）；把**同步层**（manifest/块/`chunk_get`/IDB 读写）抽成独立文件 `sync.js`，用 `injectDiscoverScript()` 挂载。理由：`discover.js` 532KB、`stashDiscover.js` 723KB，继续堆会让回归成本失控，而同步层是纯数据逻辑、无 UI 依赖。

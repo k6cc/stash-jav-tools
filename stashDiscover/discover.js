@@ -1798,9 +1798,17 @@
   function isTpdbHost(host) { return String(host || "").indexOf("theporndb") >= 0; }
 
   // 让服务端把这一轮增量取回来（没有镜像时的首跑也走这里）
+  // 窗口口径（2026-12-11 §6#7）：窗口**变大**（或还没有镜像）必须走 full ——
+  // incr 只从水位往前退一天，30→90 天那段历史永远不会被补上；窗口变小走 incr，
+  // py 的 `_ingest` 会按新窗口把越界的块裁掉。
   function ensureServerScenes(base) {
     var host = base.source.host;
     var days = syncWindowDays();
+    var modeP = SSD.runPluginOp({ mode: "chunk_get", host: host }).then(function (r) {
+      var cat = (r && r.catalog) || null;
+      var catDays = cat ? Number(cat.windowDays) : 0;
+      return (!cat || !catDays || days > catDays) ? "full" : "incr";
+    }, function () { return "full"; });
     if (isTpdbHost(host)) {
       return loadLinkedPerformers(base.source.endpoint).then(function (linked) {
         var box = { name: base.source.name, endpoint: base.source.endpoint,
@@ -1815,7 +1823,9 @@
         });
       });
     }
-    return SSD.runPluginOp({ mode: "sync_fetch", host: host, syncMode: "incr", windowDays: days })
+    return modeP.then(function (mode) {
+      return SSD.runPluginOp({ mode: "sync_fetch", host: host, syncMode: mode, windowDays: days });
+    })
       .then(function (r) {
         var src = (r && r.sources && r.sources[0]) || null;
         if (!src) return r;                       // 该源不在本轮（未配置/无链接演员）
@@ -1826,12 +1836,18 @@
 
   // 块里的 performers 是 id 列表、tags 是全局词典下标：交给 hydrateCacheEntry 还原，
   // 上层（卡片/弹窗/筛选）就不用知道镜像长什么样。
-  function hydrateSyncScenes(data, allowedG) {
+  function hydrateSyncScenes(data, allowedG, since) {
     if (!data || !data.scenes) return [];
     var e = hydrateCacheEntry({ fmt: CACHE_FMT, scenes: data.scenes,
                                 perfIndex: data.perfIndex, tagDict: data.tagDict });
     if (!e) return [];
     var list = e.scenes || [];
+    // 窗口下界（2026-12-11 §6#7）：镜像里的块是按服务端窗口切的，用户把窗口调小
+    // 之后块还在（服务端要到下一轮 incr 才裁），这里按 since 直接不显示 —— 调小
+    // 窗口是纯本地动作，0 请求。预告是未来日期，不受下界影响。
+    if (since) {
+      list = list.filter(function (sc) { return !sc.release_date || sc.release_date >= since; });
+    }
     // 性别偏好原先是在查询输入里摘演员（省请求）；改成镜像后取数不在前端，
     // 这里补一道等价过滤：全片的演员都不在允许档位就整条不收。
     if (allowedG && allowedG.length) {
@@ -1854,12 +1870,12 @@
       return { info: {}, data: null };
     }).then(function (out) {
       if (out.data && out.data.scenes.length) {
-        return { scenes: hydrateSyncScenes(out.data, allowedG), info: out.info, cold: false };
+        return { scenes: hydrateSyncScenes(out.data, allowedG, base.since), info: out.info, cold: false };
       }
       return ensureServerScenes(base)
         .then(function () { return SSD.sync.refresh(host, { force: true }); })
         .then(function (out2) {
-          return { scenes: hydrateSyncScenes(out2.data, allowedG), info: out2.info, cold: true };
+          return { scenes: hydrateSyncScenes(out2.data, allowedG, base.since), info: out2.info, cold: true };
         });
     });
   }

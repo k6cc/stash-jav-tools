@@ -1961,6 +1961,37 @@ def sync_dir(host):
     return d
 
 
+# 同一源下按"取数口径"分目录：演员维度（默认）与工作室维度各存一份，
+# 两者场景集合不同（工作室含"演员没入库"的条目），不能共用一个 catalog。
+SYNC_SCOPES = ("perf", "studios")
+
+
+def _scope_of(stash):
+    v = str(_arg_raw(stash, "scope", "perf") or "perf").strip().lower()
+    return v if v in SYNC_SCOPES else "perf"
+
+
+def _scope_dir(host, scope="perf"):
+    d = sync_dir(host)
+    if scope == "studios":
+        d = os.path.join(d, "studios")
+        os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _fnv32(text):
+    """FNV-1a 32 位：前端用同一算法算收藏指纹，短到能塞进 catalog。"""
+    h = 2166136261
+    for ch in str(text or ""):
+        h = (h ^ ord(ch)) & 0xFFFFFFFF
+        h = (h * 16777619) & 0xFFFFFFFF
+    return "%08x" % h
+
+
+def _fav_sig(ids):
+    return _fnv32("|".join(sorted(str(i).strip().lower() for i in ids if str(i or "").strip())))
+
+
 def _write_atomic(path, text):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
@@ -2146,8 +2177,9 @@ def _merge_chunk(d, key, raw_scenes):
     return payload, old.get("hash") or ""
 
 
-def _ingest(host, scenes, mode="full", window=None, spill=None, sweep=False):
-    """把一批原始场景写进某个源的块目录。sync_put 与 sync_fetch 共用这一条路。
+def _ingest(host, scenes, mode="full", window=None, spill=None, sweep=False,
+            scope="perf", extra=None):
+    """把一批原始场景写进某个源（某个口径）的块目录。sync_put 与 sync_fetch 共用这一条路。
 
     sweep=True 表示"这一轮的取数覆盖了该源窗口内全部条目"（py 取数即如此），
     此时预告块整块重取、取不到就下线；前端交来的增量不许这么干，它只覆盖一小段。
@@ -2156,7 +2188,7 @@ def _ingest(host, scenes, mode="full", window=None, spill=None, sweep=False):
     window = max(1, min(window, 3650))
     spill = SYNC_SPILL_DAYS if spill is None else max(0, min(int(spill), 365))
 
-    d = sync_dir(host)
+    d = _scope_dir(host, scope)
     cat = _load_catalog(d)
     old_meta = {m.get("key"): m for m in (cat.get("chunks") or []) if m.get("key")}
 
@@ -2226,17 +2258,21 @@ def _ingest(host, scenes, mode="full", window=None, spill=None, sweep=False):
     cat = {
         "fm": SYNC_FMT,
         "host": host,
+        "scope": scope,
         "windowDays": window,
         "spillDays": spill,
         "generatedAt": int(time.time()),
         "rev": int(cat.get("rev") or 0) + 1,
         "chunks": kept,
     }
+    for k, v in (extra or {}).items():
+        cat[k] = v
     _write_atomic(_catalog_path(d), _canonical(cat))
-    log_info("sync %s %s: %d scenes → %d chunks (written %d, skipped %d, pruned %d)"
-             % (host, mode, len(scenes), len(kept), len(written), len(skipped), len(pruned)))
+    log_info("sync %s/%s %s: %d scenes → %d chunks (written %d, skipped %d, pruned %d)"
+             % (host, scope, mode, len(scenes), len(kept), len(written), len(skipped), len(pruned)))
     return {
         "host": host,
+        "scope": scope,
         "syncMode": mode,
         "rev": cat["rev"],
         "windowDays": window,
@@ -2272,7 +2308,8 @@ def do_sync_put(stash, zh=True):
     out = _ingest(host, scenes,
                   mode=mode,
                   window=_arg_int(stash, "windowDays", SYNC_WINDOW_DEFAULT, 1, 3650),
-                  spill=_arg_int(stash, "spillDays", SYNC_SPILL_DAYS, 0, 365))
+                  spill=_arg_int(stash, "spillDays", SYNC_SPILL_DAYS, 0, 365),
+                  scope=_scope_of(stash))
     out["mode"] = "sync_put"
     emit_result(out)
 
@@ -2344,8 +2381,8 @@ def _box_api(endpoint, api_key, variables, timeout, tries=3):
     raise last if last else RuntimeError("stash-box request failed")
 
 
-def _box_scenes(endpoint, api_key, perf_ids, since, timeout):
-    """一个源、一批演员、一段起始日期：翻页取到 count 满足或触顶。"""
+def _box_scenes(endpoint, api_key, box_ids, since, timeout, kind="performers"):
+    """一个源、一批 id（演员或工作室）、一段起始日期：翻页取到 count 满足或触顶。"""
     total = 0
     out = []
     for page in range(1, SYNC_BOX_MAX_PAGES + 1):
@@ -2355,8 +2392,8 @@ def _box_scenes(endpoint, api_key, perf_ids, since, timeout):
             "sort": "DATE",
             "direction": "DESC",
         }
-        if perf_ids:
-            inp["performers"] = {"value": perf_ids, "modifier": "INCLUDES"}
+        if box_ids:
+            inp[kind] = {"value": box_ids, "modifier": "INCLUDES"}
         if since:
             inp["date"] = {"value": since, "modifier": "GREATER_THAN"}
         res = _box_api(endpoint, api_key, {"input": inp}, timeout)
@@ -2393,6 +2430,22 @@ def _watermark(d):
     return max(days) if days else ""
 
 
+def _linked_favorite_studios_by_box(stash):
+    """endpoint → [收藏工作室在 stash-box 侧的 id]。工作室 tab 的镜像就按这份 id 取数。"""
+    data = stash._gql("{findStudios(studio_filter:{favorite:true},filter:{per_page:-1})"
+                      "{studios{id name stash_ids{endpoint stash_id}}}}")
+    out = {}
+    for s in (data.get("findStudios") or {}).get("studios") or []:
+        for sid in (s.get("stash_ids") or []):
+            ep = (sid.get("endpoint") or "").lower()
+            box_id = str(sid.get("stash_id") or "").strip()
+            if ep and box_id:
+                out.setdefault(ep, [])
+                if box_id not in out[ep]:
+                    out[ep].append(box_id)
+    return out
+
+
 def do_sync_fetch(stash, zh=True):
     data = stash._gql("{configuration{general{stashBoxes{name endpoint api_key}}}}")
     boxes = ((data.get("configuration") or {}).get("general") or {}).get("stashBoxes") or []
@@ -2402,8 +2455,11 @@ def do_sync_fetch(stash, zh=True):
     window = _arg_int(stash, "windowDays", SYNC_WINDOW_DEFAULT, 1, 3650)
     spill = _arg_int(stash, "spillDays", SYNC_SPILL_DAYS, 0, 365)
     timeout = _arg_int(stash, "timeoutSec", SYNC_BOX_TIMEOUT_HEAVY, 5, 120)
+    scope = _scope_of(stash)
+    kind = "studios" if scope == "studios" else "performers"
 
-    linked = _linked_performers_by_box(stash)
+    linked = (_linked_favorite_studios_by_box(stash) if scope == "studios"
+              else _linked_performers_by_box(stash))
     today = datetime.date.today()
     floor = (today - datetime.timedelta(days=window)).isoformat()
 
@@ -2413,21 +2469,24 @@ def do_sync_fetch(stash, zh=True):
         host = _host_of(ep)
         if only and host != only:
             continue
-        perf_ids = linked.get(ep) or []
+        box_ids = linked.get(ep) or []
         api_key = (box.get("api_key") or "").strip()
         if "theporndb" in host:
             # 实测：TPDB 的 queryScenes 恒 null，且 date 只收 String（传 DateCriterionInput 直接报
             # "String cannot represent a non string value"）→ 只能走 REST，按方案留在前端取数
             skipped_boxes.append({"host": host, "reason": "frontend-only"})
             continue
-        if not perf_ids or not api_key:
-            skipped_boxes.append({"host": host or ep, "reason": "no-linked-performers" if api_key else "no-api-key"})
+        if not box_ids or not api_key:
+            reason = ("no-favorite-studios" if scope == "studios" else "no-linked-performers") \
+                if api_key else "no-api-key"
+            skipped_boxes.append({"host": host or ep, "reason": reason})
             continue
 
         # 水位：增量从上一轮最新一天往前退一天；全量从窗口起点
+        d = _scope_dir(host, scope)
         since = floor
         if mode == "incr":
-            wm = _watermark(sync_dir(host))
+            wm = _watermark(d)
             if wm:
                 try:
                     wm_day = datetime.date.fromisoformat(wm[:10])
@@ -2437,11 +2496,11 @@ def do_sync_fetch(stash, zh=True):
                     since = floor
 
         scenes, seen, batches, failed = [], set(), 0, None
-        for i in range(0, len(perf_ids), SYNC_PERF_BATCH):
-            chunk_ids = perf_ids[i:i + SYNC_PERF_BATCH]
+        for i in range(0, len(box_ids), SYNC_PERF_BATCH):
+            chunk_ids = box_ids[i:i + SYNC_PERF_BATCH]
             batches += 1
             try:
-                rows = _box_scenes(ep, api_key, chunk_ids, since, timeout)
+                rows = _box_scenes(ep, api_key, chunk_ids, since, timeout, kind=kind)
             except Exception as e:
                 failed = str(e)
                 break
@@ -2452,22 +2511,28 @@ def do_sync_fetch(stash, zh=True):
                     scenes.append(sc)
         if failed:
             # 一批失败就整轮作废：宁可这一轮空转，也不写半份数据（下轮水位不动，不会丢）
-            results.append({"host": host, "ok": False, "since": since, "batches": batches,
-                            "rows": len(scenes), "error": failed})
+            results.append({"host": host, "scope": scope, "ok": False, "since": since,
+                            "batches": batches, "rows": len(scenes), "error": failed})
             continue
 
-        out = _ingest(host, scenes, mode=mode, window=window, spill=spill, sweep=True)
-        results.append({"host": host, "ok": True, "since": since, "batches": batches,
-                        "rows": len(scenes), "rev": out["rev"], "written": out["written"],
-                        "skipped": out["skipped"], "dropped": out["dropped"],
-                        "pruned": out["pruned"], "oversized": out["oversized"],
+        extra = None
+        if scope == "studios":
+            # 收藏指纹跟着 catalog 走：浏览器换收藏后不必等窗口过期就能发现"该重取"
+            extra = {"favSig": _fav_sig(box_ids), "favCount": len(box_ids)}
+        out = _ingest(host, scenes, mode=mode, window=window, spill=spill, sweep=True,
+                      scope=scope, extra=extra)
+        results.append({"host": host, "scope": scope, "ok": True, "since": since,
+                        "batches": batches, "rows": len(scenes), "rev": out["rev"],
+                        "written": out["written"], "skipped": out["skipped"],
+                        "dropped": out["dropped"], "pruned": out["pruned"],
+                        "oversized": out["oversized"],
                         "totalRows": sum(c.get("rows") or 0 for c in out["chunks"])})
 
     if not results and not skipped_boxes:
         emit_error(_t(zh, "没有找到可用的 stash-box（检查 设置 → 元数据提供者 与 API Key）",
                       "No usable stash-box found (check Settings → Metadata Providers and API keys)"))
         return
-    emit_result({"mode": "sync_fetch", "syncMode": mode, "windowDays": window,
+    emit_result({"mode": "sync_fetch", "scope": scope, "syncMode": mode, "windowDays": window,
                  "spillDays": spill, "sources": results, "skipped": skipped_boxes})
 
 
@@ -2476,11 +2541,12 @@ def do_chunk_get(stash, zh=True):
     if not host:
         emit_error(_t(zh, "缺少 host", "Missing host"))
         return
-    d = sync_dir(host)
+    scope = _scope_of(stash)
+    d = _scope_dir(host, scope)
     cat = _load_catalog(d)
     keys = _arg_raw(stash, "keys", None)
     if not keys:
-        emit_result({"mode": "chunk_get", "host": host, "catalog": cat})
+        emit_result({"mode": "chunk_get", "host": host, "scope": scope, "catalog": cat})
         return
     if isinstance(keys, str):
         keys = [keys]
@@ -2491,7 +2557,7 @@ def do_chunk_get(stash, zh=True):
             chunks[str(k)] = ch
         else:
             missing.append(str(k))
-    emit_result({"mode": "chunk_get", "host": host, "rev": cat.get("rev"),
+    emit_result({"mode": "chunk_get", "host": host, "scope": scope, "rev": cat.get("rev"),
                  "chunks": chunks, "missing": missing})
 
 

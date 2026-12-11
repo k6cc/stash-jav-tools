@@ -152,39 +152,51 @@
     });
   }
 
-  // ── 元信息（每源一份指纹表）──────────────────────────────────────────────
-  function metaKey(host) { return String(host); }
-  function chunkKey(host, ck) { return String(host) + "|" + ck; }
+  // ── 元信息（每源每口径一份指纹表）──────────────────────────────────────────
+  // 口径（scope）：perf = 演员维度（最新页/关注页）；studios = 工作室维度（工作室 tab）。
+  // 两者场景集合不同（工作室含"演员没入库"的条目），存储键分开，互不覆盖。
+  var SCOPE_PERF = "perf", SCOPE_STUDIOS = "studios";
+  function normScope(scope) { return scope === SCOPE_STUDIOS ? SCOPE_STUDIOS : SCOPE_PERF; }
+  function nsKey(host, scope) {
+    var s = normScope(scope);
+    return s === SCOPE_PERF ? String(host) : String(host) + "#" + s;
+  }
+  function metaKey(h) { return String(h); }
+  function chunkKey(h, ck) { return String(h) + "|" + ck; }
 
-  function metaGet(host) {
-    return idbGet(ST_META, metaKey(host)).then(function (m) {
+  function metaGet(h) {
+    return idbGet(ST_META, metaKey(h)).then(function (m) {
       if (!m || m.fm !== FM) return null;
       if (!m.chunks || typeof m.chunks !== "object") return null;
       return m;
     });
   }
 
-  function metaPut(host, cat, hashes) {
+  function metaPut(h, scope, cat, hashes) {
     return idbPut(ST_META, {
-      key: metaKey(host),
+      key: metaKey(h),
       fm: FM,
-      host: host,
+      host: h,
+      scope: normScope(scope),
       rev: cat.rev || 0,
       windowDays: cat.windowDays || 0,
       spillDays: cat.spillDays || 0,
+      favSig: cat.favSig || "",
       at: Date.now(),
       chunks: hashes,
     });
   }
 
   // ── 拉取：对指纹 → 只取变化块 ────────────────────────────────────────────
-  // 返回 {host, rev, changed:[块key], removed:[块key], bytes, rows, reused:bool}
+  // 返回 {host, scope, rev, changed:[块key], removed:[块key], bytes, rows, reused:bool}
   function pull(host, opts) {
     opts = opts || {};
     var force = !!opts.force;
-    return SSD.runPluginOp({ mode: "chunk_get", host: host }).then(function (r) {
+    var scope = normScope(opts.scope);
+    var h = nsKey(host, scope);
+    return SSD.runPluginOp({ mode: "chunk_get", host: host, scope: scope }).then(function (r) {
       var cat = (r && r.catalog) || null;
-      if (!cat || !cat.chunks) throw new Error("服务端没有这个源的缓存（先跑一次取数）");
+      if (!cat || !cat.chunks) throw new Error("服务端没有这个口径的缓存（先跑一次取数）");
       if (cat.fm !== FM) throw new Error("catalog 格式 " + cat.fm + " 与本端 " + FM + " 不一致");
 
       var remote = {};
@@ -196,7 +208,7 @@
         bytes += c.bytes || 0;
       });
 
-      return metaGet(host).then(function (local) {
+      return metaGet(h).then(function (local) {
         var localHashes = (local && local.chunks) || {};
         var needFull = force || !local;
         var changed = [], removed = [];
@@ -209,15 +221,16 @@
         });
 
         if (!changed.length && !removed.length) {
-          return { host: host, rev: cat.rev, changed: [], removed: [], bytes: bytes, rows: rows, reused: true };
+          return { host: host, scope: scope, rev: cat.rev, changed: [], removed: [],
+                   bytes: bytes, rows: rows, reused: true };
         }
 
         // 丢掉已经不在服务端的块（full 替换后源站删条目、窗口滑出去的块）
-        return Promise.all(removed.map(function (k) { return idbDelete(ST_CHUNK, chunkKey(host, k)); }))
-          .then(function () { return fetchChunks(host, cat, changed, localHashes); })
+        return Promise.all(removed.map(function (k) { return idbDelete(ST_CHUNK, chunkKey(h, k)); }))
+          .then(function () { return fetchChunks(h, host, scope, cat, changed, localHashes); })
           .then(function (hashes) {
-            return metaPut(host, cat, hashes).then(function () {
-              return { host: host, rev: cat.rev, changed: changed, removed: removed,
+            return metaPut(h, scope, cat, hashes).then(function () {
+              return { host: host, scope: scope, rev: cat.rev, changed: changed, removed: removed,
                        bytes: bytes, rows: rows, reused: false };
             });
           });
@@ -226,7 +239,7 @@
   }
 
   // 按体积分批请求，单次不超过 PULL_BATCH_BYTES（局域网无所谓，慢速网络下这一层是保险）
-  function fetchChunks(host, cat, keys, localHashes) {
+  function fetchChunks(h, host, scope, cat, keys, localHashes) {
     var byKey = {};
     cat.chunks.forEach(function (c) { if (c && c.key) byKey[c.key] = c; });
     var batches = [], cur = [], curBytes = 0;
@@ -247,14 +260,14 @@
     var chain = Promise.resolve();
     batches.forEach(function (ks) {
       chain = chain.then(function () {
-        return SSD.runPluginOp({ mode: "chunk_get", host: host, keys: ks }).then(function (r) {
+        return SSD.runPluginOp({ mode: "chunk_get", host: host, scope: scope, keys: ks }).then(function (r) {
           var got = (r && r.chunks) || {};
           var missing = (r && r.missing) || [];
-          if (missing.length) console.warn("[SSD] sync: 块缺失", host, missing);
+          if (missing.length) console.warn("[SSD] sync: 块缺失", host, scope, missing);
           return Promise.all(ks.map(function (k) {
             var ch = got[k];
             if (!ch) return null;
-            return saveChunk(host, ch).then(function () {
+            return saveChunk(h, ch).then(function () {
               hashes[k] = ch.hash || (byKey[k] && byKey[k].hash) || "";
             });
           }));
@@ -264,12 +277,12 @@
     return chain.then(function () { return hashes; });
   }
 
-  function saveChunk(host, ch) {
+  function saveChunk(h, ch) {
     var text = JSON.stringify(ch);
     return gzDeflate(text).then(function (buf) {
       return idbPut(ST_CHUNK, {
-        key: chunkKey(host, ch.key),
-        host: host,
+        key: chunkKey(h, ch.key),
+        host: h,
         ck: ch.key,
         hash: ch.hash || "",
         rows: ch.rows || 0,
@@ -284,8 +297,9 @@
 
   // ── 拼装：把块合成 discover.js 现在用的结构 ────────────────────────────────
   // 块里的 tags 是「块内下标」，拼装时必须重映射到全局 tagDict，否则筛选会指错词。
-  function assemble(host) {
-    return idbByHost(host).then(function (recs) {
+  function assemble(h) {
+    h = String(h);
+    return idbByHost(h).then(function (recs) {
       if (!recs.length) return null;
       recs.sort(function (x, y) { return String(x.ck || "").localeCompare(String(y.ck || "")); });
       var loads = recs.map(function (rec) {
@@ -330,14 +344,14 @@
           if (da !== db) return da < db ? 1 : -1;
           return String(a.id || "") < String(b.id || "") ? 1 : -1;
         });
-        return { host: host, scenes: scenes, perfIndex: perfIndex, tagDict: tagDict, chunks: recs.length };
+        return { host: h, scenes: scenes, perfIndex: perfIndex, tagDict: tagDict, chunks: recs.length };
       });
     });
   }
 
   // 上次同步（pull 完成）的本地时间戳：调用方用它判断"要不要再去源站补一轮增量"
-  function lastSync(host) {
-    return idbGet(ST_META, metaKey(host)).then(function (m) { return (m && m.at) || 0; });
+  function lastSync(host, scope) {
+    return idbGet(ST_META, metaKey(nsKey(host, scope))).then(function (m) { return (m && m.at) || 0; });
   }
 
   // ── 对外 ────────────────────────────────────────────────────────────────
@@ -345,8 +359,10 @@
   // 即使这一轮没有任何块变化（reused）也要拼一份出来 —— 调用方拿它直接渲染，
   // 拼装是纯本机操作，比让调用方自己判断"要不要读"简单。
   function refresh(host, opts) {
+    opts = opts || {};
+    var h = nsKey(host, opts.scope);
     return pull(host, opts).then(function (info) {
-      return assemble(host).then(function (data) { return { info: info, data: data }; });
+      return assemble(h).then(function (data) { return { info: info, data: data }; });
     }).then(function (out) {
       return enforceCap().then(function () { return out; });
     });
@@ -366,11 +382,12 @@
     });
   }
 
-  // 清掉某个源的镜像（设置页「强制全量」用；下次 pull 会整份重取）
-  function clearHost(host) {
-    return idbByHost(host).then(function (recs) {
+  // 清掉某个源某个口径的镜像（设置页「强制全量」用；下次 pull 会整份重取）
+  function clearHost(host, scope) {
+    var h = nsKey(host, scope);
+    return idbByHost(h).then(function (recs) {
       return Promise.all(recs.map(function (r) { return idbDelete(ST_CHUNK, r.key); }))
-        .then(function () { return idbDelete(ST_META, metaKey(host)); });
+        .then(function () { return idbDelete(ST_META, metaKey(h)); });
     }).then(function () { return true; });
   }
 

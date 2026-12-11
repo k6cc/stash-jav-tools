@@ -301,3 +301,56 @@
 **同时纠正 §10 里一句不准确的话**：老路径不是「逐个工作室打源站」，是收藏 id 合并后按 `PERFORMER_BATCH=200` 切批，每批发一次 `studios INCLUDES` 查询并翻页。
 
 **真要让它吃到镜像，只有一条正路**（未做，先议）：服务端再建一份「工作室维度」的镜像 —— py 读本地收藏工作室的 stash_ids，按同样的 ISO 周切块落到 `sync/<host>/studios/`，前端按块同步。这样既是源站口径（不是演员子集），又能像最新页那样只补变化块。成本：py 多一种取数模式 + 一份独立 catalog/chunk 目录 + 前端一条读取路径。
+
+## 12. 施工清单：工作室维度镜像（2026-12-12）
+
+**目标口径**：工作室 tab 的数据改由「服务端按收藏工作室查出来的窗口内场景」分块供给，前端按块同步，首屏本地拼块。语义与老路径完全一致（`studios INCLUDES + date 窗`），只是把结果落盘成镜像。
+
+**存储布局**：`plugin-data/stashDiscover/sync/<host>/` 是演员维度（不动）；新增 `sync/<host>/studios/`，同结构 `catalog.json + chunk-YYYY-Www.json + chunk-preview.json`。
+
+**§12.1 py（stashDiscover.py）**
+
+1. `_scope_dir(host, scope)`：`studios` → `sync/<host>/studios`，其余回原目录
+2. `_ingest(..., scope="perf", extra=None)`：目录按 scope 取；catalog 增 `scope`，`extra` 合入（studios 传 `favSig`/`favCount`）
+3. `do_sync_put` / `do_chunk_get`：读 `scope` 参数
+4. `do_sync_fetch`：读 `scope`；`studios` 时用 `findStudios(favorite:true)` 取各源收藏 id 替代演员 id，`_box_scenes(kind="studios")` 发 `studios INCLUDES`；水位取 scope 自己的 catalog；无收藏 → `skipped[reason=no-favorite-studios]`
+5. `favSig`：排序后小写 stash_id 拼串的 FNV-1a 32 位（8 位 hex），前端同算法
+6. TPDB 照旧 `frontend-only`（queryScenes null）
+
+**§12.2 前端同步层（sync.js）**
+
+7. `scope` 贯穿 `pull/assemble/refresh/lastSync/clearHost/stats`：存储键用 `<host>#studios`，`chunk_get` 带上 `scope`
+8. `metaPut` 记 `scope`/`favSig`
+
+**§12.3 发现页（discover.js）**
+
+9. `ensureStudioMirror(base, favSig, favCount)`：读 catalog → 需要时 `sync_fetch scope=studios`（无 catalog / 窗口变大 / favSig 变 → `full`；仅过期 → `incr`）→ 重读 catalog
+10. `readStudioScenes(base, wantG)`：`SSD.sync.refresh(host,{scope:"studios"})` 拼块 + `hydrateSyncScenes`
+11. `getStudioData`：TPDB 走老路径；其余走镜像（再按收藏 id 兜一层过滤，防未收藏的残留）→ `buildStudio(..., "mirror")`；镜像不可用/空时回落老路径
+12. 刷新按钮（force）：先 `ensureStudioMirror` 强制 `full` 再读；12h 的 studios 缓存族不再写入（老路径只在回落时用）
+
+**验收**：测试站 javstash.org
+
+- 首次打开工作室 tab：`sync_fetch scope=studios` 建 `studios/` 目录，分组与老路径一致（S1 No.1 Style 39 / 本中 8 / Prestige 6）
+- 再打开：0 次 `sync_fetch`，只有 `chunk_get`（catalog）+ 变化块
+- 收藏里加/删一个工作室：`favSig` 变 → 自动 `full`，分组跟着变
+- 清浏览器镜像：整份重建，分组不变
+
+### §12 实测（2026-12-12，测试站 javstash.org，收藏 4 个工作室 id）
+
+| # | 场景 | 结果 |
+|---|------|------|
+| 1 | 首次（`scope=studios`，无目录） | `sync_fetch/studios(full)` 建 `sync/javstash.org/studios/`：5 块（W47/W48/W49/W50/preview）、99 条，catalog `favSig=e4d897dd` `favCount=4` |
+| 2 | 首次渲染 | 分组 S1 No.1 Style 39 / 本中 8 / Prestige 6，与撤回前那张截图逐项一致；`allItems` 97（含预告） |
+| 3 | 二次打开（非 force） | 0 次 `sync_fetch`，只有 `chunk_get/studios`；635ms |
+| 4 | 窗口 30→60 | `sync_fetch/studios(full)`（`catDays 30 ≠ 60`），拉 5 块，150 条，分组 77/15/14 |
+| 5 | 窗口 60→30 | `full` 收窄，97 条、39/8/6 复原 |
+| 6 | catalog 做旧 7h | `sync_fetch/studios(incr)`，rev+1，条数不变（无新数据 → 0 写入） |
+| 7 | 伪造 `favSig` | `full`，rev+1，py 写回正确 `e4d897dd` |
+| 8 | 清浏览器镜像后重开 | 0 次 `sync_fetch`，5 块全量拉（`chunk_get` 带 keys），982ms，97 条一致 |
+| 9 | 语义核对（`probe_studio_scope.py`） | 99 条中 **47 条**「演员全部不在库内」—— 只能来自工作室口径，演员维度镜像里不存在（撤回那次修复会把这些吞掉） |
+| 10 | 三套测试 | `test_sync_chunks.py` / `test_sync_fetch.py` / `test_sync_js.mjs` 全 PASS；`probe_sync_chunks_shape.py` PASS |
+
+**注意**：`_fav_sig` 的拼串分隔符是 `|`，前端 `favSigOf` 必须逐字一致（已按此实现）；块内 `performers` 是源站演员 id，和库内演员 id 不是一套，比对必须走「库内演员在该源的 stash_id」（第 9 条第一次算错就栽在这上面）。
+
+**未做**：工作室 tab 的钻取详情页仍走老路径；TPDB 仍 `frontend-only`；`sweepRetiredCaches` 未覆盖新的 `#studios` 命名空间（它清的是 12h 缓存族，不是镜像）。

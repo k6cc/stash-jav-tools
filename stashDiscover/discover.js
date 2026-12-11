@@ -1886,6 +1886,68 @@
     });
   }
 
+  // ── 工作室维度镜像（2026-12-12）────────────────────────────────────────────
+  // 工作室 tab 的口径是「这个工作室在窗口期内有哪些片」，不是「库内演员的片」的子集：
+  // 收藏工作室发了片、但演员没入库的条目，演员镜像里天然没有。所以另立一份目录
+  // （sync/<host>/studios/），由 py 用 `studios INCLUDES + date 窗` 从源站取。
+  // 语义与老路径完全一致，只是结果落盘、下面按块同步。
+  var STUDIO_SYNC_REFRESH_MS = 6 * 60 * 60 * 1000;
+
+  // 与 py 的 _fav_sig 同算法（FNV-1a 32 位，8 位 hex）：收藏一变，catalog 里的指纹就对不上
+  function favSigOf(studios) {
+    var ids = (studios || []).map(function (s) {
+      return String((s && s.stashId) || "").trim().toLowerCase();
+    }).filter(function (x) { return !!x; }).sort();
+    var str = ids.join("|"), h = 2166136261;   // 拼串用 "|"，必须与 py 的 _fav_sig 一致
+    for (var i = 0; i < str.length; i++) {
+      h = (h ^ str.charCodeAt(i)) >>> 0;
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return ("00000000" + h.toString(16)).slice(-8);
+  }
+
+  // 服务端这份工作室镜像还新不新；不新就让 py 补一轮（收藏/窗口变了必须 full）
+  function ensureStudioMirror(base, studios, force) {
+    var host = base.source.host;
+    var days = syncWindowDays();
+    var sig = favSigOf(studios);
+    return SSD.runPluginOp({ mode: "chunk_get", host: host, scope: "studios" })
+      .then(function (r) {
+        var cat = (r && r.catalog) || null;
+        var gen = cat ? Number(cat.generatedAt || 0) : 0;
+        if (gen && gen < 1e12) gen *= 1000;                 // py 写的是秒
+        var catDays = cat ? Number(cat.windowDays || 0) : 0;
+        var catSig = cat ? String(cat.favSig || "") : "";
+        var hasChunks = !!(cat && cat.chunks && cat.chunks.length);
+        var fresh = hasChunks && (Date.now() - gen) < STUDIO_SYNC_REFRESH_MS &&
+                    catDays === days && catSig === sig;
+        if (fresh && !force) return { usable: true, reused: true };
+        // 没有镜像 / 窗口变了（任方向）/ 收藏指纹变了 → full：incr 只从水位退一天，
+        // 窗口变大补不上历史，收藏变多同理；收藏变少也要整份扫一遍把旧工作室清掉。
+        var needFull = !hasChunks || catDays !== days || catSig !== sig;
+        return SSD.runPluginOp({ mode: "sync_fetch", host: host, scope: "studios",
+                                 syncMode: needFull ? "full" : "incr", windowDays: days })
+          .then(function (res) {
+            var src = (res && res.sources && res.sources[0]) || null;
+            if (src && src.ok) return { usable: true, mode: src.scope || "", rows: src.rows };
+            if (src && !src.ok) throw failOf(host, Date.now(), String(src.error || ""));
+            // 源不在本轮（TPDB 前台取数 / 没配 key / 没有带该源 id 的收藏工作室）
+            return { usable: false, reason: String(((res && res.skipped && res.skipped[0]) || {}).reason || "") };
+          });
+      }, function () { return { usable: false, reason: "op-failed" }; });
+  }
+
+  // 从本端镜像拼场景（首屏纯本地；只有 catalog 里变化的块才会走一次 chunk_get）
+  function readStudioMirror(base, force) {
+    return SSD.sync.refresh(base.source.host, { scope: "studios", force: !!force })
+      .then(function (out) {
+        if (!out.data || !out.data.scenes.length) return null;
+        // 性别偏好在 buildStudio 里按 scenePassesGender 剪（与老路径同一处），这里不再过滤
+        return { scenes: hydrateSyncScenes(out.data, null, base.since), info: out.info };
+      })
+      .catch(function () { return null; });
+  }
+
   // §5 迁移：本地还没有镜像、这一轮是整份建起来的 → 每个源只提示一次。
   // 之后打开都是「读镜像 + 只补变化块」，用户不需要知道细节，但要明白第一次为什么慢。
   function mirrorHintOnce(host, rows) {
@@ -2220,6 +2282,9 @@
   }
 
   // §4.6 工作室管线
+  // 2026-12-12：数据源换成「服务端工作室镜像」（scope=studios）。TPDB 仍在
+  // 前端取（queryScenes 恒 null），源不适用/镜像不可用/取数失败时回落老路径，
+  // 老路径继续写 12h 缓存族（studios），镜像路径不写 —— 两套数据不混用。
   function getStudioData(opts) {
     opts = opts || {};
     return resolveBase().then(function (base) {
@@ -2242,7 +2307,8 @@
           });
         });
       }
-      if (!opts.force) {
+      function legacy() {
+        if (opts.force) return fetchFresh();
         return cacheReadAsync(host, "studios", base.since).then(function (fresh) {
           if (fresh) return buildStudio(base, fresh, "fresh");
           // 这一条以前没有 SWR：缓存一旦不命中就直接空等网络（实测 6s 空白）。
@@ -2258,7 +2324,17 @@
           });
         });
       }
-      return fetchFresh();
+      if (isTpdbHost(host)) return legacy();
+      return loadFavoriteStudios(base.source.endpoint).then(function (studios) {
+        if (!studios.length) return legacy();
+        return ensureStudioMirror(base, studios, !!opts.force).then(function (st) {
+          if (!st.usable) return legacy();
+          return readStudioMirror(base, false).then(function (mir) {
+            if (!mir) return legacy();
+            return buildStudio(base, { sinceIsoDate: base.since, fetchedAt: Date.now(), scenes: mir.scenes }, "mirror");
+          });
+        }, function () { return legacy(); });
+      }, function () { return legacy(); });
     });
   }
 
@@ -2410,7 +2486,8 @@
       // 等清完再返回：IDB 删除是异步的，提前放行会让紧接着的 force 拉取又把
       // 刚写完的新缓存盖上（或读到还没删掉的旧条目）
       var clearMirror = (SSD.sync && SSD.sync.clearHost)
-        ? SSD.sync.clearHost(base.source.host).catch(function () { return false; })
+        ? Promise.all([SSD.sync.clearHost(base.source.host),
+                       SSD.sync.clearHost(base.source.host, "studios")]).catch(function () { return false; })
         : Promise.resolve(false);
       return Promise.all([cacheInvalidate(base.source.host), clearMirror]).then(function () {
         invalidateLocalMemos();
@@ -2438,7 +2515,9 @@
     syncRebuild: function () {
       return resolveBase().then(function (base) {
         var host = base.source.host;
-        var clear = (SSD.sync && SSD.sync.clearHost) ? SSD.sync.clearHost(host) : Promise.resolve(false);
+        var clear = (SSD.sync && SSD.sync.clearHost)
+          ? Promise.all([SSD.sync.clearHost(host), SSD.sync.clearHost(host, "studios")])
+          : Promise.resolve(false);
         return clear.then(function () {
           return SSD.runPluginOp({ mode: "sync_fetch", host: host, syncMode: "full",
                                    windowDays: syncWindowDays() });
@@ -8684,7 +8763,14 @@
         if (!st || !st.hosts) return;
         var host = "";
         try { host = new URL(String(dpPrefs().source || "")).host; } catch (_) {}
-        var h = st.hosts[host];
+        // 演员维度与工作室维度各存一份，卡片按本源合计（2026-12-12）
+        var a = st.hosts[host], b2 = st.hosts[host + "#studios"];
+        var h = null;
+        if (a || b2) {
+          h = { chunks: (a ? a.chunks : 0) + (b2 ? b2.chunks : 0),
+                rows: (a ? a.rows : 0) + (b2 ? b2.rows : 0),
+                bytes: (a ? a.bytes : 0) + (b2 ? b2.bytes : 0) };
+        }
         if (!h) { mInfo.textContent = tc("尚未建立（下次打开最新页会自动建）", "Not built yet (opens with the Latest tab)"); return; }
         var mb = Math.round((h.bytes || 0) / 1048576 * 10) / 10;
         mInfo.textContent = tc(h.chunks + " 块 · " + h.rows + " 条 · " + mb + " MB",

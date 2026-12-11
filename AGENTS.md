@@ -8,9 +8,7 @@
 
 **用户说「发版」但没给版本号时，默认只递增最后一位（patch）**（2026-12-11 用户定的口径）：`v1.3.1 → v1.3.2`，不做 minor / major 判断、不因为「这轮改动看起来大」自己跳号。只有用户明确写出 `vX.Y.Z`、或明说「升 minor / major」时才按那个来；拿不准就问一句，别先改版本号。
 
-**rc / 测试版（2026-12-11 定）**：大功能先发 rc 让用户试装时，版本号带 `-rcN`（如 `2.10.0-rc1`），tag 同名 `stashDiscover-v2.10.0-rc1`。`release.yml` 会照常打包并建 Release，但**跳过 `index.yml` 更新**、Release 标 Pre-release，所以测试版不进插件源、用户点「检查更新」看不到，只能从 Release 页下 zip 手动装。Tag 通配 `v*.*.*` 本身匹配 `-rc1` 后缀，拦截靠 workflow 里那步的 `if`，别再靠 tag 命名规避。实测（2026-12-11）：Stash 接受并原样回显 `version: 2.10.0-rc1`，插件正常启用。
-
-**Stash 的插件安装/更新口径（用户 2026-12-11 说明）**：只有**从索引文件安装**的插件才会比较版本、才有「检查更新」；从 zip 手动装的**一律当新插件**使用，不与索引比版本 —— 所以 rc 装上去既不会提示降级，也不会被索引版覆盖。**只在键位（插件 id）冲突时报错**：同 id 已存在时再装本地包会报冲突，必须先把原来那份删掉/卸载再装。由此 rc 的安装说明要写清两点：装 rc 前先删同 id 的索引用版本；想回到正常更新链，也是先删本地版、再从索引重装。
+**rc / 测试版（2026-12-11 定）**：大功能先给部分用户试装时版本号带 `-rcN`（如 `2.10.0-rc1`），tag 同名 `stashDiscover-v2.10.0-rc1`。`release.yml` 会照常打包并建 Release，但**跳过 `index.yml` 更新**、Release 标 Pre-release；手工装的 rc 从此不走自动更新，要换回正式版得先删再加。完整口径（install/回退/数据约束/验证清单）见 `docs/reference/rc-release.md`。
 
 **权威版本号 = 各插件 `<name>.yml` 的 `version:`**，其余位置必须与之一致。通用同步项：
 
@@ -125,6 +123,7 @@ return max(LO, min(HI, v))
 - **改带 UI 的插件 `.js` 前**：读 `docs/reference/ui-guidelines.md`（按钮语义/状态切换/搜索框/幂等守卫/窄屏/i18n）。纯后台 Python 插件不适用。
 - **写/改插件 README、论坛帖、或 yml 里 `displayName`/`description` 前**：读 `docs/reference/docs-writing.md`（README 结构与取舍 + 论坛帖规则 + 设置文案规则 + 写完必做的「逐句三问」；论坛草稿在 `docs/forum/`，已 gitignore）。
 - **新插件首次发布前**：读 `docs/reference/new-plugin-release.md`（release.yml 白名单 + stash-plugins 占位符）。
+- **发 rc / 测试版前**：读 `docs/reference/rc-release.md`（版本号带 `-rcN`、不进插件源、Stash 的安装与更新口径、回退方式、rc 期间的数据约束）。
 - **做主题适配 / 排查「这个色不跟主题」前**：读 `docs/reference/theme-follow.md`（`--sx-*` 三层结构、采样与派生规则、与主题 `!important` 抢样式的做法）。
 - **动导航栏入口、未读角标或未读口径前**：读 `docs/reference/nav-badge.md`（两条数据路、缓存键与口径版本、跨树事件、`<b>` + `data-n` 与 `data-nav` 的成因）。
 - **不许动「源」的定义**（用户 2026-12-08 锁定）：yml `preferredBox` 管演员页/工作室页的发现 tab，并只作为发现页首次打开（`prefs.source` 为空）时的默认源；发现页源下拉 `prefs.source` 管发现页查询。顺序都是 `prefs.source` → `preferredBox` → 第一个源。**一律按域名（endpoint）比**：`prefs.source` 全等、`preferredBox` 子串；box 名只用于下拉展示，不参与匹配。别再合并两处口径、别再加名字匹配、别把角标改成「匹配不上就换源」。

@@ -2219,46 +2219,75 @@
     return out;
   }
 
-  // §4.6 工作室管线
+  // §4.6 工作室管线（2026-12-12 接镜像）
+  // 主数据源换成「最新」页同一份镜像：按收藏工作室筛场景，首屏本地毫秒级出图，
+  // 不再每次逐工作室打源站。镜像覆盖不到的（收藏工作室的新片、演员没进库 → 不在镜像里）
+  // 由老路径后台补一次，结果留进 studios 缓存，之后每次先合并缓存。
   function getStudioData(opts) {
     opts = opts || {};
     return resolveBase().then(function (base) {
       var host = base.source.host;
       var box = { name: base.source.name, endpoint: base.source.endpoint, apiKey: base.source.apiKey, host: host };
-      function fetchFresh() {
-        return Promise.all([loadFavoriteStudios(base.source.endpoint), loadOwnedKeys()]).then(function (r) {
-          var studios = r[0], ownedKeys = r[1];
-          if (!studios.length) {
-            var emptyEntry = { sinceIsoDate: base.since, fetchedAt: Date.now(), scenes: [] };
-            cacheWrite(host, "studios", base.since, []);
-            return buildStudio(base, emptyEntry, "network");
-          }
-          var ids = studios.map(function (s) { return s.stashId; });
-          var t0 = Date.now();
-          return fetchStudioScenes(box, ids, base.since, opts.prio).then(function (scenes) {
-            if (scenes == null) throw failOf(host, t0);
-            cacheWrite(host, "studios", base.since, scenes);
-            return buildStudio(base, { sinceIsoDate: base.since, fetchedAt: Date.now(), scenes: scenes, ownedKeys: ownedKeys, studios: studios }, "network");
-          });
+      var wantG = null;
+      try { if (SSD.dpGenderFilter) wantG = SSD.dpGenderFilter(); } catch (_) {}
+
+      // 老路径：按收藏工作室 id 直查源站（慢，但能覆盖「演员没关联」的片）
+      function fetchLegacyScenes(studios) {
+        var ids = studios.map(function (s) { return s.stashId; });
+        var t0 = Date.now();
+        return fetchStudioScenes(box, ids, base.since, opts.prio).then(function (scenes) {
+          if (scenes == null) throw failOf(host, t0);
+          cacheWrite(host, "studios", base.since, scenes);
+          return scenes;
         });
       }
-      if (!opts.force) {
-        return cacheReadAsync(host, "studios", base.since).then(function (fresh) {
-          if (fresh) return buildStudio(base, fresh, "fresh");
-          // 这一条以前没有 SWR：缓存一旦不命中就直接空等网络（实测 6s 空白）。
-          // 陈旧读忽略 since —— 换了回看窗口时先出旧窗口的数据，后台刷新回来再纠正。
-          return cacheReadStaleAsync(host, "studios").then(function (stale) {
-            if (stale) {
-              return buildStudio(base, stale, "stale").then(function (res) {
-                res.refresh = bgRefresh(function () { return fetchFresh(); });
-                return res;
-              });
-            }
-            return fetchFresh();
+
+      return loadFavoriteStudios(base.source.endpoint).then(function (studios) {
+        if (!studios.length) {
+          var emptyEntry = { sinceIsoDate: base.since, fetchedAt: Date.now(), scenes: [] };
+          cacheWrite(host, "studios", base.since, []);
+          return buildStudio(base, emptyEntry, "network");
+        }
+        // buildStudio 只按场景自带的 studio 分组、不过滤，所以这里必须筛到收藏范围内，
+        // 否则工作室 tab 会把镜像里所有工作室都列出来
+        var favIds = {};
+        studios.forEach(function (s) { favIds[String(s.stashId).toLowerCase()] = true; });
+        function keepFav(list) {
+          return (list || []).filter(function (sc) {
+            return sc && sc.studio && favIds[String(sc.studio.id).toLowerCase()];
+          });
+        }
+        function mergeScenes(a, b) {
+          var out = [], seen = {};
+          keepFav(a).concat(keepFav(b)).forEach(function (sc) {
+            var k = String(sc.id || "").toLowerCase();
+            if (!k || seen[k]) return;
+            seen[k] = true;
+            out.push(sc);
+          });
+          return out;
+        }
+        return readSyncScenes(base, wantG).then(function (mir) {
+          var mirrorScenes = keepFav(mir.scenes);
+          return cacheReadAsync(host, "studios", base.since).then(function (legacy) {
+            var entry = { sinceIsoDate: base.since, fetchedAt: Date.now(),
+                          scenes: mergeScenes(mirrorScenes, legacy && legacy.scenes) };
+            return buildStudio(base, entry, "mirror").then(function (res) {
+              // 后台补齐只在这三种情况跑：点刷新、没有老缓存（首次接镜像/换了窗口）、
+              // 镜像这轮是整份重建的。跑完用并集重建，老路径结果同时写回缓存。
+              if (opts.force || !legacy || mir.cold) {
+                res.refresh = bgRefresh(function () {
+                  return fetchLegacyScenes(studios).then(function (scenes) {
+                    return buildStudio(base, { sinceIsoDate: base.since, fetchedAt: Date.now(),
+                                               scenes: mergeScenes(mirrorScenes, scenes) }, "network");
+                  });
+                });
+              }
+              return res;
+            });
           });
         });
-      }
-      return fetchFresh();
+      });
     });
   }
 

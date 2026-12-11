@@ -1738,7 +1738,8 @@
       try { if (SSD.dpGenderFilter) wantG = SSD.dpGenderFilter(); } catch (_) {}
       if (!opts.force) {
         // 镜像即权威：先出块拼出来的那份（本机读，毫秒级），后台再去补增量。
-        // 旧路径（cacheReadAsync + SWR）对最新页不再使用，保留函数供热门/工作室族沿用。
+        // 旧路径（cacheReadAsync + SWR）对最新页不再使用，只在 TPDB 与
+        // 「源不适用 / 取数失败」的工作室回落里沿用（2026-12-12）。
         return readSyncScenes(base, wantG).then(function (r) {
           return loadLinkedOwned(host, base.source.endpoint).then(function (lo) {
             var res = buildResult(base, { scenes: r.scenes, fetchedAt: Date.now(),

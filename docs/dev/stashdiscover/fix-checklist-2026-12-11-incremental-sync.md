@@ -122,6 +122,28 @@
 - 调试入口：`SSD.dp.syncInfo()`（块数/行数/占用）、`SSD.dp.syncRebuild()`（重建镜像）
 - **未验**：真浏览器里的首屏表现（冷启动触发 `sync_fetch`、热启动直读镜像、性别偏好过滤、TPDB 走 `sync_put`）——需要打开发现页看控制台
 
+**首轮实测（用户，2026-12-11 晚）**
+
+- 通过：块数不变且 `lastSync` 很新；详情弹窗简介是完整版（不再是 400 字）；没有不该出现的片漏进来
+- 通过：首次冷启动后点「工作室新发布」主刷新按钮，工作室有数据
+- 待修（已修）：管理页 tab 显示「场景 · 1」，列表却是「还没有忽略任何场景」
+
+**忽略名单不同源（2026-12-11 修，`98ad041`）**
+
+- 现象：tab 计数来自本地 id 集（`dpIgnore.count()`），列表来自服务端 `meta_query`；服务端 `plugin-data/stashDiscover/` 下**没有 `meta-ignore.json`**，于是「本机 1 条 / 服务端 0 条」
+- 根因：`ignoreSyncShared()` 里「服务端为空」这一支只推迁移期快照 `_ignLegacy`，**本地 v3 id 集里已有的记录永远不会补推**（更早一次 `meta_merge` 失败或被清掉就永久错位）。不是本轮改动引入的，但被这轮验收撞出来
+- 修法（三条，都不改计数来源）：
+  1. 服务端为空且本地 id 集非空 → `ignoreReconcilePush()` 补推（幂等，只补不删）
+  2. 快照尽量补全：`ignSnapshotsFromMirror()` 按 `"<endpoint>:<id>"` 拆出 host，从增量镜像 `sync.assemble()` 找回 title/code/封面/工作室/演员名；取不到就推最小记录 `{at}`（管理页显示占位，但「已忽略」判定与跨设备同步不受影响）
+  3. 进管理页时 `dpIgnore.reconcile()` 跑一次对账（`meta_query idsOnly` 与本地 id 集做差集），空态再加兜底：「本机有 N 条记录还没同步到服务器」+「补推」按钮
+- 快照里 `details` 不补 —— 忽略记录本来就不带简介，管理页也不用它
+
+**工作室 tab 的冷启动（定性：预期，不是 bug）**
+
+- `getStudioData()` 仍走老路径（`cacheReadAsync(host,"studios")` + `fetchStudioScenes` 直连 GraphQL），没接镜像。镜像里只有「关注演员」的片，工作室的新片未必带关注演员，所以**不能**用镜像替代它
+- 冷启动无旧缓存 → 直接等网络（有 stale 读兜底，但第一次没有 stale），所以「按了主刷新才出数据」是取数完成时间差
+- 可选优化（未做，留 §4 之后）：工作室 tab 先出镜像里能匹配到的片（秒开），后台网络回来再补齐
+
 ---
 
 ## 4. 角标轮询（`stashDiscover.js`）

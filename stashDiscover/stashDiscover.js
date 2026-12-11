@@ -12583,7 +12583,15 @@
       try { sessionStorage.setItem(DP_IGN_REV_KEY, String(_dpMetaRev.ignore)); } catch (_) {}
       if (!_dpMetaRev.ignore) {
         // 服务器为空：有迁移期旧快照就一次性推上去（之后本地只有 id，推不了也不再需要）
-        return _ignLegacy ? ignorePutAll() : null;
+        if (_ignLegacy) return ignorePutAll();
+        // 2026-12-11 实测踩到：本地 v3 id 集里已有记录、服务端却没文件（更早一次写入
+        // 失败，或服务器那份被清掉）。这种状态下「管理页计数按本地、列表按服务端」
+        // 会永远对不上（计数 1、列表空）。补推一次，幂等。
+        var stp = ignoreStore();
+        if (Object.keys(stp.scenes || {}).length + Object.keys(stp.performers || {}).length) {
+          return ignoreReconcilePush();
+        }
+        return null;
       }
       var st = ignoreStore();
       var have = Object.keys(st.scenes).length + Object.keys(st.performers).length;
@@ -12854,6 +12862,113 @@
     });
   }
 
+  // 本地 id 集 → 待推队列（2026-12-11）：只给「服务器空了但本机还有」这一种情况用。
+  // 快照能补就补——优先从增量镜像里按 id 找回场景元数据，找不到就只推最小记录
+  // （管理页会显示占位，但「已忽略」的判定与跨设备同步不受影响）。
+  function ignoreReconcilePush() {
+    var st = ignoreStore();
+    var scenKeys = Object.keys(st.scenes || {});
+    var perfKeys = Object.keys(st.performers || {});
+    if (!scenKeys.length && !perfKeys.length) return Promise.resolve({ ok: true, added: 0 });
+
+    return ignSnapshotsFromMirror(scenKeys).then(function (snaps) {
+      var now = Date.now();
+      scenKeys.forEach(function (k) {
+        if (!_ignPending.scenes[k]) ignMarkAdd("scenes", k, snaps[k] || { at: now });
+      });
+      perfKeys.forEach(function (k) {
+        if (!_ignPending.performers[k]) ignMarkAdd("performers", k, { at: now });
+      });
+      return ignorePersistNow().then(function (r) {
+        if (r && r.ok && (r.added || r.sent)) {
+          console.info("[SSD] ignore: back-filled " + (r.added || 0) + " record(s) to the server");
+        }
+        return r || { ok: false, error: "persist failed" };
+      });
+    });
+  }
+
+  // 从镜像里按 "<endpoint>:<sceneId>" 找回场景快照；镜像不可用时返回空表，
+  // 由调用方推最小记录（不阻塞主流程）。
+  function ignSnapshotsFromMirror(keys) {
+    var S = SSD.sync;
+    if (!S || !S.assemble || !keys.length) return Promise.resolve({});
+    var byHost = {};
+    keys.forEach(function (k) {
+      var i = String(k).lastIndexOf(":");
+      var ep = String(k).slice(0, i), sid = String(k).slice(i + 1);
+      // host 口径必须与 discover.js 的 hostOf 一致（new URL(ep).host），否则取不到镜像
+      var host = "";
+      try { host = new URL(ep).host; } catch (_) {
+        host = String(ep || "").toLowerCase().split("://").pop().split("/")[0];
+      }
+      if (!host) return;
+      (byHost[host] = byHost[host] || []).push({ key: k, sid: sid });
+    });
+    var hosts = Object.keys(byHost);
+    return Promise.all(hosts.map(function (h) {
+      return S.assemble(h).catch(function () { return null; });
+    })).then(function (list) {
+      var out = {};
+      list.forEach(function (data, i) {
+        if (!data || !data.scenes) return;
+        var want = {};
+        byHost[hosts[i]].forEach(function (it) { want[it.sid] = it.key; });
+        (data.scenes || []).forEach(function (sc) {
+          var k = want[String(sc.id)];
+          if (!k || out[k]) return;
+          var names = [];
+          (sc.performers || []).forEach(function (pid) {
+            var p = (data.perfIndex || {})[String(pid)];
+            if (p && p.n) names.push(p.n);
+          });
+          out[k] = {
+            at: Date.now(),
+            title: ignClip(sc.title, IGN_TEXT_CAP.title),
+            date: ignClip(sc.release_date, IGN_TEXT_CAP.date),
+            code: ignClip(sc.code, IGN_TEXT_CAP.code),
+            cover: (sc.images && sc.images[0] && sc.images[0].url) || "",
+            studio: ignClip(sc.studio && sc.studio.name, IGN_TEXT_CAP.studio),
+            p: names.slice(0, IGNORE_SNAPSHOT_A).map(function (nm) {
+              return ignClip(nm, IGN_TEXT_CAP.alias);
+            }).filter(function (nm) { return !!nm; }),
+          };
+        });
+      });
+      return out;
+    }).catch(function () { return {}; });
+  }
+
+  // 本地 id 集与服务端记录对账（管理页打开时调）：只补不删，服务端多了是别的设备的决策，
+  // 由下次 bootstrap 采纳。用来兜住「计数按本地、列表按服务端」的错位。
+  function ignoreReconcile() {
+    var st = ignoreStore();
+    var local = [];
+    Object.keys(st.scenes || {}).forEach(function (k) { local.push("scenes:" + k); });
+    Object.keys(st.performers || {}).forEach(function (k) { local.push("performers:" + k); });
+    if (!local.length) return Promise.resolve({ ok: true, added: 0 });
+    return dpMetaQuery({ idsOnly: true }).then(function (r) {
+      if (!r || r.ok === false) return { ok: false, error: (r && r.error) || "" };
+      var have = {};
+      var ids = (r && r.ids) || {};
+      ["scenes", "performers"].forEach(function (kind) {
+        var bag = ids[kind] || {};
+        Object.keys(bag).forEach(function (ep) {
+          (bag[ep] || []).forEach(function (sid) { have[kind + ":" + ep + ":" + sid] = 1; });
+        });
+      });
+      // idsOnly 的键是 "<ep>:<id>"，本地键也是 "<ep>:<id>"，直接比
+      var missing = local.filter(function (t) { return !have[t]; });
+      if (!missing.length) return { ok: true, added: 0 };
+      return ignoreReconcilePush().then(function (res) {
+        return { ok: !!(res && res.ok), added: (res && res.added) || 0,
+                 error: (res && res.error) || "", missing: missing.length };
+      });
+    }, function (e) {
+      return { ok: false, error: (e && e.message) || String(e) };
+    });
+  }
+
   function ignorePerformer(o) {
     o = o || {};
     var ep = String(o.endpoint || "").toLowerCase();
@@ -12965,6 +13080,8 @@
       var st = ignoreStore();
       return { scenes: Object.keys(st.scenes).length, performers: Object.keys(st.performers).length };
     },
+    // 本地 id 集 vs 服务端记录对账（只补不删），管理页进页时调一次
+    reconcile: ignoreReconcile,
     // ↓ 导出文件 = 快照结构定稿（用户 2026-10-30 审计，v1）：
     //   version     结构版本，当前 1；导入端只按 v1 字段重建，更高版本照读并提示
     //   exportedAt  导出时间（ISO），仅供人看，导入不读

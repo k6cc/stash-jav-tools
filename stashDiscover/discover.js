@@ -7306,6 +7306,7 @@
   // 块内翻页纯本地 slice，跨块才再请求一次，搜索也由服务端算（口径见后端 ign_hay）。
   var IGN_CHUNK = 96;
   var _ignView = { kind: "", q: "", chunk: -1, rows: [], total: 0, loading: false, error: "" };
+  var _ignReconciled = false;   // 本页面会话是否已对过账（本地 id 集 → 服务端补推）
 
   function ignViewInvalidate() {
     _ignView.kind = ""; _ignView.q = ""; _ignView.chunk = -1;
@@ -7629,6 +7630,18 @@
   }
 
   function renderIgnored(c) {
+    // 进页先对一次账（每次页面会话一次）：本地 id 集里有、服务端没有的记录补推上去。
+    // 否则「tab 计数按本地、列表按服务端」会错位成「场景 · 1 / 还没有忽略任何场景」
+    //（2026-12-11 实测踩到：服务端 meta-ignore.json 不存在，本地却有 1 条）。
+    if (!_ignReconciled && SSD.dpIgnore.reconcile) {
+      _ignReconciled = true;
+      SSD.dpIgnore.reconcile().then(function (r) {
+        if (r && r.ok && (r.added || r.missing)) {
+          ignViewInvalidate();
+          render();
+        }
+      }, function () {});
+    }
     var count = SSD.dpIgnore.count();
     var trimmed = SSD.dpIgnore.trimmed();
     var prefs = dpPrefs();
@@ -7758,11 +7771,38 @@
     }
     if (!total) {
       var box = el("div", "ssd-dp-state");
+      // 本地 id 集有记录、服务端一条都没有：这不是「没忽略过」，是没同步上去。
+      // 正常会在进页时自动补推（ignoreReconcile），这里兜住「补推也失败」的情况
+      //（2026-12-11 实测踩到：tab 显示「场景 · 1」、列表却说「还没有忽略任何场景」）。
+      var lostN = _ignQ ? 0 : toNum(count[isScene ? "scenes" : "performers"], 0);
       box.textContent = _ignQ
         ? tc("没有匹配「" + _ignQ + "」的记录", "No records match “" + _ignQ + "”")
-        : (isScene ? tc("还没有忽略任何场景", "No ignored scenes yet")
-                   : tc("还没有忽略任何演员", "No ignored performers yet"));
+        : (lostN > 0
+          ? tc("本机有 " + lostN + " 条记录还没同步到服务器", lostN + " record(s) here are not on the server yet")
+          : (isScene ? tc("还没有忽略任何场景", "No ignored scenes yet")
+                     : tc("还没有忽略任何演员", "No ignored performers yet")));
       c.appendChild(box);
+      if (!_ignQ && lostN > 0) {
+        var sacts = el("div", "ssd-dp-state-acts");
+        var push = el("button", "ssd-dp-retry", tc("补推", "Push"));
+        push.type = "button";
+        push.addEventListener("click", function () {
+          push.disabled = true;
+          SSD.dpIgnore.reconcile().then(function (r) {
+            push.disabled = false;
+            if (!r || !r.ok) {
+              SSD.toast(tc("补推失败：" + ((r && r.error) || "未知原因"),
+                          "Push failed: " + ((r && r.error) || "unknown")));
+              return;
+            }
+            ignViewInvalidate();
+            render();
+            SSD.toast(tc("已补推 " + (r.added || 0) + " 条", (r.added || 0) + " record(s) pushed"));
+          });
+        });
+        sacts.appendChild(push);
+        c.appendChild(sacts);
+      }
       if (_ignQ) {
         var acts = el("div", "ssd-dp-state-acts");
         var clr = el("button", "ssd-dp-retry", tc("清空搜索", "Clear search"));

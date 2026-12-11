@@ -13884,7 +13884,7 @@
   }
   // unread.v1 的计数口径版本（与 discover.js emitUnread 里写的 v 同步）。
   // 口径变了缓存还是旧数字时，启动那次轮询要绕过 6h 节流立刻重算。
-  var DP_UNREAD_V = 2;
+  var DP_UNREAD_V = 3;
 
   function dpCachedUnread() {
     try {
@@ -14061,31 +14061,210 @@
       watermark: s.watermark || null,
       fullAt: s.fullAt || 0,
       scenes: Array.isArray(s.scenes) ? s.scenes : [],
+      // 镜像路径（2026-12-11）：上次算角标时的 catalog.rev 与 host。
+      // rev 没变 = 服务端镜像没动过 → 连块都不用拉。
+      syncRev: (typeof s.syncRev === "number") ? s.syncRev : -1,
+      syncHost: s.syncHost || "",
     };
   }
   function dpPollSaveState(s) {
     try { localStorage.setItem(DP_POLL_KEY, JSON.stringify(s)); } catch (_) {}
   }
 
-  function dpPollRun() {
-    var follow = {};
-    try { follow = JSON.parse(localStorage.getItem(DP_FOLLOW_KEY) || "{}") || {}; } catch (_) {}
-    var list = (follow && follow.performers) || {};
-    var ids = Object.keys(list);
-    // 写回状态时保留 watermark / scenes 等富字段，只推 lastAt（旧实现整份覆盖成
-    // { lastAt }，会把增量水位一并抹掉）
-    var stamp = function (n, patch) {
-      var st = dpPollState();
-      st.lastAt = Date.now();
-      if (patch) {
-        if (patch.watermark) st.watermark = patch.watermark;
-        if (patch.fullAt) st.fullAt = patch.fullAt;
-        if (patch.scenes) st.scenes = patch.scenes;
+  // 写回状态时保留 watermark / scenes / syncRev 等富字段，只推 lastAt（旧实现整份
+  // 覆盖成 { lastAt }，会把增量水位一并抹掉）
+  function dpPollStamp(n, patch) {
+    var st = dpPollState();
+    st.lastAt = Date.now();
+    if (patch) {
+      if (patch.watermark) st.watermark = patch.watermark;
+      if (patch.fullAt) st.fullAt = patch.fullAt;
+      if (patch.scenes) st.scenes = patch.scenes;
+      if (typeof patch.syncRev === "number") st.syncRev = patch.syncRev;
+      if (patch.syncHost) st.syncHost = patch.syncHost;
+    }
+    dpPollSaveState(st);
+    dpWriteUnread(n);
+    return n;
+  }
+
+  // 「这轮该查哪个源、关注了谁」：旧路径与镜像路径共用一份（口径不能分叉）。
+  // 源一律按域名（endpoint）比，不看 box 名；顺序 prefs.source → yml preferredBox → 第一个源。
+  function dpPollContext() {
+    return Promise.all([getStashBoxes(), getPluginSettings()]).then(function (res) {
+      var boxes = res[0] || [];
+      var settings = res[1] || {};
+      // 角标属于发现页：窗口取发现页设置（SSD:dp:prefs），与发现页关注列表同口径
+      var prefs = {};
+      try { prefs = JSON.parse(localStorage.getItem(DP_PREFS_KEY) || "null") || {}; } catch (_) {}
+      var recentDays = parseInt(prefs.recentDays, 10);
+      if (isNaN(recentDays) || recentDays < 0) recentDays = 30; // 发现页默认短窗
+      var cutoff = recentDays > 0 ? localDateStr(new Date(Date.now() - recentDays * 86400000)) : null;
+
+      var wanted = String(prefs.source || "").trim().toLowerCase();
+      var box = null;
+      if (wanted) {
+        boxes.forEach(function (b) { if (!box && String(b.endpoint).toLowerCase() === wanted) box = b; });
+        // 存着的源已经不在了（换实例/删源）→ 不发请求、不写 poll.v1、角标保持
+        if (!box) return null;
+      } else {
+        var frag = String(settings.preferredBox || "").trim().toLowerCase();
+        if (frag) {
+          boxes.forEach(function (b) { if (!box && String(b.endpoint).toLowerCase().indexOf(frag) !== -1) box = b; });
+        }
+        if (!box) box = boxes[0] || null;
       }
-      dpPollSaveState(st);
+      if (!box) return null;
+
+      var ep = String(box.endpoint).toLowerCase();
+      var list = {};
+      try { list = (JSON.parse(localStorage.getItem(DP_FOLLOW_KEY) || "{}") || {}).performers || {}; } catch (_) {}
+      var mine = [], seenId = {};
+      Object.keys(list).forEach(function (k) {
+        var f = list[k] || {};
+        if (String(f.endpoint || "").toLowerCase() !== ep) return;
+        var sid = String(f.stashId || k);
+        if (seenId[sid]) return;
+        seenId[sid] = true;
+        mine.push(sid);
+      });
+      return { box: box, ep: ep, mine: mine, recentDays: recentDays, cutoff: cutoff, prefs: prefs };
+    });
+  }
+
+  // 未读计数（两条路径共用一份口径）：performer×scene，剔已读（含过期）、已忽略、
+  // 本地已拥有、「本地演员没链到这个源」、以及关闭时的预告。
+  // scenes 两种形状都吃：查询结果 {performers:[{performer:{id}}]} 与镜像块 {performers:[id]}。
+  function dpCountUnread(ep, mine, scenes, skipPrev, today) {
+    var marks = {};
+    try { marks = ((JSON.parse(localStorage.getItem(DP_READ_KEY) || "null") || {}).marks) || {}; } catch (_) {}
+    var marksAt = Date.now(), readTtl = dpReadTtlMs();
+    function readFresh(key) {
+      var at = marks[key];
+      return !!at && (marksAt - at) <= readTtl;
+    }
+    var ignScenes = {}, ignPerfs = {};
+    try {
+      ignScenes = SSD.dpIgnore.scenes();
+      ignPerfs = SSD.dpIgnore.performers();
+    } catch (_) {}
+    var set = {};
+    mine.forEach(function (id) { set[String(id)] = true; });
+    return pollLocalSnap(ep).then(function (snap) {
+      var n = 0;
+      (scenes || []).forEach(function (sc) {
+        if (skipPrev && sc.release_date && sc.release_date > today) return;
+        var sceneKey = ep + ":" + String(sc.id || "").toLowerCase();
+        if (ignScenes[sceneKey]) return;
+        if (readFresh(sceneKey)) return;
+        // 关注页的管线会剔除「本地已拥有」的场景（stash_id 键 + 开关打开时的 code 键）。
+        // 角标不剔的话就是「角标 2、关注页一片空白」（用户 2026-11-02）。
+        if (snap) {
+          if (snap.owned[sceneKey]) return;
+          if (sc.code && codeDedupeOn() &&
+              snap.owned["code:" + String(sc.code).trim().toLowerCase()]) return;
+        }
+        ((sc.performers || [])).forEach(function (pf2) {
+          var pid = (pf2 && pf2.performer) ? pf2.performer.id : pf2;
+          if (!pid || !set[String(pid)]) return;
+          // 同上：本地演员没链到这个源，关注页那个分组根本不会出现
+          if (snap && !snap.linked[String(pid)]) return;
+          if (ignPerfs[ep + ":" + String(pid).toLowerCase()]) return;
+          n++;
+        });
+      });
       dpWriteUnread(n);
       return n;
-    };
+    });
+  }
+
+  // ── 镜像路径（2026-12-11，主路径）──────────────────────────────────────
+  // 角标 = 「镜像窗口内的未读」，与发现页同源同口径。步骤只有三步：
+  //   ① 读 catalog（约 1KB）；镜像不存在或过期 → 让 py 补一轮 `sync_fetch incr`
+  //   ② catalog.rev 与上次算角标时一致 → 服务端没动过，连块都不拉，角标保持
+  //   ③ rev 变了 → 拉全部块（窗口内约 1MB），在本地按同口径数一遍
+  // 这样浏览器不再自己发 per-performer 增量查询，也没有本地水位/镜像要维护。
+  var DP_SYNC_REFRESH_MS = 6 * 3600 * 1000;   // 镜像超过这么久就让 py 补一轮
+
+  function dpSyncHost(ep) {
+    try { return new URL(ep).host; } catch (_) { return String(ep || ""); }
+  }
+
+  function dpSyncCatalog(host) {
+    return runPluginOp({ mode: "chunk_get", host: host }).then(function (r) {
+      return (r && r.catalog) || null;
+    });
+  }
+
+  function dpPollSyncRun(ctx) {
+    var host = dpSyncHost(ctx.ep);
+    var st0 = dpPollState();
+    return dpSyncCatalog(host).then(function (cat) {
+      var genAt = cat ? Number(cat.generatedAt || 0) : 0;
+      // py 写的是秒级时间戳（实测 1797002728），前端一律按毫秒比 —— 不换算会永远判过期
+      if (genAt && genAt < 1e11) genAt *= 1000;
+      // 没有镜像 / 生成时间太旧 / 窗口跟发现页设置不一致 → 先让服务端补一轮
+      var stale = !cat || !genAt || (Date.now() - genAt) > DP_SYNC_REFRESH_MS ||
+                  (ctx.recentDays > 0 && Number(cat.windowDays) !== ctx.recentDays);
+      if (!stale) return cat;
+      return runPluginOp({ mode: "sync_fetch", host: host, syncMode: "incr", windowDays: ctx.recentDays })
+        .then(function (r) {
+          var src = (r && r.sources && r.sources[0]) || null;
+          if (src && src.ok === false) throw new Error(String(src.error || "sync_fetch failed"));
+          return dpSyncCatalog(host);
+        });
+    }).then(function (cat) {
+      if (!cat) return dpCachedUnread();
+      var rev = Number(cat.rev || 0);
+      if (rev > 0 && st0.syncRev === rev && st0.syncHost === host) return dpCachedUnread();
+      var keys = [];
+      (cat.chunks || []).forEach(function (c) { if (c && c.key) keys.push(String(c.key)); });
+      if (!keys.length) return dpCachedUnread();
+      return runPluginOp({ mode: "chunk_get", host: host, keys: keys }).then(function (r) {
+        var chunks = (r && r.chunks) || {};
+        var scenes = [];
+        Object.keys(chunks).forEach(function (k) {
+          ((chunks[k] || {}).scenes || []).forEach(function (sc) {
+            if (sc && sc.id) scenes.push(sc);
+          });
+        });
+        if (!scenes.length) return dpCachedUnread();
+        var skipPrev = ctx.prefs.notifyPreviewScenes !== true;
+        var pollToday = localDateStr(new Date());
+        return dpCountUnread(ctx.ep, ctx.mine, scenes, skipPrev, pollToday).then(function (n) {
+          return dpPollStamp(n, { syncRev: rev, syncHost: host });
+        });
+      });
+    }).catch(function (e) {
+      // 失败：不写 poll.v1、不覆盖角标（与旧路径同约定）
+      console.warn("[SSD] follow poll via mirror failed:", e);
+      return dpCachedUnread();
+    });
+  }
+
+  function dpPollRun() {
+    return dpPollContext().then(function (ctx) {
+      if (!ctx || !ctx.box) return dpCachedUnread();
+      // TPDB 进不了镜像（py 侧 queryScenes 恒 null，只能前端 REST）→ 仍走旧路径
+      if (isTPDBBox(ctx.box)) return dpPollLegacyRun();
+      // 关注了演员、但都不在当前源：关注页同样是空的，角标 0 才对
+      //（顺手把 syncRev 作废，否则切回镜像源时 rev 相同会沿用这个 0）
+      if (!ctx.mine.length) return dpPollStamp(0, { syncRev: -1, syncHost: dpSyncHost(ctx.ep) });
+      return dpPollSyncRun(ctx);
+    }).catch(function (e) {
+      console.warn("[SSD] follow poll failed:", e);
+      return dpCachedUnread();
+    });
+  }
+
+  // ── 旧路径（TPDB / 镜像不可用）：自己发增量查询 ─────────────────────────
+  function dpPollLegacyRun() {
+    var stamp = dpPollStamp;
+    var ids = [];
+    try {
+      var l0 = (JSON.parse(localStorage.getItem(DP_FOLLOW_KEY) || "{}") || {}).performers || {};
+      ids = Object.keys(l0);
+    } catch (_) {}
     if (!ids.length) return Promise.resolve(stamp(0));
 
     // 「预告也计入提醒」（默认关，用户 2026-10-27 语义反转）：关闭时预告场景
@@ -14158,97 +14337,17 @@
       return step();
     }
 
-    // 单源计数（2026-12-08 收成单源后从 Promise.all 里拆出来）：同一口径
-    // performer×scene，已读/忽略/已拥有/未关联 全部照关注页剔。snap 现在要读 IDB
-    // （异步），所以整段包一层 then。
+    // 单源计数：口径在 dpCountUnread 里（镜像路径共用同一份，不能分叉）
     function countUnread(ep, mine, scenes) {
-      var marks = {};
-      try { marks = ((JSON.parse(localStorage.getItem(DP_READ_KEY) || "null") || {}).marks) || {}; } catch (_) {}
-      var marksAt = Date.now(), readTtl = dpReadTtlMs();
-      function readFresh(key) {
-        var at = marks[key];
-        return !!at && (marksAt - at) <= readTtl;
-      }
-      // 预告口径与续页判定同一套（skipPrev / pollToday 在查询前算好）
-      var ignScenes = {}, ignPerfs = {};
-      try {
-        ignScenes = SSD.dpIgnore.scenes();
-        ignPerfs = SSD.dpIgnore.performers();
-      } catch (_) {}
-      var set = {};
-      mine.forEach(function (id) { set[String(id)] = true; });
-      return pollLocalSnap(ep).then(function (snap) {
-        var n = 0;
-        (scenes || []).forEach(function (sc) {
-          if (skipPrev && sc.release_date && sc.release_date > pollToday) return;
-          var sceneKey = ep + ":" + String(sc.id || "").toLowerCase();
-          if (ignScenes[sceneKey]) return;
-          if (readFresh(sceneKey)) return;
-          // 关注页的管线会剔除「本地已拥有」的场景（stash_id 键 + 开关打开时的
-          // code 键）。角标不剔除的话就是「角标 2、关注页一片空白」（用户 2026-11-02）。
-          if (snap) {
-            if (snap.owned[sceneKey]) return;
-            if (sc.code && codeDedupeOn() &&
-                snap.owned["code:" + String(sc.code).trim().toLowerCase()]) return;
-          }
-          ((sc.performers || [])).forEach(function (pf2) {
-            var pid = pf2 && pf2.performer && pf2.performer.id;
-            if (!pid || !set[String(pid)]) return;
-            // 同上：本地演员没链到这个源，关注页那个分组根本不会出现
-            if (snap && !snap.linked[String(pid)]) return;
-            if (ignPerfs[ep + ":" + String(pid).toLowerCase()]) return;
-            n++;
-          });
-        });
-        // 只写角标，状态由调用方在全部批成功后一次写回（失败不留半份状态）
-        dpWriteUnread(n);
-        return n;
-      });
+      return dpCountUnread(ep, mine, scenes, skipPrev, pollToday);
     }
 
-    return Promise.all([getStashBoxes(), getPluginSettings()]).then(function (res) {
-      var boxes = res[0] || [];
-      var settings = res[1] || {};
-      // 角标属于发现页：窗口取发现页设置（SSD:dp:prefs），与发现页关注列表同口径；
-      // 演员详情 tab 的长窗仍由插件设置 recentDays 驱动（用户 2026-10-26）。
-      var prefs = {};
-      try { prefs = JSON.parse(localStorage.getItem(DP_PREFS_KEY) || "null") || {}; } catch (_) {}
-      var recentDays = parseInt(prefs.recentDays, 10);
-      if (isNaN(recentDays) || recentDays < 0) recentDays = 30; // 发现页默认短窗
-      var cutoff = recentDays > 0 ? localDateStr(new Date(Date.now() - recentDays * 86400000)) : null;
-
-      // 源一律按域名（endpoint）比，不看 box 名 —— 名字只出现在发现页下拉上
-      // （brandNameForEndpoint 映射，没有映射就显示 box 名）。
-      // 顺序：prefs.source（用户选的）→ 没选过才看 yml preferredBox（域名片段，
-      // 与演员/工作室 tab 同一套子串匹配）→ 第一个源。
-      var wanted = String(prefs.source || "").trim().toLowerCase();
-      var box = null;
-      if (wanted) {
-        boxes.forEach(function (b) { if (!box && String(b.endpoint).toLowerCase() === wanted) box = b; });
-        // 存着的源已经不在了（换实例/删源）→ 不发请求、不写 poll.v1、角标保持，
-        // 不拿别的源顶替。
-        if (!box) return dpCachedUnread();
-      } else {
-        var frag = String(settings.preferredBox || "").trim().toLowerCase();
-        if (frag) {
-          boxes.forEach(function (b) { if (!box && String(b.endpoint).toLowerCase().indexOf(frag) !== -1) box = b; });
-        }
-        if (!box) box = boxes[0] || null;
-      }
-      if (!box) return dpCachedUnread();
-
-      var ep = String(box.endpoint).toLowerCase();
-      var mine = [], seenId = {};
-      ids.forEach(function (k) {
-        var f = list[k] || {};
-        if (String(f.endpoint || "").toLowerCase() !== ep) return;
-        var sid = String(f.stashId || k);
-        if (seenId[sid]) return;
-        seenId[sid] = true;
-        mine.push(sid);
-      });
+    return dpPollContext().then(function (ctx) {
+      // 源不可用（存的源被删 / 没配源）→ 不发请求、不写 poll.v1、角标保持
+      if (!ctx || !ctx.box) return dpCachedUnread();
+      var box = ctx.box, ep = ctx.ep, mine = ctx.mine, cutoff = ctx.cutoff;
       // 关注了演员、但都不在当前源：关注页同样是空的，角标 0 才对
-      if (!mine.length) return stamp(0);
+      if (!mine.length) return stamp(0, { syncRev: -1, syncHost: dpSyncHost(ep) });
 
       // 水位与对账（2026-12-11）：无水位 / 7 天没对账 / 窗口不限（recentDays=0）
       // 都跑全窗口；否则只查 date > watermark 的增量。预告不进水位（见 DP_POLL_STATE 注释）。
@@ -14333,6 +14432,9 @@
             watermark: wm,
             fullAt: reconcile ? Date.now() : st.fullAt,
             scenes: mirror,
+            // 旧路径算出来的数不来自镜像：把 syncRev 作废，切回镜像源时要重算
+            syncRev: -1,
+            syncHost: dpSyncHost(ep),
           });
           return n;
         });

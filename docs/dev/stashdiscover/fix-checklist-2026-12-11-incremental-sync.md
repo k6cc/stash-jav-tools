@@ -152,6 +152,38 @@
 - 保留 6h 节流（`DP_POLL_MIN_MS`）、失败不写状态
 - 服务端没有 catalog（刚装 / 从未 sync）→ 先触发一次 `sync_incr` 再判
 
+**落地口径（2026-12-11，已改并通过 8 组实测）**
+
+角标 = 「镜像窗口内的未读」，与服务端镜像同源。三步，失败一次都不写状态：
+
+1. 读 catalog（约 1KB）。没有 catalog / `generatedAt` 超过 6h / `windowDays` 与发现页 `recentDays` 不一致 → 先 `sync_fetch incr`，再读 catalog
+2. `catalog.rev` 与上次算角标时一致（且 `syncHost` 相同）→ 服务端镜像没动过，**连块都不拉**，角标原样保留
+3. rev 变了 → `chunk_get keys=[全部块]`（窗口内约 1MB），本地按同口径数一遍（`dpCountUnread`）
+
+顺带删掉的东西：本地水位（`watermark`）、本地场景镜像上限（`DP_POLL_MIRROR_MAX` 只管旧路径）、per-performer 分批查询。**旧路径保留**，仅 TPDB 走（py 的 `queryScenes` 恒 null，只能前端 REST）。
+
+口径版本 `DP_UNREAD_V` 与 discover.js `emitUnread` 写的 `v` 一起升到 **3**（计数来源从「自己发查询」换成「读镜像」，旧数字不可比）。
+
+**踩到的两个真 bug（都已修）**
+
+1. `catalog.generatedAt` 是**秒**级时间戳，前端按毫秒比 → 永远判过期，每轮都打 `sync_fetch`。修法：`genAt < 1e11` 时 ×1000
+2. 切源后角标会沿用错数字：切到 TPDB（旧路径）算出 0，切回 GraphQL 源时 `rev` 相同 → 命中「不变即停」直接沿用 0。修法：旧路径与「关注内无该源演员」两条早退都把 `syncRev` 写成 `-1`，强制下轮重算
+
+**实测矩阵（测试站 v0.32.0，真实浏览器 + CDP 探针 `stash-testkit/cdp_poll_probe.js`，源 javstash.org）**
+
+| # | 场景 | 操作 | 结果 |
+|---|---|---|---|
+| 1 | 首次 / 无 catalog | 移走 `sync/javstash.org` | `chunk_get`(空) → `sync_fetch` → `chunk_get` → 全部块 → 角标 4 ✓ |
+| 2 | rev 未变 | 紧接着再跑一轮 | 只有 `meta_get`(关注名单) + `chunk_get`(catalog)，**0 块请求**，619ms，角标与时间戳都不动 ✓ |
+| 3 | 镜像过期 | catalog `generatedAt` 改到 7h 前 | `sync_fetch`(rev 11→12) → 全部块 → 重算 4，7.0s ✓ |
+| 4 | rev 变了但镜像新鲜 | 外部跑 `sync_fetch incr`（rev 12→13） | 只 `chunk_get`(catalog)+`chunk_get`(块)，**不** sync_fetch，979ms ✓ |
+| 5 | 切到 TPDB | `prefs.source=https://theporndb.net/graphql` | 旧路径兜底：无该源关注演员 → 角标 0，`syncRev=-1` ✓ |
+| 6 | 切回 GraphQL 源 | 恢复 prefs | rev 相同但 `syncRev=-1` → 重算，恢复 4 ✓（这条就是 bug 2） |
+| 7 | catalog 损坏 | 写入 `{ broken` | `sync_fetch` 失败 → 走 catch，角标与状态**都不动** ✓ |
+| 8 | 恢复后再跑 | 还原 catalog | 回到「只读 catalog」✓ |
+
+**探针沉淀**：`stash-testkit/cdp_poll_probe.js`（把 `pollFollowed(true)` 包成可读结果的全局，`cdp.py` 不 await promise，所以写 `window.__pollProbe` 再取）；`stash-testkit/probe_sync_chunks_shape.py`（校验 catalog/块的字段形状，10 条断言全过）。
+
 ---
 
 ## 5. 迁移

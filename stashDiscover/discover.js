@@ -2896,7 +2896,7 @@
     // 持久化轮询同款缓存（unread.v1）：主 JS 导航角标硬刷新后用它恢复初值。
     // v = 计数口径版本，主 JS 的 DP_UNREAD_V 必须同步 —— 口径改过而缓存还是旧
     // 数字时，靠版本号让启动轮询跳过 6h 节流、立刻重算一次。
-    try { localStorage.setItem("SSD:dp:unread.v1", JSON.stringify({ n: n, at: Date.now(), v: 2 })); } catch (_) {}
+    try { localStorage.setItem("SSD:dp:unread.v1", JSON.stringify({ n: n, at: Date.now(), v: 3 })); } catch (_) {}
     try { window.dispatchEvent(new CustomEvent("ssd:unread-changed", { detail: n })); } catch (_) {}
     try { paintUnreadMarks(); } catch (_) {}
   }

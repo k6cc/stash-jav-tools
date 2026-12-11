@@ -4,7 +4,7 @@
 这个连真源，测网络与源差异，**允许因网络失败**，但结构必须对。
 
 断言：
-  1. TPDB 被标成 frontend-only（它的 queryScenes 恒 null、date 只收 String）
+  1. TPDB 不再被标成 frontend-only（2026-12-12 起 py 走它自家 REST 取数）
   2. 每个源都带 since / batches / rows；成功的源要在 chunk_get 里看到 catalog
   3. 紧接着再跑一次增量：不该再有整块重写（内容没变 → written 为空）
 
@@ -56,7 +56,7 @@ def main():
     print("[1] 第一次取数")
     r = run_op(host, key, {"mode": "sync_fetch", "windowDays": days})
     skipped = {s.get("host"): s.get("reason") for s in r.get("skipped") or []}
-    check("TPDB 标 frontend-only", skipped.get("theporndb.net") == "frontend-only", skipped)
+    check("TPDB 不再 frontend-only", skipped.get("theporndb.net") != "frontend-only", skipped)
     sources = r.get("sources") or []
     check("至少一个源有结果", bool(sources), r)
     oks = []
@@ -65,6 +65,8 @@ def main():
               bool(s.get("since")) and isinstance(s.get("batches"), int), s)
         if s.get("ok"):
             oks.append(s)
+            if s.get("host") == "theporndb.net":
+                check("TPDB 走 REST（via=rest）", s.get("via") == "rest", s)
         else:
             print("        （%s 本轮失败：%s —— 网络抖动，允许）" % (s.get("host"), s.get("error")))
     check("至少一个源成功", bool(oks), [s.get("host") for s in sources])

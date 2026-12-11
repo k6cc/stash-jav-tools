@@ -362,7 +362,47 @@
 
 **仍未做（都不是本功能的缺口）**
 
-- TPDB 工作室口径仍 `frontend-only`：它的 `queryScenes` 恒 null，py 取不到，只能前端 REST
 - 一级页面（Stash 的单个工作室页）那个「发现」tab 走的是 `stashDiscover.js` 自己那套按需查询，与本镜像无关；发现页里的工作室**钻取是本地渲染**，本来就跟数据源无关（§12 早先那句「钻取详情页仍走老路径」说得不准，已改）
 - 镜像的 IDB 淘汰（`enforceCap`）不分口径，会从最旧的块开始删；被删的块下次 `pull` 自动补回，只是首屏少一周
+
+## 13. 施工清单：TPDB 改由 py 走 REST 落盘（2026-12-12）
+
+背景：TPDB 的 GraphQL `queryScenes` 恒 null、`date` 只收 String，此前一直是「前端 REST 取 → `sync_put` 落盘」。本轮改由 py 直接打 TPDB 自家 REST，两个口径都进服务端镜像。
+
+**py 侧**
+
+1. 常量：`TPDB_REST_BASE`、`TPDB_PER_PAGE=25`（源站上限就是 25）、`TPDB_MAX_PAGES=80`、`TPDB_MAX_ROWS=400`（每个查询单元只留最新 N 条）、`TPDB_REST_TIMEOUT=25`、`TPDB_REST_GAP=0.4`、`TPDB_REST_BATCH=20`
+2. `_tpdb_api`：GET，鉴权是 **`Authorization: Bearer <key>`**（不是 stash-box 的 `ApiKey`）；404 → `None`，401/403 抛「TPDB 鉴权失败」，5xx/网络重试 3 次
+3. `_tpdb_int_id`：站点走 `/sites/{uuid}` 取 `id`；演员走 `/performers/{uuid}` 取 `_id`，`is_parent is False` 返回 `None`（站点级记录不能当演员查）
+4. `_tpdb_scene`：REST → 与 stash-box GraphQL 同形状；封面顺序 `background→poster→image→background_back→back_image→poster_image`
+5. `_tpdb_gender` 与前端 `tpdbGender()` 同映射
+6. `_tpdb_scenes`：站点单查 `/scenes?site_id=<int>&site_operation=Site%2FParent`；演员走 `performers[<int>]=x` 的 OR 批量（每 20 个一批）；统一 `&per_page=25&orderBy=recently_released&date=<since>&date_operation=%3E&page=N`
+7. 父站点返回的是子站点场景 → 把 `studio.id` 改写成被查工作室 uuid（对应前端 `tpdbStudioStamp`），`studio.name` 保持源站子站点名
+8. 每个查询单元超 `TPDB_MAX_ROWS` 只留最新 400 条，并在 `catalog` 记 `truncated: true`
+9. `do_sync_fetch` 的 `is_tpdb` 分支：不再进 `skipped(frontend-only)`；取数失败整轮作废（不写半份）；结果行带 `via: "rest"`、`skippedIds`、`truncated`
+
+**前端**
+
+10. 老路径抽成 `frontendPutTpdb(base, days)`，只当回落用；`ensureServerScenes` 改为先 `sync_fetch`，`src` 不存在 / `!src.ok` / 抛错 且 `isTpdbHost(host)` 才回落（非 TPDB 照旧抛错）
+11. `getStudioData` 删掉 `if (isTpdbHost(host)) return legacy();`，TPDB 也走 `ensureStudioMirror` + `readStudioMirror`，`usable=false` 才回落
+12. `loadFavoriteStudios` 的 memo 改成**按 endpoint 分桶**（旧代码只存一份，切源后复用上一个源的收藏 → 字典全 miss）
+
+### §13 实测（2026-12-12，测试站 theporndb.net，收藏 5 个带 uuid 的工作室）
+
+| # | 场景 | 结果 |
+|---|------|------|
+| 1 | py 工作室维度 `full` | 413 条 / 34 秒 / 无 oversized；块 W47 2 / W48 1 / W49 9 / W50 401（615760 字节）；`catalog` `{favCount:5, favSig:d2831f14, truncated:true}` |
+| 2 | py 演员维度 `full` | 16 条 / 15 秒；`skippedIds` 2 个（站点级 performer 记录被跳过） |
+| 3 | 页量探针 `probe_tpdb_rest.py` | Adult Candy Store 0 / FALENO GROUP 0 / Faleno Star 0 / **ManyVids 10000（400 页）** / Manyvids: Lizzy Maestro 14 |
+| 4 | 浏览器最新页（`force`） | ops `chunk_get → sync_fetch → chunk_get/perf`；最新 3 / latestFull 15 / latestList 7 / 预告 0，`fromCache: network` |
+| 5 | 浏览器工作室 tab | 分组 **ManyVids 355 / Manyvids: Lizzy Maestro 13**，注「已按性别偏好隐藏 45 部」；其余 3 个收藏工作室窗口内确实 0 条（第 3 条探针同结论，不是丢数据） |
+| 6 | 首测暴露的分组名异常 | 显示 `Manyvids: lalunalewd:355`（子站点名）而非 `ManyVids`：`_memo.studios` 只有一份，切源后复用 javstash 那份收藏，`studioByStashId` 全 miss。改成按 endpoint 分桶后名字 / `localId` / 封面全部回来 |
+| 7 | 模拟 `sync_fetch` 全 reject | 最新页回落 `frontendPutTpdb`（前端 REST + `sync_put`），读数 3/15/7 与正常一致；工作室 tab 回落老路径得 80 条（前端分页上限，比镜像 368 少，属降级预期） |
+
+**仍受限（已知取舍）**
+
+- ManyVids 单站点一个月 1 万条：现状是「每个查询单元只留最新 400 条 + `truncated:true`」，不追求全量
+- 单块超 2MB 的自动切分仍未实现（本轮靠 `TPDB_MAX_ROWS` 规避，W50 最大块 601KB）
+- 「从索引源安装 rc」全流程要人在 Stash UI 里点，未自动化；4000 演员大库耗时需线上库
+
 

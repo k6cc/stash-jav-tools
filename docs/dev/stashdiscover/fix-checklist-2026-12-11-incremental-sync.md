@@ -64,11 +64,23 @@
 
 | mode | args | 行为 | 状态 |
 |---|---|---|---|
-| `sync_put` | `host / syncMode(full\|incr) / windowDays / scenes[]` | 收取数结果，分块 + 算 hash + 写 catalog | 已实现 |
+| `sync_put` | `host / syncMode(full\|incr) / windowDays / spillDays / scenes[]` | 收取数结果，分块 + 算 hash + 写 catalog | 已实现 |
 | `chunk_get` | `host / keys?` | 不带 keys 只回 catalog；带 keys 回这些块 | 已实现 |
-| `sync_fetch` | `host / since / windowDays` | py 直连 stash-box 取数（GraphQL 源）后自行 `sync_put` | 待实现 |
+| `sync_fetch` | `host? / syncMode(incr\|full) / windowDays / spillDays / timeoutSec` | py 直连 stash-box 取数，取完自己 `_ingest` | 已实现 |
 
-失败：不写 catalog、保留旧文件，走 `emit_error`。
+窗口（`windowDays`）一律由调用方传用户的发现页设置，py 侧只在没传时兜底 30；余量 `spillDays` 默认 7、可调。
+
+失败：整轮失败就**不写任何块、不写 catalog、水位不动**（`sources[].ok=false`），旧文件原样保留。
+
+### 1.6 §1 实测记录（2026-12-11，测试站 v0.32.0）
+
+- **Cloudflare 前置的源对 Python 默认 UA 直接 403**（`error 1010`）：javstash、TPDB 都中。带浏览器 UA 后 javstash 正常（`count 1132`）。
+- **TPDB 不能走 GraphQL**：`date` 只收 String，传 `DateCriterionInput` 报 `String cannot represent a non string value`；配置里 `queryScenes` 也恒 null。⇒ py 侧主动跳过并回 `reason: frontend-only`，交给前端 REST 那条既有管线。
+- **javstash 从国内直连抖动极大**：同一个请求连测 3 次，4.5s / 49s / 超时；`per_page 500` 一次回 1.2MB，还出现过响应被截断（`Unterminated string … char 78257`）。⇒ 纯读请求**允许重试**（3 次、退避 1.5s/3s），与页面内「失败不重试」区别开：那边重试会吃掉页面预算。
+- **默认超时提到 35s**（`timeoutSec` 可调到 120）：后台任务没有 45s 页面预算，不必沿用前端的 20s。
+- **增量第二轮 0 写入**：stashdb / javstash 连跑两次，第二次 `written` 全空，`totalRows` 不变 ⇒ 水位（各块 `maxDate` 最大值，回退 1 天）与 hash 比对都对得上。
+- **预告块整块重取**：`sweep=True` 只给 py 取数用（前端交来的增量不许这么干，它只覆盖一小段）；整轮扫过仍无未来日期条目就把预告块下线。
+- **体积实测**：javstash 30 天 442 条 → 6 块共 ~1.0MB，平均 **2.7KB/条**（`details` 765 字日文，一字 3 字节）。按 8000 条估算约 21MB 未压缩 ⇒ 前端 IDB 必须继续 gzip 存，`IDB_CAP_BYTES=32MB` 这条要盯着。
 
 ---
 

@@ -1946,8 +1946,8 @@ def do_test(stash, zh=True):
 # 目录清单叫 catalog：manifest / index 在 Stash 里各有主人（装包快照、插件源索引）。
 SYNC_SUBDIR = "sync"
 SYNC_FMT = 1
-SYNC_SPILL_DAYS = 7            # 窗口外的余量，避免边缘反复重建
-SYNC_WINDOW_DEFAULT = 30
+SYNC_SPILL_DAYS = 7            # 余量默认值，可由 spillDays 参数覆盖
+SYNC_WINDOW_DEFAULT = 30       # 只在调用方没传 windowDays 时兜底；窗口本身由用户的发现页设置决定
 SYNC_PREVIEW_KEY = "preview"   # 未来日期（预告）单独成块
 SYNC_IMAGES_PER_SCENE = 3
 SYNC_CHUNK_MAX_BYTES = 2 * 1024 * 1024
@@ -2146,22 +2146,15 @@ def _merge_chunk(d, key, raw_scenes):
     return payload, old.get("hash") or ""
 
 
-def do_sync_put(stash, zh=True):
-    host = str(_arg_raw(stash, "host", "") or "").strip()
-    if not host:
-        emit_error(_t(zh, "缺少 host，无法确定落到哪个库的目录",
-                      "Missing host: cannot decide which library directory to write"))
-        return
-    mode = str(_arg_raw(stash, "syncMode", "full") or "full").strip().lower()
-    try:
-        window = int(_arg_raw(stash, "windowDays", SYNC_WINDOW_DEFAULT) or SYNC_WINDOW_DEFAULT)
-    except (TypeError, ValueError):
-        window = SYNC_WINDOW_DEFAULT
+def _ingest(host, scenes, mode="full", window=None, spill=None, sweep=False):
+    """把一批原始场景写进某个源的块目录。sync_put 与 sync_fetch 共用这一条路。
+
+    sweep=True 表示"这一轮的取数覆盖了该源窗口内全部条目"（py 取数即如此），
+    此时预告块整块重取、取不到就下线；前端交来的增量不许这么干，它只覆盖一小段。
+    """
+    window = int(window or SYNC_WINDOW_DEFAULT)
     window = max(1, min(window, 3650))
-    scenes = _arg_raw(stash, "scenes", []) or []
-    if not isinstance(scenes, list):
-        emit_error(_t(zh, "scenes 需要是数组", "scenes must be a list"))
-        return
+    spill = SYNC_SPILL_DAYS if spill is None else max(0, min(int(spill), 365))
 
     d = sync_dir(host)
     cat = _load_catalog(d)
@@ -2174,10 +2167,15 @@ def do_sync_put(stash, zh=True):
     written, new_meta, skipped, oversized = [], {}, [], []
     for key, group in groups.items():
         old_hash = ""
-        if mode == "incr" and key in old_meta:
+        # 预告块每次都整块重取：未来日期会被改期/删条目，增量合并会留下幽灵
+        if mode == "incr" and key in old_meta and not (sweep and key == SYNC_PREVIEW_KEY):
             payload, old_hash = _merge_chunk(d, key, group)
         else:
             payload, _ = _build_chunk(key, group)
+            old_hash = ""
+            # 内容一样就不必重写（文件不在、清单里没记，都当作"要写"）
+            if key in old_meta and os.path.isfile(_chunk_path(d, key)):
+                old_hash = old_meta[key].get("hash") or ""
         text = _canonical(payload)
         if payload["hash"] == old_hash:
             skipped.append(key)          # 没变就不重写，mtime 可作排查依据
@@ -2199,9 +2197,16 @@ def do_sync_put(stash, zh=True):
                 os.remove(_chunk_path(d, key))
             except OSError:
                 pass
+    elif sweep and SYNC_PREVIEW_KEY in old_meta and SYNC_PREVIEW_KEY not in groups:
+        # 整轮扫过却没有未来日期的条目 → 源站已把预告下架/改期
+        dropped.append(SYNC_PREVIEW_KEY)
+        try:
+            os.remove(_chunk_path(d, SYNC_PREVIEW_KEY))
+        except OSError:
+            pass
 
     # 窗口外（窗口 + 余量）的块整块丢掉，文件一起删
-    cutoff = (datetime.date.today() - datetime.timedelta(days=window + SYNC_SPILL_DAYS)).isoformat()
+    cutoff = (datetime.date.today() - datetime.timedelta(days=window + spill)).isoformat()
     metas = dict(old_meta)
     metas.update(new_meta)
     kept, pruned = [], []
@@ -2222,26 +2227,248 @@ def do_sync_put(stash, zh=True):
         "fm": SYNC_FMT,
         "host": host,
         "windowDays": window,
-        "spillDays": SYNC_SPILL_DAYS,
+        "spillDays": spill,
         "generatedAt": int(time.time()),
         "rev": int(cat.get("rev") or 0) + 1,
         "chunks": kept,
     }
     _write_atomic(_catalog_path(d), _canonical(cat))
-    log_info("sync_put %s %s: %d scenes → %d chunks (written %d, skipped %d, pruned %d)"
+    log_info("sync %s %s: %d scenes → %d chunks (written %d, skipped %d, pruned %d)"
              % (host, mode, len(scenes), len(kept), len(written), len(skipped), len(pruned)))
-    emit_result({
-        "mode": "sync_put",
+    return {
         "host": host,
         "syncMode": mode,
         "rev": cat["rev"],
+        "windowDays": window,
+        "spillDays": spill,
         "written": written,
         "skipped": skipped,
         "dropped": dropped,
         "pruned": pruned,
         "oversized": oversized,
         "chunks": kept,
-    })
+    }
+
+
+def _arg_int(stash, key, default, lo, hi):
+    try:
+        v = int(_arg_raw(stash, key, default) or default)
+    except (TypeError, ValueError):
+        v = default
+    return max(lo, min(v, hi))
+
+
+def do_sync_put(stash, zh=True):
+    host = str(_arg_raw(stash, "host", "") or "").strip()
+    if not host:
+        emit_error(_t(zh, "缺少 host，无法确定落到哪个库的目录",
+                      "Missing host: cannot decide which library directory to write"))
+        return
+    scenes = _arg_raw(stash, "scenes", []) or []
+    if not isinstance(scenes, list):
+        emit_error(_t(zh, "scenes 需要是数组", "scenes must be a list"))
+        return
+    mode = str(_arg_raw(stash, "syncMode", "full") or "full").strip().lower()
+    out = _ingest(host, scenes,
+                  mode=mode,
+                  window=_arg_int(stash, "windowDays", SYNC_WINDOW_DEFAULT, 1, 3650),
+                  spill=_arg_int(stash, "spillDays", SYNC_SPILL_DAYS, 0, 365))
+    out["mode"] = "sync_put"
+    emit_result(out)
+
+
+# ─── 取数：py 直连 stash-box（GraphQL 源；TPDB 仍由前端取数）────────────────
+SYNC_BOX_PAGE_SIZE = 500
+SYNC_BOX_MAX_PAGES = 20
+SYNC_PERF_BATCH = 200
+SYNC_BOX_TIMEOUT = 20
+SYNC_BOX_TIMEOUT_HEAVY = 35
+SYNC_BOX_OVERLAP_DAYS = 1      # 源站会晚索引：水位回退一天，省得漏条目
+SYNC_BOX_FIELDS = ("id title code details release_date production_date duration director "
+                   "urls { url site { name } } "
+                   "studio { id name } "
+                   "performers { as performer { id name gender } } "
+                   "tags { id name } "
+                   "images { url }")
+SYNC_BOX_QUERY = ("query($input:SceneQueryInput!){queryScenes(input:$input){count scenes{%s}}}"
+                  % SYNC_BOX_FIELDS)
+
+
+def _host_of(endpoint):
+    ep = str(endpoint or "").strip().rstrip("/").lower()
+    ep = ep.split("://", 1)[-1]
+    if ep.endswith("/graphql"):
+        ep = ep[: -len("/graphql")]
+    return ep
+
+
+# Cloudflare 前置的源（javstash / TPDB）见到 Python 的默认 UA 直接 403（error 1010）
+SYNC_BOX_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+               "(KHTML, like Gecko) Chrome/126.0 Safari/537.36")
+
+
+def _box_api(endpoint, api_key, variables, timeout, tries=3):
+    """直连 stash-box。
+
+    这里是纯读请求，重试安全（与页面内取数"失败不重试"不同：那边重试会吃掉页面预算）。
+    实测 javstash 从国内直连单次 4.5s~77s 抖动，不重试基本跑不完一整轮。
+    """
+    url = str(endpoint or "").strip().rstrip("/")
+    if not url.endswith("/graphql"):
+        url += "/graphql"
+    last = None
+    for attempt in range(max(1, tries)):
+        req = urllib.request.Request(
+            url,
+            data=json.dumps({"query": SYNC_BOX_QUERY, "variables": variables}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": "application/json",
+                     "ApiKey": api_key or "", "User-Agent": SYNC_BOX_UA},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+            body = json.loads(raw.decode("utf-8"))
+            if body.get("errors"):
+                raise RuntimeError("stash-box error: %s" % (body["errors"],))
+            return ((body.get("data") or {}).get("queryScenes")) or {}
+        except urllib.error.HTTPError as e:
+            last = e
+            # 4xx 是鉴权/参数问题，重试没意义
+            if e.code < 500:
+                raise
+        except Exception as e:
+            last = e
+        if attempt + 1 < tries:
+            time.sleep(1.5 * (attempt + 1))
+    raise last if last else RuntimeError("stash-box request failed")
+
+
+def _box_scenes(endpoint, api_key, perf_ids, since, timeout):
+    """一个源、一批演员、一段起始日期：翻页取到 count 满足或触顶。"""
+    total = 0
+    out = []
+    for page in range(1, SYNC_BOX_MAX_PAGES + 1):
+        inp = {
+            "per_page": SYNC_BOX_PAGE_SIZE,
+            "page": page,
+            "sort": "DATE",
+            "direction": "DESC",
+        }
+        if perf_ids:
+            inp["performers"] = {"value": perf_ids, "modifier": "INCLUDES"}
+        if since:
+            inp["date"] = {"value": since, "modifier": "GREATER_THAN"}
+        res = _box_api(endpoint, api_key, {"input": inp}, timeout)
+        rows = res.get("scenes") or []
+        total = int(res.get("count") or 0)
+        out.extend(rows)
+        if not rows or len(rows) < SYNC_BOX_PAGE_SIZE:
+            break
+        if page * SYNC_BOX_PAGE_SIZE >= total:
+            break
+    return out
+
+
+def _linked_performers_by_box(stash):
+    """endpoint → [stash-box 侧的演员 id]；本地没链接演员的源直接跳过。"""
+    data = stash._gql("{findPerformers(filter:{per_page:-1}){performers{id name stash_ids{endpoint stash_id}}}}")
+    out = {}
+    for p in (data.get("findPerformers") or {}).get("performers") or []:
+        for sid in (p.get("stash_ids") or []):
+            ep = (sid.get("endpoint") or "").lower()
+            box_id = str(sid.get("stash_id") or "").strip()
+            if ep and box_id:
+                out.setdefault(ep, [])
+                if box_id not in out[ep]:
+                    out[ep].append(box_id)
+    return out
+
+
+def _watermark(d):
+    """各块 maxDate 的最大值（预告块不参与，否则水位会被未来日期顶到明天）。"""
+    cat = _load_catalog(d)
+    days = [m.get("maxDate") for m in (cat.get("chunks") or [])
+            if m.get("key") != SYNC_PREVIEW_KEY and m.get("maxDate")]
+    return max(days) if days else ""
+
+
+def do_sync_fetch(stash, zh=True):
+    data = stash._gql("{configuration{general{stashBoxes{name endpoint api_key}}}}")
+    boxes = ((data.get("configuration") or {}).get("general") or {}).get("stashBoxes") or []
+    only = str(_arg_raw(stash, "host", "") or "").strip().lower()
+    mode = str(_arg_raw(stash, "syncMode", "incr") or "incr").strip().lower()
+    mode = "full" if mode == "full" else "incr"
+    window = _arg_int(stash, "windowDays", SYNC_WINDOW_DEFAULT, 1, 3650)
+    spill = _arg_int(stash, "spillDays", SYNC_SPILL_DAYS, 0, 365)
+    timeout = _arg_int(stash, "timeoutSec", SYNC_BOX_TIMEOUT_HEAVY, 5, 120)
+
+    linked = _linked_performers_by_box(stash)
+    today = datetime.date.today()
+    floor = (today - datetime.timedelta(days=window)).isoformat()
+
+    results, skipped_boxes = [], []
+    for box in boxes:
+        ep = (box.get("endpoint") or "").lower()
+        host = _host_of(ep)
+        if only and host != only:
+            continue
+        perf_ids = linked.get(ep) or []
+        api_key = (box.get("api_key") or "").strip()
+        if "theporndb" in host:
+            # 实测：TPDB 的 queryScenes 恒 null，且 date 只收 String（传 DateCriterionInput 直接报
+            # "String cannot represent a non string value"）→ 只能走 REST，按方案留在前端取数
+            skipped_boxes.append({"host": host, "reason": "frontend-only"})
+            continue
+        if not perf_ids or not api_key:
+            skipped_boxes.append({"host": host or ep, "reason": "no-linked-performers" if api_key else "no-api-key"})
+            continue
+
+        # 水位：增量从上一轮最新一天往前退一天；全量从窗口起点
+        since = floor
+        if mode == "incr":
+            wm = _watermark(sync_dir(host))
+            if wm:
+                try:
+                    wm_day = datetime.date.fromisoformat(wm[:10])
+                    wm_day = min(wm_day, today)
+                    since = max(floor, (wm_day - datetime.timedelta(days=SYNC_BOX_OVERLAP_DAYS)).isoformat())
+                except ValueError:
+                    since = floor
+
+        scenes, seen, batches, failed = [], set(), 0, None
+        for i in range(0, len(perf_ids), SYNC_PERF_BATCH):
+            chunk_ids = perf_ids[i:i + SYNC_PERF_BATCH]
+            batches += 1
+            try:
+                rows = _box_scenes(ep, api_key, chunk_ids, since, timeout)
+            except Exception as e:
+                failed = str(e)
+                break
+            for sc in rows:
+                sid = str((sc or {}).get("id") or "")
+                if sid and sid not in seen:
+                    seen.add(sid)
+                    scenes.append(sc)
+        if failed:
+            # 一批失败就整轮作废：宁可这一轮空转，也不写半份数据（下轮水位不动，不会丢）
+            results.append({"host": host, "ok": False, "since": since, "batches": batches,
+                            "rows": len(scenes), "error": failed})
+            continue
+
+        out = _ingest(host, scenes, mode=mode, window=window, spill=spill, sweep=True)
+        results.append({"host": host, "ok": True, "since": since, "batches": batches,
+                        "rows": len(scenes), "rev": out["rev"], "written": out["written"],
+                        "skipped": out["skipped"], "dropped": out["dropped"],
+                        "pruned": out["pruned"], "oversized": out["oversized"],
+                        "totalRows": sum(c.get("rows") or 0 for c in out["chunks"])})
+
+    if not results and not skipped_boxes:
+        emit_error(_t(zh, "没有找到可用的 stash-box（检查 设置 → 元数据提供者 与 API Key）",
+                      "No usable stash-box found (check Settings → Metadata Providers and API keys)"))
+        return
+    emit_result({"mode": "sync_fetch", "syncMode": mode, "windowDays": window,
+                 "spillDays": spill, "sources": results, "skipped": skipped_boxes})
 
 
 def do_chunk_get(stash, zh=True):
@@ -2330,6 +2557,8 @@ def main():
             do_sync_put(stash, zh)
         elif mode == "chunk_get":
             do_chunk_get(stash, zh)
+        elif mode == "sync_fetch":
+            do_sync_fetch(stash, zh)
         else:
             emit_error(f"Unknown mode: {mode or '(empty)'}")
 

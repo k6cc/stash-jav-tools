@@ -274,7 +274,9 @@
 - prefs 改 7、跑一次轮询：catalog **仍 `rev 7 / window 30 / 6 块`**，没有 `sync_fetch`；角标从 4 降到 1（7 天窗口内的未读）
 - prefs 改 90、跑轮询：catalog 不动（窗口由发现页接管）；去发现页点刷新才 `full` 到 90
 
-## 10. 工作室 tab 接镜像（2026-12-12，rc1 后第一个改动）
+## 10.（已撤回）工作室 tab 接镜像（2026-12-12，rc1 后第一个改动）
+
+> **2026-12-12 已撤回，看 §11**：镜像按 `studio.id` 过滤只是「库内演员子集」，不是「这个工作室窗口内有哪些片」，口径不成立。代码已回退到「收藏 id 合并分批发 `studios INCLUDES` + 12h 缓存 + SWR」。
 
 **现状**：`getStudioData()` 走 `cacheReadAsync(host,"studios")` + `fetchStudioScenes()`，按收藏工作室 id 逐个打源站查询；镜像接了就只剩它和热门榜还在走老路。
 

@@ -2029,8 +2029,12 @@
               return scenes;
             });
           }
-          if (fresh) return readSyncScenes(base, usedGenders).then(function (r) { return r.scenes; });
-          return ensureServerScenes(base).then(function () { return readSyncScenes(base, usedGenders); })
+          if (fresh) return readSyncScenes(base, usedGenders, !!(opts && opts.force)).then(function (r) { return r.scenes; });
+          return ensureServerScenes(base).then(function () {
+            // force：sync_fetch 补完新增后必须真去 pull 一次，否则会被 10 分钟
+            // 的 refresh 节流吃掉，点了刷新却看不到新场景
+            return readSyncScenes(base, usedGenders, !!(opts && opts.force));
+          })
             .then(function (r) { coldBuild = !!r.cold; return r.scenes; })
             .catch(function (e) {
               // 源站连不上：不清缓存、不把首屏顶成错误页 —— 有本机镜像就先出镜像
@@ -2404,7 +2408,7 @@
         // ensureStudioMirror 报 usable=false 或直接抛（源站连不上 / 任务失败）都走本机镜像
         return ensureStudioMirror(base, studios, !!opts.force).then(function (st) {
           if (!st.usable) return mirror();
-          return readStudioMirror(base, false).then(function (mir) {
+          return readStudioMirror(base, !!opts.force).then(function (mir) {
             if (!mir) return mirror();
             return buildStudio(base, { sinceIsoDate: base.since, fetchedAt: Date.now(), scenes: mir.scenes }, "mirror");
           });
@@ -2558,13 +2562,12 @@
       }).catch(function () {});
     } catch (_) {}
     return resolveBase().then(function (base) {
-      // 等清完再返回：IDB 删除是异步的，提前放行会让紧接着的 force 拉取又把
-      // 刚写完的新缓存盖上（或读到还没删掉的旧条目）
-      var clearMirror = (SSD.sync && SSD.sync.clearHost)
-        ? Promise.all([SSD.sync.clearHost(base.source.host),
-                       SSD.sync.clearHost(base.source.host, "studios")]).catch(function () { return false; })
-        : Promise.resolve(false);
-      return Promise.all([cacheInvalidate(base.source.host), clearMirror]).then(function () {
+      // 主刷新 = 「现在补一次新增」，不是「重建镜像」（2026-12-12 用户口径）：
+      // 以前这里会 clearHost 把本机块全删，下一次 pull 就得整窗重新下载，
+      // 跟设置页的「重建本源缓存」功能上趋同了，还白付几十 MB 流量。
+      // 现在只清 12h 场景缓存（热门/累计热度这类不进镜像的数据集必须重取），
+      // 镜像块一块不动：sync_fetch 走 incr，pull 按 catalog 只拉变化的块。
+      return cacheInvalidate(base.source.host).then(function () {
         invalidateLocalMemos();
         // 图片失败负缓存也要清：网络波动时的失败记录会让重建的卡片直接跳过封面，
         // 只清数据缓存的话刷新后封面照样空着（用户 2026-10-31）
@@ -2601,6 +2604,13 @@
         return clear.then(function () {
           return SSD.runPluginOp({ mode: "sync_fetch", host: host, syncMode: "full",
                                    windowDays: syncWindowDays() });
+        }).then(function () {
+          // 工作室那份也一起重建：clearHost 连 studios 一起清了，只补 perf 会让
+          // 工作室 tab 下次打开又跑一轮 full（等于重建两遍）；没有收藏工作室时
+          // py 侧回 skipped，不会白跑查询。
+          return SSD.runPluginOp({ mode: "sync_fetch", host: host, scope: "studios",
+                                   syncMode: "full", windowDays: syncWindowDays() })
+            .catch(function () { return null; });
         }).then(function () { return readSyncScenes(base, null, true); });
       });
     },

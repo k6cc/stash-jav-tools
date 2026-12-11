@@ -497,6 +497,45 @@
 
 > 注意：Chrome 里没法用 raw CDP 做真断网（本机 `cdp.py` 无 `Network.emulateNetworkConditions`），所以「离线」是注入 `navigator.onLine=false` 模拟；RPC 计数与源站 fetch 拦截都是真的，能证明「一次请求都没发」。
 
+## 17. 主刷新改成「补一次新增」（2026-12-12）
+
+用户口径：**源站在线时点右上角主刷新，只刷新近期窗口的新增场景**；清空缓存整份重取和设置页「重建本源缓存」功能上趋同，不该是日常按钮的语义。
+
+改动前的问题：`refreshAll()` 里 `sync.clearHost(host)` + `sync.clearHost(host, "studios")` 把本机块全删，紧接着的 `force` 拉取只能整窗重下（javstash 窗口 30 天约 0.4 MB / 11 块，TPDB 更大），而且 `SSD.sync.refresh` 有 10 分钟节流，force 之后不一定真去 pull。
+
+1. `refreshAll`：去掉两处 `clearHost`，只保留 `cacheInvalidate(host)`（12h 场景缓存族，热门/累计热度这类不进镜像的数据集必须重取）+ `invalidateLocalMemos()` + `clearAllImgFail()`
+2. `refreshDiscover`：`ensureServerScenes` 之后 `readSyncScenes(base, usedGenders, force)` —— force 时真的 pull 一次，不吃 10 分钟节流
+3. `getStudioData`：镜像读改 `readStudioMirror(base, !!opts.force)`
+4. `syncRebuild`（设置页「重建本源缓存」）：清完 perf **接着重建 studios 那份**。原来只补 perf，而 `clearHost` 连 studios 一起清了，工作室 tab 下次打开又跑一轮 full（等于重建两遍）
+5. 离线时 `doRefresh`／`syncRebuild` 直接拒绝（§16 第 7 项），不会出现「清完补不回来」
+
+**验收（2026-12-12 实测）**
+
+| 检查 | 结果 |
+|---|---|
+| 主刷新发出的 RPC | `sync_fetch:incr`（perf）+ `sync_fetch:incr/studios`，**没有 full、没有 clearHost** |
+| 块重下量 | 连点第二次刷新：`chunkKey` 拉取计数 **0**，块数/行数不变（javstash 6/438、studios 5/99） |
+| 设置页「重建本源缓存」 | `sync_fetch:full` + `sync_fetch:full/studios`，回 438 条；块由前端首次进入懒加载（重建后首次开工作室 tab 才落块） |
+| 该源一次都没镜像 | 仍会自动 `full`（`ensureServerScenes` 判 catalog 缺 windowDays），属于首次建立，不是主刷新常态 |
+
+## 18. 有改动面功能回归（2026-12-12，rc3 前）
+
+改动面：增量镜像取数（§1–§4、§12、§13）、2MB 通用切分（§14）、离线/故障闸门（§16）、主刷新语义（§17）。逐项实测：
+
+| 面 | 检查 | 结果 |
+|---|---|---|
+| 七个 tab 冒烟 | 总览 / 关注 / 最新 / 热门 / 发现演员 / 工作室 / 设置 逐个点开 | 全部无错误框；关注为空是本地没有关注标记（正常空态） |
+| 数据层 | `latest 102 / preview 68 / linked 124 / actorsWithNew 97 / trending items 100 / hash 榜 30 / studios 3 组 97 条` | 与改前一致 |
+| 搜索 | 最新页搜「VR」 | 卡片 217 → 208，无「无结果」误报 |
+| 已忽略 | 忽略一条 → 设置页「已忽略：1 部场景」→ 管理页出 1 张卡（「委员長キャラ…」水澄ゆら / 素人CLOVER / 恢复显示） | 计数与列表一致；`restoreAll` 后归零 |
+| 工作室镜像 | javstash 3 组 97 条（`fromCache:"mirror"`）；TPDB 2 组 368 条 | 正常 |
+| 切源 | 设置页下拉 JAVStash → TPDB → 回 JAVStash | TPDB `latest 2 / linked 9`、工作室走 REST 落盘后读镜像，前端 0 次源站查询 |
+| 离线三态 | 首屏 / force / 点刷新 / 工作室 tab（§16 表） | 全 0 RPC，卡片不丢 |
+| 2MB 切分 | 落盘最大块 theporndb studios `2026-W50` 601 KB；javstash `preview` 303 KB、`W48` 179 KB | 全在 2MB 线下，未触发无意义分片 |
+| 三套测试 | `test_sync_chunks.py` / `test_sync_fetch.py` / `test_sync_js.mjs` | 全 PASS |
+
+> 未测且已知：真断网（只能注入模拟）、≥8 路并发打 TPDB、从索引源安装 rc 全流程、4000 演员大库耗时。
+
 
 
 

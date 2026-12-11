@@ -50,6 +50,8 @@
 | 验 stashDiscover 性别偏好三条链路（D15 豁免 / D16 查询输入 / T8 入库剪枝） | `tests/stashDiscover/scripts/probe_gender_plan.js`、`probe_gender_query_ids.py` | D15+T8：`page_eval.py probe_gender_plan.js --path /performers/8`（或 `/plugins/stashDiscover`）；D16：先 `start_chrome.py --port 9222` 再 `python probe_gender_query_ids.py --host stashdb.org`。判据与副作用见 `tests/stashDiscover/SCRIPTS.md` |
 | 量首页查询链路（各请求耗时体积、超时不重试、慢链路） | `tests/stashDiscover/scripts/measure_home_timeline.py` | `python measure_home_timeline.py chain --base http://127.0.0.1:9999 --phases baseline,hold40,net2000 --out E:/Temp/chain.json`（只读库，会清插件缓存；读法见 `tests/stashDiscover/PITFALLS.md`「首页查询链路」） |
 | 量「一批演员 ID 一条请求取头像」的耗时体积，对照逐条 | `tests/stashDiscover/scripts/probe_costar_avatar_batch.py` | `python probe_costar_avatar_batch.py --sizes 12,48,96 --skip-single`（只读；不加 `--skip-single` 会真打几百条请求，源站随后整体拒绝几分钟） |
+| **改增量镜像落盘/分块/取数后回归** | `test_sync_chunks.py`（离线，含 2MB 切分与 prune）/ `test_sync_fetch.py`（连真源）/ `test_sync_js.mjs`（前端同步层） | `python stash-testkit/test_sync_chunks.py`；`python stash-testkit/test_sync_fetch.py --days 7`；`node stash-testkit/test_sync_js.mjs`。三套都 ALL PASS 才算过 |
+| 量 TPDB REST 页量 / 限速 / 延迟 | `probe_tpdb_rest.py` | `python stash-testkit/probe_tpdb_rest.py`（各收藏站点 total/last_page）；`... --burst 40`（40 个连打、零间隔，看 429 与延迟分布） |
 | 查 DB 孤儿（只读） | 直连 sqlite3 | 见 `README.md` 硬约束"DB 直写前停实例" |
 
 ## 硬约束（每条都踩过，别再踩）

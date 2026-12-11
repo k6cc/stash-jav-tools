@@ -401,6 +401,7 @@
 
   SSD.sync = {
     fmt: FM,
+    nsKey: nsKey,
     pull: pull,
     assemble: assemble,
     refresh: refresh,

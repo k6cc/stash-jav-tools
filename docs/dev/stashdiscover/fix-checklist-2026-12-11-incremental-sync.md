@@ -466,6 +466,38 @@
 2. 真正的瓶颈是**单请求延迟**（国内直连 1.2–1.4s），不是配额。`TPDB_REST_GAP=0.4` 在这种延迟下只多花约 30% 时间，留着当保险问题不大；若想提速，把 gap 降到 0.1 或加大并发批，比改页长有效。
 3. 尚未验证的：更高并发（≥8 路同时打）会不会触发 Cloudflare 侧的节流；日常 400 条上限对应的 40 页串行压力远没到这一步。
 
+**页长上限没变**（同日实测）：`per_page=25` → 200 返回 25 条；`50 / 100 / 200 / 500` 全部 422，正文都是 `The per page field must not be greater than 25.`。所以前端那套「422 学页长」的自动学习口径仍然有效、学到的值恒为 25；限速取消省的是「被 429 拒掉的时间」，不是「页长能放大」。py 侧 `TPDB_PER_PAGE=25` 与此一致，不需要动。
+
+## 16. 施工清单：离线与源站故障时的取数闸门（2026-12-12）
+
+用户口径：**Stash 侧连不上时一律不发查询**（可能只是想翻本地镜像）；**源站连不上时走「后台更新失败」路径，不清缓存、不把首屏顶成错误页**。现状只做到一半：首屏本来就走镜像，但「刷新」按钮（force）会把 `sync_fetch` 的失败抛到页面上。
+
+1. `sync.js` 导出 `nsKey(host, scope)`，让 `discover.js` 能直接拼出本机块命名空间
+2. `discover.js` 加 `isOffline()`（`navigator.onLine === false`）：离线时取数闸门关死，只读本机块
+3. 新增 `readMirrorLocal(host, scope, allowedG, since)`：纯本机 `assemble` + `hydrateSyncScenes`，不发任何 `chunk_get`／`sync_fetch`；空镜像返回 `null`（调用方决定报错还是回落）
+4. `readSyncScenes`：离线直接走 `readMirrorLocal`，返回 `offline: true`
+5. `refreshDiscover`：`gated` 串改成三态（`"offline"` 哨兵 / `fresh` / 走 `ensureServerScenes`）；`ensureServerScenes` 或 `readSyncScenes` 抛错时不再顶成错误页，先 `readMirrorLocal` —— 有数据返回（`fromCache: "stale"`，状态行照旧「（显示的是上次缓存）」）；一份镜像都没有才抛
+6. `getStudioData`：抽 `mirror()`（本机工作室镜像 → `stale`，空则 `legacy()`）；离线直接 `mirror()`；`ensureStudioMirror` 判 `usable=false` **或直接抛**（`sync_fetch` reject 时它会把 rejection 透出去，实测就是这条没接住，才落到老路径发源站查询）都走 `mirror()`
+7. **刷新按钮加闸**（实测发现的坑）：`doRefresh` 先判离线 —— `refreshAll()` 会 `sync.clearHost` 清本机镜像再重建，断网时清完补不回来，等于删掉用户唯一能看的数据。离线点刷新只 toast「已离线：暂不刷新，继续显示本机镜像」并原样留卡片；`syncRebuild`（设置页「重建本源缓存」）同样拒绝
+8. 明确「不清缓存」：任何失败分支都不调用 `sync.clearHost` / `clearAll`，也不删 IDB 记录
+9. 角标轮询维持现状（失败保留旧数字，7 天对账），不额外改
+
+**验收（2026-12-12 测试站实测，全部通过）**
+
+| 场景 | 注入方式 | 结果 |
+|---|---|---|
+| 离线首屏 | `Object.defineProperty(navigator,"onLine",{get:()=>false})` + 包 `SSD.runPluginOp` 计数 | `getDiscoverData` / `getStudioData` 全程 **0 次** RPC（`ops: []`），发现页出 193 条镜像 |
+| 离线 force 刷新 | 同上 + `getDiscoverData({force:true})` | 仍是 0 次 RPC，`fromCache:"stale"`、193 条（哨兵分支生效） |
+| 离线点页面刷新按钮 | 同上 + 点页头「刷新」 | 卡片原样保留、页头仍「刚刚更新」、**不出现「刷新失败」**，镜像未被清（修复前实测会被清空后报「刷新失败」） |
+| 离线切工作室 tab | 同上 | chips `S1 No.1 Style 39 / 本中 8 / Prestige 6` 全从本机块出，0 次 RPC、无错误框 |
+| 在线 + 源站挂（发现页） | `runPluginOp` 对 `sync_fetch` 直接 reject | 首屏不报错，`stale` 回落 193 条 |
+| 在线 + 源站挂（工作室） | 同上，并让 `javstash.org/graphql` 直接 reject | 修复前落到老路径后整体失败；修复后 `stale` 回落 97 条（`S1 No.1 Style / 本中 / Prestige`），**0 次源站 fetch** |
+| 在线正常刷新（回归） | 真实网络 + 点刷新 | 页头「刚刚更新」、325 场景，无错误提示 |
+| 完全没有镜像 + 离线 | — | 走 `failOf` 错误页（无米下锅） |
+
+> 注意：Chrome 里没法用 raw CDP 做真断网（本机 `cdp.py` 无 `Network.emulateNetworkConditions`），所以「离线」是注入 `navigator.onLine=false` 模拟；RPC 计数与源站 fetch 拦截都是真的，能证明「一次请求都没发」。
+
+
 
 
 

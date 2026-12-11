@@ -1803,6 +1803,20 @@
 
   function isTpdbHost(host) { return String(host || "").indexOf("theporndb") >= 0; }
 
+  // 浏览器离线（navigator.onLine=false）：一律不发外部查询，只读本机块。
+  // 用户可能只是想翻已经同步下来的镜像；弱网下等 35s 超时再报错更糟。
+  function isOffline() {
+    try { return typeof navigator !== "undefined" && navigator.onLine === false; } catch (_) { return false; }
+  }
+
+  // 纯本机拼装：不发 chunk_get、不碰源站。def 是给「一片块都没有」时的默认返回
+  function readMirrorLocal(host, scope, allowedG, since) {
+    return SSD.sync.assemble(SSD.sync.nsKey(host, scope)).then(function (data) {
+      if (!data || !data.scenes || !data.scenes.length) return null;
+      return hydrateSyncScenes(data, allowedG, since);
+    }, function () { return null; });
+  }
+
   // 让服务端把这一轮增量取回来（没有镜像时的首跑也走这里）
   // 窗口口径（2026-12-11 §6#7）：窗口**变大**（或还没有镜像）必须走 full ——
   // incr 只从水位往前退一天，30→90 天那段历史永远不会被补上；窗口变小走 incr，
@@ -1884,6 +1898,12 @@
 
   function readSyncScenes(base, allowedG, force) {
     var host = base.source.host;
+    // 离线：只读本机块，一次请求都不发（用户可能只是翻镜像）
+    if (isOffline()) {
+      return readMirrorLocal(host, null, allowedG, base.since).then(function (scenes) {
+        return { scenes: scenes || [], info: {}, cold: !scenes, offline: true };
+      });
+    }
     // 服务端还没有这个源（首跑/换了源/被清过）时 pull 会抛，当作 cold 处理
     return SSD.sync.refresh(host, { force: !!force }).catch(function () {
       return { info: {}, data: null };
@@ -1993,14 +2013,37 @@
         }
       } catch (_) {}
       var t0 = Date.now();
-      var gated = (opts && opts.force) ? Promise.resolve(false) : syncFreshEnough(host);
+      // 离线：不发 chunk_get、更不发 sync_fetch，直接拼本机块（"offline" 是个哨兵值）
+      var offlineNow = isOffline();
+      var gated = offlineNow ? Promise.resolve("offline")
+                             : ((opts && opts.force) ? Promise.resolve(false) : syncFreshEnough(host));
       var coldBuild = false;
+      var staleFallback = false;
       return Promise.all([
         loadOwnedKeys(),
         gated.then(function (fresh) {
+          if (fresh === "offline") {
+            return readMirrorLocal(host, null, usedGenders, base.since).then(function (scenes) {
+              if (!scenes || !scenes.length) throw failOf(host, t0, "离线且本机没有镜像");
+              staleFallback = true;
+              return scenes;
+            });
+          }
           if (fresh) return readSyncScenes(base, usedGenders).then(function (r) { return r.scenes; });
           return ensureServerScenes(base).then(function () { return readSyncScenes(base, usedGenders); })
-            .then(function (r) { coldBuild = !!r.cold; return r.scenes; });
+            .then(function (r) { coldBuild = !!r.cold; return r.scenes; })
+            .catch(function (e) {
+              // 源站连不上：不清缓存、不把首屏顶成错误页 —— 有本机镜像就先出镜像
+              // （fromCache="stale"，状态行照旧显示「（显示的是上次缓存）」）。
+              // 这里走纯本机拼装，不再补发一次取数（失败重试只会又等一轮超时）。
+              return readMirrorLocal(host, null, usedGenders, base.since).then(function (scenes) {
+                if (scenes && scenes.length) {
+                  staleFallback = true;
+                  return scenes;
+                }
+                throw e;
+              });
+            });
         }),
       ]).then(function (r) {
         var ownedKeys = r[0], scenes = r[1];
@@ -2012,7 +2055,8 @@
         cacheWriteLinked(host, linked);
         cacheWriteOwned(host, ownedKeys);
         return buildResult(base, { sinceIsoDate: base.since, fetchedAt: Date.now(),
-                                   scenes: scenes, linked: linked, ownedKeys: ownedKeys }, "network");
+                                   scenes: scenes, linked: linked, ownedKeys: ownedKeys },
+                           staleFallback ? "stale" : "network");
       });
     });
   }
@@ -2344,16 +2388,27 @@
         });
       }
       // TPDB 也走服务端镜像（2026-12-12 §13：py 侧已改成 REST 取数）；
-      // 镜像不可用/取数失败时 ensureStudioMirror 会报 usable=false，下面回落老路径。
+      // 镜像不可用/取数失败时 ensureStudioMirror 会报 usable=false，下面先回读本机镜像，
+      // 一份都没有才回落老路径（离线时同理，一次请求都不发）。
       return loadFavoriteStudios(base.source.endpoint).then(function (studios) {
         if (!studios.length) return legacy();
+        // 本机工作室镜像：一份都没有才回落老路径（老路径才发源站查询）
+        function mirror() {
+          return readMirrorLocal(host, "studios", null, base.since).then(function (scenes) {
+            if (!scenes || !scenes.length) return legacy();
+            return buildStudio(base, { sinceIsoDate: base.since, fetchedAt: Date.now(),
+                                       scenes: scenes }, "stale");
+          });
+        }
+        if (isOffline()) return mirror();
+        // ensureStudioMirror 报 usable=false 或直接抛（源站连不上 / 任务失败）都走本机镜像
         return ensureStudioMirror(base, studios, !!opts.force).then(function (st) {
-          if (!st.usable) return legacy();
+          if (!st.usable) return mirror();
           return readStudioMirror(base, false).then(function (mir) {
-            if (!mir) return legacy();
+            if (!mir) return mirror();
             return buildStudio(base, { sinceIsoDate: base.since, fetchedAt: Date.now(), scenes: mir.scenes }, "mirror");
           });
-        }, function () { return legacy(); });
+        }, mirror);
       }, function () { return legacy(); });
     });
   }
@@ -2533,6 +2588,11 @@
     // 增量镜像的两个手操入口（控制台可调，设置页「重建本源缓存」也走这里）
     syncInfo: function () { return (SSD.sync && SSD.sync.stats) ? SSD.sync.stats() : Promise.resolve(null); },
     syncRebuild: function () {
+      // 离线不做：先清本机镜像再整份重建，断网时清完补不回来（同 doRefresh 的闸）
+      if (isOffline()) {
+        return Promise.reject(new Error(tc("已离线：无法重建镜像",
+                                           "Offline: cannot rebuild the mirror")));
+      }
       return resolveBase().then(function (base) {
         var host = base.source.host;
         var clear = (SSD.sync && SSD.sync.clearHost)
@@ -9786,6 +9846,14 @@
 
   function doRefresh() {
     if (_dp.refreshing) return;
+    // 离线：刷新会先清本机镜像再重建（refreshAll 里 clearHost），断网时清完补不回来，
+    // 等于把用户手里唯一能看的数据删掉 —— 直接拒绝，卡片留在原地。
+    if (isOffline()) {
+      SSD.toast(tc("已离线：暂不刷新，继续显示本机镜像",
+                   "Offline: refresh skipped, showing the local mirror"),
+        { duration: 4000 });
+      return;
+    }
     // 窄屏标题整块可点：2 秒内重复点击忽略（用户 2026-10-27）
     var now = Date.now();
     if (now - (_dp.lastRefreshAt || 0) < 2000) return;

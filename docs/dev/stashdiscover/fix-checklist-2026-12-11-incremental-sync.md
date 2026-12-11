@@ -13,6 +13,7 @@
    ⇒ 数据落 `plugin-data/stashDiscover/`（与 `meta_path()` 同目录），只经 `runPluginOperation` 回前端（会话鉴权、不截断）。
 2. **状态同步不要新造 op log**。现有 `meta_patch`（已读，带 rev 与 cut）、`meta_merge`（忽略，add/del）、`meta_peek_rev`（只读文件头取版本）已经是增量合并语义。复用它们，别引入第三套同步语义。
 3. **details 存完整后**，`CACHE_DETAILS_CHARS` 的 400 字截断要取消，否则「服务端完整、前端 400 字」又是一处对不上。
+4. **命名**：我们自己的块清单叫 `catalog.json`，**不要叫 `manifest` / `index`** —— Stash 里这两个词已有主人：`plugins/<源目录>/<插件id>/manifest`（无扩展名、YAML、装包快照，Stash 写）与插件源的 `index.yml`（版本索引）。同名一混，排查时会把 Stash 的文件当成我们的。hash 只写进 `catalog.json`，与 Stash 的 manifest 无关。
 
 ---
 
@@ -31,7 +32,7 @@
 
 - `plugin-data/stashDiscover/chunk-<ISO周>.json`：`{key,minDate,maxDate,rows,hash,perfIndex,tagDict,scenes[]}`
 - slim 结构与前端一致（演员字典 + 标签词典 + **完整 details** + 最多 3 张图）
-- `manifest.json`：`{ver,fmt,windowDays,spillDays,sourceHost,generatedAt,chunks:[{key,hash,rows,bytes,minDate,maxDate}]}`
+- `catalog.json`：`{ver,fmt,windowDays,spillDays,sourceHost,generatedAt,chunks:[{key,hash,rows,bytes,minDate,maxDate}]}`
 - 写入一律 tmp + fsync + replace（沿用 `meta_save` 的做法，防半截文件）
 
 ### 1.3 分块
@@ -50,11 +51,11 @@
 
 | mode | args | 行为 |
 |---|---|---|
-| `sync_incr` | — | 只取水位之后，写回变化块 + manifest |
+| `sync_incr` | — | 只取水位之后，写回变化块 + catalog |
 | `sync_full` | — | 整窗重取，重建全部块 |
-| `chunk_get` | `keys?` | 不带 keys 只回 manifest；带 keys 回这些块的完整内容 |
+| `chunk_get` | `keys?` | 不带 keys 只回 catalog；带 keys 回这些块的完整内容 |
 
-失败：不写 manifest、保留旧文件，走 `emit_error`。
+失败：不写 catalog、保留旧文件，走 `emit_error`。
 
 ---
 
@@ -62,11 +63,11 @@
 
 - 加载方式沿用 `injectDiscoverScript()`（`stashDiscover.js:14546`），**不新增 yml 条目**
 - 流程：
-  1. `chunk_get`（无 keys）→ manifest
+  1. `chunk_get`（无 keys）→ catalog
   2. 与 IDB 里的块指纹表比对
   3. 只对变化块 `chunk_get(keys)` → 解析 → 写 IDB
   4. `fmt / windowDays / sourceHost` 不符 → 转 `sync_full`
-- IDB：`cache` store 改成按块存（`<host>:chunk:<key>`），新增 `meta` store 存 `manifestSnapshot + chunkHashes`；`CACHE_FMT` 升档，旧条目自然 miss
+- IDB：`cache` store 改成按块存（`<host>:chunk:<key>`），新增 `meta` store 存 `catalogSnapshot + chunkHashes`；`CACHE_FMT` 升档，旧条目自然 miss
 - 失败：单块失败保留旧块 + 页头 chip「N 块未更新」；整轮失败降级到旧镜像 + 重试按钮
 
 ---
@@ -83,9 +84,9 @@
 
 ## 4. 角标轮询（`stashDiscover.js`）
 
-- 现状是自己发增量查询；改后：`chunk_get` 只拿 manifest 的 `generatedAt` 与最新块 hash，不变即停
+- 现状是自己发增量查询；改后：`chunk_get` 只拿 catalog 的 `generatedAt` 与最新块 hash，不变即停
 - 保留 6h 节流（`DP_POLL_MIN_MS`）、失败不写状态
-- 服务端没有 manifest（刚装 / 从未 sync）→ 先触发一次 `sync_incr` 再判
+- 服务端没有 catalog（刚装 / 从未 sync）→ 先触发一次 `sync_incr` 再判
 
 ---
 
@@ -101,8 +102,8 @@
 
 | # | 场景 | 期望 |
 |---|---|---|
-| 1 | 首次安装 | 一次 `sync_full`，manifest 约 6 块 + 1 个预告块 |
-| 2 | 6h 内二次打开 | 0 次 stash-box 请求，只有 1 次 `chunk_get`(manifest) |
+| 1 | 首次安装 | 一次 `sync_full`，catalog 约 6 块 + 1 个预告块 |
+| 2 | 6h 内二次打开 | 0 次 stash-box 请求，只有 1 次 `chunk_get`(catalog) |
 | 3 | 新增 1 条场景 | **只有本周块** hash 变，其余块 mtime 不变 |
 | 4 | 点「已读」 | 走 `meta_patch`，**块 hash 不变**（核心断言） |
 | 5 | 点「忽略」 | 走 `meta_merge`，**块 hash 不变** |

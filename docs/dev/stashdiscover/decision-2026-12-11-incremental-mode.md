@@ -241,7 +241,7 @@
 
 ### 14.3 清单与日常同步
 
-`data/manifest.json`：
+`plugin-data/stashDiscover/catalog.json`：
 
 ```
 { "ver": 1, "windowDays": 30, "spillDays": 7, "sourceHost": "stashdb.org",
@@ -266,7 +266,7 @@
 ### 14.5 允许全量的四种情况（其余情况一律块级增量）
 
 1. 点「强制全量」/「重建本源缓存」
-2. manifest 的 `fmt / windowDays / sourceHost` 与本地不符（升级、换源、改窗口）
+2. catalog 的 `fmt / windowDays / sourceHost` 与本地不符（升级、换源、改窗口）
 3. 某块下载后 `rows` 对不上 → 重下该块；连续失败保留旧数据并提示
 4. 本地缓存超过「窗口 + 7 天」
 
@@ -308,4 +308,4 @@ py 侧要重建取数管线：200/批、并发 2–3、35s 超时、过滤链（
 
 - **A. 覆盖主线，取消开关（已采纳）**：rc 稳定后增量成为唯一路径，只留「重建本源缓存」入口。理由：对账（7 天）+ 强制全量已是两个安全阀，"关开关"并不比"点重建"更有效；双路径要各自回归，长期是纯负担。
 - B. 保留开关、默认开：否决。
-- **模块拆分**：不把增量做成第二个 UI 模块（会引入第二套 DOM 生命周期与注入顺序问题）；把**同步层**（manifest/块/`chunk_get`/IDB 读写）抽成独立文件 `sync.js`，用 `injectDiscoverScript()` 挂载。理由：`discover.js` 532KB、`stashDiscover.js` 723KB，继续堆会让回归成本失控，而同步层是纯数据逻辑、无 UI 依赖。
+- **模块拆分**：不把增量做成第二个 UI 模块（会引入第二套 DOM 生命周期与注入顺序问题）；把**同步层**（catalog/块/`chunk_get`/IDB 读写）抽成独立文件 `sync.js`，用 `injectDiscoverScript()` 挂载。理由：`discover.js` 532KB、`stashDiscover.js` 723KB，继续堆会让回归成本失控，而同步层是纯数据逻辑、无 UI 依赖。

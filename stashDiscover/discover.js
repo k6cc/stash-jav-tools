@@ -794,6 +794,39 @@
   // （弹窗不再单独打 findScene，全靠列表字段；旧缓存缺这些值）
   // .v3（2026-10-29）：工作室查询场景的 studio 归位到被查工作室，旧缓存里是子站点 id
   // .v2（2026-10-25）：场景数据 performers 增 images 字段，旧缓存无共同出演头像
+  // 退役家族清扫（2026-12-11，§5 迁移）：`newScenes` 这一族已经没人写了 ——
+  // 最新页改读服务端镜像后，前端不再缓存「按关注演员查到的场景」。它们不在
+  // sweepOrphanCaches 的判据里（那套只删「旧版本号」），不主动删就一直占配额；
+  // 升 CACHE_KEY_VER 能删掉，但会连带清掉 coAvatar（头像要整份重拉）。
+  // 所以只点名这一族，键名照旧是 <host>:newScenes.v<N>。
+  var RETIRED_FAMILIES = { newScenes: 1 };
+  function sweepRetiredCaches() {
+    var n = 0;
+    try {
+      var stale = [];
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (!k || k.indexOf(LS_PREFIX) !== 0) continue;
+        var m = CACHE_KEY_TAIL_RE.exec(k.slice(LS_PREFIX.length));
+        if (!m || !RETIRED_FAMILIES[m[2]]) continue;
+        stale.push(k);
+      }
+      stale.forEach(function (k) { try { localStorage.removeItem(k); n++; } catch (_) {} });
+    } catch (_) {}
+    idbAll().then(function (recs) {
+      var d = 0;
+      (recs || []).forEach(function (r) {
+        if (!r || !r.key || r.key.indexOf(LS_PREFIX) !== 0) return;
+        var m = CACHE_KEY_TAIL_RE.exec(r.key.slice(LS_PREFIX.length));
+        if (!m || !RETIRED_FAMILIES[m[2]]) return;
+        idbDelete(r.key); d++;
+      });
+      if (d) console.info("[SSD] swept " + d + " retired cache entr" + (d === 1 ? "y" : "ies") + " (newScenes)");
+    }).catch(function () {});
+    if (n) console.info("[SSD] swept " + n + " retired localStorage cache key(s) (newScenes)");
+    return n;
+  }
+
   function cacheKey(host, family) { return LS_PREFIX + host + ":" + family + ".v" + CACHE_KEY_VER; }
 
   // 升版后旧 key 不会再被读，但会一直占着 localStorage（实测 12 个 .v3，几百 KB）。
@@ -806,6 +839,7 @@
   function purgeOldCacheVersions() {
     var r = sweepOrphanCaches();
     if (r.removed) console.info("[SSD] cache: dropped " + r.removed + " pre-v" + CACHE_KEY_VER + " key(s)");
+    sweepRetiredCaches();   // newScenes 这一族已无人写（最新页改读镜像），单独清
   }
 
   // 小对象缓存搬到 IDB 之后的一次性清扫：还留在 localStorage 里的
@@ -1836,8 +1870,21 @@
     });
   }
 
-  function refreshDiscover(base, opts) {
-    var host = base.source.host;
+  // §5 迁移：本地还没有镜像、这一轮是整份建起来的 → 每个源只提示一次。
+  // 之后打开都是「读镜像 + 只补变化块」，用户不需要知道细节，但要明白第一次为什么慢。
+  function mirrorHintOnce(host, rows) {
+    var key = "SSD:dp:mirrorHint.v1";
+    var seen = {};
+    try { seen = JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch (_) {}
+    if (seen[host]) return;
+    seen[host] = Date.now();
+    try { localStorage.setItem(key, JSON.stringify(seen)); } catch (_) {}
+    SSD.toast(tc("本地镜像已建立：" + rows + " 个场景 · 之后打开只补变化的部分",
+                 "Local mirror built: " + rows + " scenes — later visits only fetch what changed"),
+      { duration: 7000 });
+  }
+
+  function refreshDiscover(base, opts) {    var host = base.source.host;
     // 先取库内演员（分批查询的输入依赖它），再并行取 owned keys + 镜像场景
     return loadLinkedPerformers(base.source.endpoint).then(function (linked) {
       // 性别偏好：镜像取数不在前端，改用渲染前过滤（见 hydrateSyncScenes）
@@ -1850,16 +1897,19 @@
       } catch (_) {}
       var t0 = Date.now();
       var gated = (opts && opts.force) ? Promise.resolve(false) : syncFreshEnough(host);
+      var coldBuild = false;
       return Promise.all([
         loadOwnedKeys(),
         gated.then(function (fresh) {
           if (fresh) return readSyncScenes(base, usedGenders).then(function (r) { return r.scenes; });
           return ensureServerScenes(base).then(function () { return readSyncScenes(base, usedGenders); })
-            .then(function (r) { return r.scenes; });
+            .then(function (r) { coldBuild = !!r.cold; return r.scenes; });
         }),
       ]).then(function (r) {
         var ownedKeys = r[0], scenes = r[1];
         if (scenes == null) throw failOf(host, t0, batchNote(t0));
+        // 这一幕是「本地没有镜像，刚从服务端整份建起来」→ 提示一次（§5 迁移）
+        if (coldBuild) mirrorHintOnce(host, scenes.length);
         // 场景换了，共演头像整份作废（与旧写入路径同一口径）
         coAvatarInvalidate(host);
         cacheWriteLinked(host, linked);
@@ -8571,6 +8621,60 @@
       impBox.appendChild(impRow);
       wrap.appendChild(impBox);
     }
+
+    // ── 本地镜像（2026-12-11）────────────────────────────────────────────
+    // 最新页的数据来自「服务端权威镜像 + 本浏览器镜像」，这一格只说两件事：
+    // 现在镜像多大/多新，以及一个「重建本源缓存」（清本地镜像 → 服务端整份重取）。
+    // 平时根本不需要点：块指纹一致就只补变化的块。
+    var mBox = el("div", "ssd-dp-set-box");
+    var mRow = el("div", "ssd-dp-setrow");
+    mRow.appendChild(el("span", "ssd-dp-setname", tc("本地镜像", "Local mirror")));
+    var mCtl = el("div", "ssd-dp-setctl");
+    var mInfo = el("span", "ssd-dp-sethint ssd-dp-mirrorinfo", tc("读取中…", "Loading…"));
+    mCtl.appendChild(mInfo);
+    var mBtn = el("button", "ssd-dp-btn solid ssd-dp-setbtn", tc("重建本源缓存", "Rebuild mirror"));
+    mBtn.type = "button";
+    mBtn.title = tc("清掉本浏览器的镜像，再从源站整份重建（网络慢时可能要几十秒）",
+                    "Drop this browser's mirror and rebuild it from the source (can take a while)");
+    mBtn.addEventListener("click", function () {
+      if (mBtn.disabled) return;
+      mBtn.disabled = true;
+      var old = mBtn.textContent;
+      mBtn.textContent = tc("重建中…", "Rebuilding…");
+      SSD.dp.syncRebuild().then(function () {
+        SSD.toast(tc("镜像已重建", "Mirror rebuilt"));
+        resetDataState();
+        ensureData(viewDataKeysWithHeader(_dp.view));
+        render();
+      }).catch(function (e) {
+        SSD.toast(tc("重建失败：" + ((e && e.message) || e), "Rebuild failed: " + ((e && e.message) || e)),
+          { duration: 8000 });
+      }).then(function () {
+        mBtn.disabled = false;
+        mBtn.textContent = old;
+      });
+    });
+    mCtl.appendChild(mBtn);
+    mRow.appendChild(mCtl);
+    mBox.appendChild(mRow);
+    mBox.appendChild(el("div", "ssd-dp-sethint",
+      tc("最新页只补变化的块；清过浏览器数据或换了设备才会整份重建。",
+         "Only changed blocks are fetched; a full rebuild happens after clearing site data or on a new device.")));
+    wrap.appendChild(mBox);
+    // 数字后填（stats 要读 IDB，异步）：块数 / 行数 / 占用 / 上次同步
+    (function fillMirrorInfo() {
+      if (!SSD.dp.syncInfo) { mInfo.textContent = ""; return; }
+      SSD.dp.syncInfo().then(function (st) {
+        if (!st || !st.hosts) return;
+        var host = "";
+        try { host = new URL(String(dpPrefs().source || "")).host; } catch (_) {}
+        var h = st.hosts[host];
+        if (!h) { mInfo.textContent = tc("尚未建立（下次打开最新页会自动建）", "Not built yet (opens with the Latest tab)"); return; }
+        var mb = Math.round((h.bytes || 0) / 1048576 * 10) / 10;
+        mInfo.textContent = tc(h.chunks + " 块 · " + h.rows + " 条 · " + mb + " MB",
+                               h.chunks + " chunks · " + h.rows + " rows · " + mb + " MB");
+      }).catch(function () {});
+    })();
 
     // ── 通用 ──
     wrap.appendChild(el("h3", "ssd-dp-set-h", tc("通用", "General")));

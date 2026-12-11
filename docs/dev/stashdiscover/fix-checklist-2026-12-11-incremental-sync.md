@@ -192,6 +192,19 @@
 - 清理旧缓存族键（`CACHE_KEY_VER` 升档即 miss，再统一删）
 - 旧 prefs 里若有增量开关的残留键，删除并留迁移注记
 
+**落地口径（2026-12-11）**
+
+- **退役家族清扫** `sweepRetiredCaches()`：只点名 `newScenes` 一族（最新页改读镜像后没人写它了），localStorage 与 IndexedDB 两处都删。挂在 `purgeOldCacheVersions()` 里，每次进发现页跑一次。
+  - 为什么不直接升 `CACHE_KEY_VER`：那会把 `coAvatar`（演员头像）一起判成孤儿，整份头像要重拉，代价远大于清 `newScenes`
+- **一次性提示** `mirrorHintOnce(host, rows)`：`readSyncScenes()` 返回 `cold: true`（本地没镜像、这一轮整份建起来）时弹一次 toast「本地镜像已建立：N 个场景 · 之后打开只补变化的部分」，键 `SSD:dp:mirrorHint.v1` 按 host 记，只提示一次
+- **设置页入口**：设置视图新增「本地镜像」卡 —— 左侧显示 `N 块 · M 条 · X MB`（读 `SSD.dp.syncInfo()`，按当前查询源取 host），右侧「重建本源缓存」按钮走 `SSD.dp.syncRebuild()`（清本地镜像 → `sync_fetch full` → 重拼），期间按钮显示「重建中…」并禁用
+- **没有需要删的 prefs 残留**：增量开关只存在于讨论稿，从未进过 yml/prefs（`grep 增量模式|incrementalMode|incrMode` 只有注释命中）
+
+**实测（测试站）**
+
+- 设置页镜像卡显示 `4 块 · 354 条 · 0.3 MB`（当时本地只有 4 块）→ 点「重建本源缓存」→ 35s 后变 `6 块 · 442 条 · 0.4 MB`，按钮文案恢复 ✓
+- 顺带确认：`syncInfo()` 的块数是**本地** IndexedDB 的，和服务端 catalog 的块数可以短期不一致（服务端补了块、本地还没拉），进一次最新页就对齐
+
 ---
 
 ## 6. 验收（每条都要能一句话判对错）

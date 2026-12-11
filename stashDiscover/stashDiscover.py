@@ -2446,6 +2446,187 @@ def _linked_favorite_studios_by_box(stash):
     return out
 
 
+# ─── TPDB：GraphQL 的 queryScenes 恒 null，改走它自家 REST（2026-12-12）────────
+# 前端一直这么干（stashDiscover.js 的 tpdb* 系列），这里把同一套 URL 形状搬过来，
+# 镜像就不再依赖浏览器取数。页长上限来自 422 正文「not be greater than 25」。
+TPDB_REST_BASE = "https://api.theporndb.net"
+TPDB_PER_PAGE = 25
+TPDB_MAX_PAGES = 80          # 每站点翻页上限（25/页 = 2000 条）；ManyVids 一个月实测 400 页
+TPDB_MAX_ROWS = 400          # 每个查询单元（一个站点 / 一批演员）最多留多少条：只留最新，
+                             # 否则 ManyVids 这种一个月 1 万条的会把单块撑过 2MB、首建拖到 2 分半
+TPDB_REST_TIMEOUT = 25
+TPDB_REST_GAP = 0.4          # 串行节流：论坛说限速已取消，留一点余量
+TPDB_REST_BATCH = 20         # 演员批量：URL 里 performers[i]=x 的键数
+
+
+def _tpdb_api(api_key, path, timeout=None, tries=3):
+    """REST GET（鉴权是 Bearer，不是 stash-box 的 ApiKey）。纯读，重试安全。"""
+    url = TPDB_REST_BASE + path
+    last = None
+    for attempt in range(max(1, tries)):
+        if TPDB_REST_GAP:
+            time.sleep(TPDB_REST_GAP)
+        req = urllib.request.Request(
+            url,
+            headers={"Accept": "application/json",
+                     "Authorization": "Bearer %s" % (api_key or ""),
+                     "User-Agent": SYNC_BOX_UA},
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout or TPDB_REST_TIMEOUT) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None                     # 记录不存在 ≠ 失败，交给调用方记 skipped
+            if e.code in (401, 403):
+                raise RuntimeError("TPDB 鉴权失败 HTTP %d" % e.code)
+            last = e
+            if e.code < 500:
+                raise
+        except Exception as e:
+            last = e
+        if attempt + 1 < tries:
+            time.sleep(1.5 * (attempt + 1))
+    raise last if last else RuntimeError("TPDB 请求失败")
+
+
+def _tpdb_img_url(v):
+    if not v:
+        return ""
+    if isinstance(v, str):
+        return v
+    if isinstance(v, dict):
+        return v.get("full") or v.get("large") or v.get("medium") or v.get("small") or ""
+    return ""
+
+
+def _tpdb_gender(raw):
+    s = str(raw or "").strip().upper()
+    if not s:
+        return ""
+    if s in ("WEIBLICH", "FEMALE", "F", "WOMAN"):
+        return "FEMALE"
+    if s in ("MALE", "M", "MANN", "M\u00c4NNLICH"):
+        return "MALE"
+    if s in ("TRANSGENDER_FEMALE", "TRANS_FEMALE", "TRANSFEMALE"):
+        return "TRANSGENDER_FEMALE"
+    if s in ("TRANSGENDER_MALE", "TRANS_MALE", "TRANSMALE"):
+        return "TRANSGENDER_MALE"
+    if s in ("NON_BINARY", "NONBINARY", "NB"):
+        return "NON_BINARY"
+    return ""
+
+
+def _tpdb_int_id(api_key, kind, uuid):
+    """uuid → REST 过滤用的整数 id（站点 id / 演员 parent _id）。"""
+    path = ("/sites/" if kind == "studio" else "/performers/") + urllib.parse.quote(str(uuid), safe="")
+    d = _tpdb_api(api_key, path)
+    if not isinstance(d, dict):
+        return None
+    if isinstance(d.get("data"), dict):
+        d = d["data"]
+    if kind == "studio":
+        return d.get("id")
+    if d.get("is_parent") is False:      # 站点级记录，不能当演员查询
+        return None
+    return d.get("_id")
+
+
+def _tpdb_scene(raw):
+    """REST 场景 → 与 stash-box GraphQL 同形状，后面走 _slim_scene 同一套。"""
+    site = raw.get("site") or {}
+    imgs = []
+    for u in (_tpdb_img_url(raw.get("background")), raw.get("poster"), raw.get("image"),
+              _tpdb_img_url(raw.get("background_back")), raw.get("back_image"),
+              raw.get("poster_image")):
+        if u and not any(x.get("url") == u for x in imgs):
+            imgs.append({"url": u})
+    urls = []
+    if raw.get("url"):
+        urls.append({"url": raw["url"], "site": {"name": site.get("name") or ""}})
+    for l in raw.get("links") or []:
+        u = l if isinstance(l, str) else ((l or {}).get("url") or "")
+        if u and not any(x.get("url") == u for x in urls):
+            urls.append({"url": u, "site": {"name": site.get("name") or ""}})
+    perf = []
+    for p in raw.get("performers") or []:
+        par = p.get("parent") or {}
+        pid = par.get("id") or p.get("id")
+        if not pid:
+            continue
+        nm = p.get("name") or par.get("name") or ""
+        g = (_tpdb_gender((p.get("extra") or {}).get("gender"))
+             or _tpdb_gender((par.get("extras") or {}).get("gender"))
+             or _tpdb_gender(par.get("gender")))
+        perf.append({"as": nm, "performer": {"id": str(pid), "name": nm, "gender": g}})
+    sid = site.get("uuid") or (str(site.get("id")) if site.get("id") is not None else "")
+    return {
+        "id": str(raw.get("id") or ""),
+        "title": raw.get("title") or "",
+        "code": raw.get("sku") or raw.get("external_id") or "",
+        "details": raw.get("description") or "",
+        "release_date": str(raw.get("date") or "")[:10],
+        "duration": raw.get("duration") or 0,
+        "urls": urls,
+        "studio": ({"id": sid, "name": site.get("name") or ""} if site else None),
+        "performers": perf,
+        "tags": [{"id": (t.get("uuid") or str(t.get("id") or "")), "name": t.get("name") or ""}
+                 for t in (raw.get("tags") or []) if (t or {}).get("name")],
+        "images": imgs,
+    }
+
+
+def _tpdb_scenes(api_key, kind, uuid_ids, since):
+    """uuid 列表 → 场景数组。站点必须单查（site_operation 只认单值）；演员走 OR 批量。"""
+    scenes, seen, skipped = [], set(), []
+    pairs = []
+    for uid in uuid_ids:
+        iid = _tpdb_int_id(api_key, "studio" if kind == "studios" else "performer", uid)
+        if iid is None:
+            skipped.append(str(uid))
+        else:
+            pairs.append((str(uid), iid))
+    jobs = []
+    if kind == "studios":
+        for uid, iid in pairs:
+            jobs.append((uid, "/scenes?site_id=%d&site_operation=Site%%2FParent" % iid))
+    else:
+        for i in range(0, len(pairs), TPDB_REST_BATCH):
+            part = pairs[i:i + TPDB_REST_BATCH]
+            jobs.append(("", "/scenes?" + "&".join("performers[%d]=x" % iid for _, iid in part)))
+    tail = "&per_page=%d&orderBy=recently_released" % TPDB_PER_PAGE
+    if since:
+        tail += "&date=%s&date_operation=" % urllib.parse.quote(since, safe="") + "%3E"
+    truncated = False
+    for owner, path in jobs:
+        got, page = 0, 1
+        while page <= TPDB_MAX_PAGES and got < TPDB_MAX_ROWS:
+            j = _tpdb_api(api_key, path + tail + "&page=%d" % page)
+            rows = ((j or {}).get("data") or []) if isinstance(j, dict) else []
+            if not rows:
+                break
+            for raw in rows:
+                sc = _tpdb_scene(raw)
+                if not sc["id"] or sc["id"] in seen:
+                    continue
+                # 父站点会连子站点的片一起返回：归回被查的那个工作室（与前端 tpdbStampStudio 同口径）
+                if owner and sc.get("studio"):
+                    sc["studio"]["id"] = owner
+                seen.add(sc["id"])
+                scenes.append(sc)
+                got += 1
+                if got >= TPDB_MAX_ROWS:
+                    break
+            last = int(((j or {}).get("meta") or {}).get("last_page") or 1)
+            if page >= last:
+                break
+            page += 1
+        if got >= TPDB_MAX_ROWS or page > TPDB_MAX_PAGES:
+            truncated = True
+    return scenes, skipped, truncated
+
+
 def do_sync_fetch(stash, zh=True):
     data = stash._gql("{configuration{general{stashBoxes{name endpoint api_key}}}}")
     boxes = ((data.get("configuration") or {}).get("general") or {}).get("stashBoxes") or []
@@ -2471,11 +2652,7 @@ def do_sync_fetch(stash, zh=True):
             continue
         box_ids = linked.get(ep) or []
         api_key = (box.get("api_key") or "").strip()
-        if "theporndb" in host:
-            # 实测：TPDB 的 queryScenes 恒 null，且 date 只收 String（传 DateCriterionInput 直接报
-            # "String cannot represent a non string value"）→ 只能走 REST，按方案留在前端取数
-            skipped_boxes.append({"host": host, "reason": "frontend-only"})
-            continue
+        is_tpdb = "theporndb" in host
         if not box_ids or not api_key:
             reason = ("no-favorite-studios" if scope == "studios" else "no-linked-performers") \
                 if api_key else "no-api-key"
@@ -2496,19 +2673,28 @@ def do_sync_fetch(stash, zh=True):
                     since = floor
 
         scenes, seen, batches, failed = [], set(), 0, None
-        for i in range(0, len(box_ids), SYNC_PERF_BATCH):
-            chunk_ids = box_ids[i:i + SYNC_PERF_BATCH]
-            batches += 1
+        skipped_ids, truncated = [], False
+        if is_tpdb:
+            # TPDB 的 GraphQL queryScenes 恒 null（date 只收 String）→ 同前端一样走 REST
+            batches = 1
             try:
-                rows = _box_scenes(ep, api_key, chunk_ids, since, timeout, kind=kind)
+                scenes, skipped_ids, truncated = _tpdb_scenes(api_key, kind, box_ids, since)
             except Exception as e:
                 failed = str(e)
-                break
-            for sc in rows:
-                sid = str((sc or {}).get("id") or "")
-                if sid and sid not in seen:
-                    seen.add(sid)
-                    scenes.append(sc)
+        else:
+            for i in range(0, len(box_ids), SYNC_PERF_BATCH):
+                chunk_ids = box_ids[i:i + SYNC_PERF_BATCH]
+                batches += 1
+                try:
+                    rows = _box_scenes(ep, api_key, chunk_ids, since, timeout, kind=kind)
+                except Exception as e:
+                    failed = str(e)
+                    break
+                for sc in rows:
+                    sid = str((sc or {}).get("id") or "")
+                    if sid and sid not in seen:
+                        seen.add(sid)
+                        scenes.append(sc)
         if failed:
             # 一批失败就整轮作废：宁可这一轮空转，也不写半份数据（下轮水位不动，不会丢）
             results.append({"host": host, "scope": scope, "ok": False, "since": since,
@@ -2519,14 +2705,24 @@ def do_sync_fetch(stash, zh=True):
         if scope == "studios":
             # 收藏指纹跟着 catalog 走：浏览器换收藏后不必等窗口过期就能发现"该重取"
             extra = {"favSig": _fav_sig(box_ids), "favCount": len(box_ids)}
+        if is_tpdb and truncated:
+            # 留个痕：这个源有查询单元撞到行数/页数上限（只取到最新那部分）
+            extra = dict(extra or {})
+            extra["truncated"] = True
         out = _ingest(host, scenes, mode=mode, window=window, spill=spill, sweep=True,
                       scope=scope, extra=extra)
-        results.append({"host": host, "scope": scope, "ok": True, "since": since,
-                        "batches": batches, "rows": len(scenes), "rev": out["rev"],
-                        "written": out["written"], "skipped": out["skipped"],
-                        "dropped": out["dropped"], "pruned": out["pruned"],
-                        "oversized": out["oversized"],
-                        "totalRows": sum(c.get("rows") or 0 for c in out["chunks"])})
+        row = {"host": host, "scope": scope, "ok": True, "since": since,
+               "batches": batches, "rows": len(scenes), "rev": out["rev"],
+               "written": out["written"], "skipped": out["skipped"],
+               "dropped": out["dropped"], "pruned": out["pruned"],
+               "oversized": out["oversized"],
+               "totalRows": sum(c.get("rows") or 0 for c in out["chunks"])}
+        if is_tpdb:
+            # REST 专有：解析不到整数 id 的 uuid（站点级记录/已删/合并）与翻页触顶
+            row["via"] = "rest"
+            row["skippedIds"] = skipped_ids
+            row["truncated"] = truncated
+        results.append(row)
 
     if not results and not skipped_boxes:
         emit_error(_t(zh, "没有找到可用的 stash-box（检查 设置 → 元数据提供者 与 API Key）",

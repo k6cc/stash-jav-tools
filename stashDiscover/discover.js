@@ -433,8 +433,13 @@
   }
 
   // 收藏(❤)工作室（§4.6）→ [{localId, name, image, stashId}]（仅当前源有关联的）
+  // 2026-12-12：memo 必须按 endpoint 分桶。以前只存一份，切源后复用旧源那份，
+  // 收藏 id 全对不上 → 分组名回退成场景里的子站点名（TPDB 实测：ManyVids 显示
+  // 成 "Manyvids: lalunalewd"），localId/image 也一起丢。
   function loadFavoriteStudios(endpoint) {
-    if (_memo.studios) return _memo.studios;
+    var memoKey = String(endpoint || "").toLowerCase();
+    _memo.studios = _memo.studios || {};
+    if (_memo.studios[memoKey]) return _memo.studios[memoKey];
     var p = SSD.callGQL(
       "query{findStudios(studio_filter:{favorite:true},filter:{per_page:-1}){studios{id name image_path stash_ids{endpoint stash_id}}}}"
     ).then(function (data) {
@@ -454,8 +459,8 @@
       });
       return out;
     });
-    _memo.studios = p;
-    p.catch(function () { if (_memo.studios === p) _memo.studios = null; });
+    _memo.studios[memoKey] = p;
+    p.catch(function () { if (_memo.studios[memoKey] === p) delete _memo.studios[memoKey]; });
     return p;
   }
 
@@ -1802,6 +1807,23 @@
   // 窗口口径（2026-12-11 §6#7）：窗口**变大**（或还没有镜像）必须走 full ——
   // incr 只从水位往前退一天，30→90 天那段历史永远不会被补上；窗口变小走 incr，
   // py 的 `_ingest` 会按新窗口把越界的块裁掉。
+  // TPDB（2026-12-12 §13）：py 现在也能走它家 REST 取数，所以先让服务端取；
+  // 服务端说不可用（没 key / 鉴权失败 / 网络挂）才回落到「前端 REST 取 + sync_put」。
+  function frontendPutTpdb(base, days) {
+    return loadLinkedPerformers(base.source.endpoint).then(function (linked) {
+      var box = { name: base.source.name, endpoint: base.source.endpoint,
+                  apiKey: base.source.apiKey, host: base.source.host };
+      var ids = (linked || []).map(function (p) { return p.stashId; })
+        .filter(function (id) { return !!id; });
+      var t0 = Date.now();
+      return fetchNewScenesForPerformers(box, ids, base.since, null, null).then(function (scenes) {
+        if (scenes == null) throw failOf(base.source.host, t0, batchNote(t0));
+        return SSD.runPluginOp({ mode: "sync_put", host: base.source.host, syncMode: "full",
+                                 windowDays: days, scenes: scenes });
+      });
+    });
+  }
+
   function ensureServerScenes(base) {
     var host = base.source.host;
     var days = syncWindowDays();
@@ -1810,28 +1832,24 @@
       var catDays = cat ? Number(cat.windowDays) : 0;
       return (!cat || !catDays || days > catDays) ? "full" : "incr";
     }, function () { return "full"; });
-    if (isTpdbHost(host)) {
-      return loadLinkedPerformers(base.source.endpoint).then(function (linked) {
-        var box = { name: base.source.name, endpoint: base.source.endpoint,
-                    apiKey: base.source.apiKey, host: host };
-        var ids = (linked || []).map(function (p) { return p.stashId; })
-          .filter(function (id) { return !!id; });
-        var t0 = Date.now();
-        return fetchNewScenesForPerformers(box, ids, base.since, null, null).then(function (scenes) {
-          if (scenes == null) throw failOf(host, t0, batchNote(t0));
-          return SSD.runPluginOp({ mode: "sync_put", host: host, syncMode: "full",
-                                   windowDays: days, scenes: scenes });
-        });
-      });
-    }
+    var tpdb = isTpdbHost(host);
     return modeP.then(function (mode) {
       return SSD.runPluginOp({ mode: "sync_fetch", host: host, syncMode: mode, windowDays: days });
     })
       .then(function (r) {
         var src = (r && r.sources && r.sources[0]) || null;
-        if (!src) return r;                       // 该源不在本轮（未配置/无链接演员）
-        if (!src.ok) throw failOf(host, Date.now(), String(src.error || ""));
+        if (!src) {
+          // 该源不在本轮（未配置 / 无链接演员）；TPDB 另有前端取数兜底
+          return tpdb ? frontendPutTpdb(base, days) : r;
+        }
+        if (!src.ok) {
+          if (tpdb) return frontendPutTpdb(base, days);
+          throw failOf(host, Date.now(), String(src.error || ""));
+        }
         return r;
+      }, function (e) {
+        if (tpdb) return frontendPutTpdb(base, days);
+        throw e;
       });
   }
 
@@ -2325,7 +2343,8 @@
           });
         });
       }
-      if (isTpdbHost(host)) return legacy();
+      // TPDB 也走服务端镜像（2026-12-12 §13：py 侧已改成 REST 取数）；
+      // 镜像不可用/取数失败时 ensureStudioMirror 会报 usable=false，下面回落老路径。
       return loadFavoriteStudios(base.source.endpoint).then(function (studios) {
         if (!studios.length) return legacy();
         return ensureStudioMirror(base, studios, !!opts.force).then(function (st) {

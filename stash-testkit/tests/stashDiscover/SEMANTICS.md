@@ -380,27 +380,17 @@ Jackett 版本不输出，所以老的 `tracker` 字段恒为空串 —— 前�
 - 页头骨架期不再清空：`— scenes · — performers · DS <源名>` 一直保留，避免「还在查」与「全挂」共用空白。
 - 演员/工作室 tab 扫描：`SCAN_BUDGET_MS = 45000`（2026-12-10 由 55s 收紧） 在**发下一页之前**判断，在飞那页让它跑完（最坏 ≈45s+15s）；
   触顶置 `scanOverBudget` → 视图态 `slow`（warn 面板 + 列表行提示「已等 Ns」），已取到的保留，可重试续取。
-  页数上限见下节「分页口径」：tab 保持 50，发现页已压到 20。
+  50 页上限不动：180 天窗口几秒返回，高产/不限窗口约 1000 条十几页。
 - ⚠️ **45s / 15s 只是 tab 口径，不要外推到发现页**：`SCAN_BUDGET_MS` 与 `BOX_PAGE_TIMEOUT_MS` 都在 `stashDiscover.js`，
   只被 tab 的 `fetchBoxPage → callBoxSceneList(…, BOX_PAGE_TIMEOUT_MS)` 用到。发现页（`discover.js`）自带一套：
   `BOX_TIMEOUT = 20000`、`BOX_TIMEOUT_HEAVY = 35000`（`callBoxSceneList` 显式传 timeout）、`BOX_PAGE_SIZE` 分页、
-  `BOX_MAX_PAGES = 20`（2026-12-11 由 50 收紧，见下节）。改其中一边的口径时先确认命中的是哪一套。
+  `BOX_MAX_PAGES = 50`，本轮一个数都没动。改其中一边的口径时先确认命中的是哪一套。
 - 源列表 `_dp.boxes` 归**配置面**（2026-12-10 定）：只有 `ensureSourceList()`（渲染时按需补，最多 2 次、间隔 800ms，调用方只有
   `syncSourceSelect`）与 `refreshAll()`（点刷新时按当前配置重读并重置计数）写它，都直接读 `getStashBoxes()`。取数结果不再回吐源列表
   （`buildResult` 的 `boxes` 字段与两处 `_dp.boxes = r.boxes` 已删）——latest 一挂不该让下拉没有 option，也不该让旧快照盖掉新列表。
 - 两个源下拉的回显都走 `resolveSource`（prefs → `preferredBox` → `boxes[0]`），回答「下一轮查哪个源」；「这轮数据出自哪个源」由页头 chip
   用 `d.source` 回答。切源一律 `ensureData(keys, true)`：force 换 seq，旧源在飞那一轮回来即被丢弃（不带 force 时会因
   `_dp.loading` 提前 return，旧轮照 seq 落地，下拉被弹回旧源而 prefs 已是新源——2026-12-10 实测复现）。
-
-## 分页口径（2026-12-11 实测，权威表见 `docs/dev/stashdiscover/spec.md` §4 / §12.7）
-
-- 三个数别混：`PERFORMER_BATCH` = **演员数/批**（100，TPDB 400）；`BOX_PAGE_SIZE` / `STUDIO_PAGE_SIZE` = **场景数/页**（均 1000）；`BOX_MAX_PAGES` = 发现页翻页硬上限（**20**，tab 是 `TAB_MAX_PAGES=50`）。
-- 「1000 条每批」是错的说法；100 是演员、1000 是场景。
-- GQL 源认 1000/页（stashdb `count=986` 一页回 986、javstash 回满 1000）；TPDB `per_page` 50/100 均 **422**，硬上限 25。
-- 成本在单响应体积：986 条带全字段 = **3.06 MB / 3.2s**（仅 count 1.4s）；慢网下可能逼近 35s 超时。
-- 工作室管线一次查**全部收藏工作室**，`count` 是它们的和：20 个 / 365 天 = 2783 条、30 个 = 3685 条 → 必须 1000/页，否则超 20 页被截断。
-- 详细实测数字、页数上限分工、演员批为何不放大的三条理由，都在 `spec.md` §4.0 / §4.0.1 / §12.7。
-
 
 ## 各视图的「已拥有」口径（2026-11-06 定）
 

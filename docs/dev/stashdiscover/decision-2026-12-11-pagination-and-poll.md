@@ -1,6 +1,6 @@
 # 分页口径与角标轮询 · 讨论定稿（2026-12-11）
 
-> 状态：**已施工（2026-12-11，未发版）**，施工清单见 `fix-checklist-2026-12-11-pagination-and-poll.md`。
+> 状态：**已发版 v2.9.36（2026-12-11）**，施工清单见 `fix-checklist-2026-12-11-pagination-and-poll.md`。
 > 涉及：`discover.js`（发现页管线）、`stashDiscover.js`（角标轮询 / 全局限速器）。
 > 口径落点：数值口径以本文为准，稳定后并入 `spec.md` §4 / §12.8。
 

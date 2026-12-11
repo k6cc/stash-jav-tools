@@ -22,7 +22,7 @@
   window.__ssdLoaded = true;
 
   var PLUGIN_ID = "stashDiscover";
-  var PLUGIN_VERSION = "2.9.35";
+  var PLUGIN_VERSION = "2.9.36";
   // DOM event fired after a discover-page scene is saved to the library;
   // discover.js listens and drops the card from its results
   var SCENE_SAVED_EVENT = "ssd:scene-saved";
@@ -841,7 +841,7 @@
   var TPDB_RE = /theporndb\.net/i;
   // 批量取片整体翻页上限：6 页 × 每页条数 = 单批上限。
   // 批量后请求数与演员数无关（一次查询覆盖全部），所以上限不是按人算的；
-  // 30 天窗口实测 100 演员一批 80 条 / 4 页到底，留 2 页给高产批（2026-12-09）。
+  // 30 天窗口实测（当时按 100 位一批测）80 条 / 4 页到底，留 2 页给高产批（2026-12-09）。
   var TPDB_MAX_PAGES_BATCH = 6;
   // 批量翻页的时间预算：4 页实测 4.3s，10s 够 6 页落在常态耗时内。
   // 超预算即停，按截断处理（有提示）。等源站恢复的重试等待不计入这个预算

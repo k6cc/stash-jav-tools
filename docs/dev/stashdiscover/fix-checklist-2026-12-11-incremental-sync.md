@@ -106,11 +106,21 @@
 
 ## 3. 前端：`discover.js` 改造
 
-- 数据入口改为 `SSD.sync.ensure()`，删掉自算水位、自写整份 payload 的路径
+- 数据入口改为 `readSyncScenes()`（镜像优先，冷启动才触发取数），删掉自算水位、自写整份 payload 的路径
 - 删「增量模式」开关（UI 项 + prefs 键 + yml 默认值都不留）
-- 保留唯一入口：设置页「重建本源缓存」→ `sync_full`
-- 去掉 `CACHE_DETAILS_CHARS` 截断；卡片仍是 2 行截断（CSS 层，不动数据）
+- 保留唯一入口：`SSD.dp.syncRebuild()`（= 清镜像 + `sync_fetch full` + 重拼）；设置页按钮接在它上面
+- 去掉 `CACHE_DETAILS_CHARS` 截断（常量已删除）；卡片仍是 2 行截断（CSS 层，不动数据）
 - 统计 / 未读口径不动（`statItems` 与 `notifyPreviewScenes` 保持原样）
+
+**落地口径（2026-12-11，已改 `discover.js`）**
+
+- `refreshDiscover` 不再调 `fetchNewScenesForPerformers`：改成 `ensureServerScenes()`（GraphQL 源 → py `sync_fetch incr`；TPDB → 前端 REST 取完 `sync_put full`）→ `readSyncScenes()` 拼装
+- `getDiscoverData` 先读镜像出图（毫秒级），后台 `bgRefresh` 再补增量；10 分钟内的重复刷新由 `syncFreshEnough()` 掐掉，避免每次进页都打源站
+- **性别偏好改位置**：原先是在查询输入里摘演员（省请求），取数挪到 py 后只能渲染前过滤 —— `hydrateSyncScenes()` 里「全片演员都不在允许档位就整条不收」，未知性别照留
+- 刷新按钮（`refreshAll`）除了清旧缓存，也 `sync.clearHost()`；「初始化插件」额外 `sync.clearAll()`
+- 注入链路：`injectDiscoverScript()` 里先插 `sync.js` 再插 `discover.js`（sync 依赖 `window.SSD`，必须先于 discover）
+- 调试入口：`SSD.dp.syncInfo()`（块数/行数/占用）、`SSD.dp.syncRebuild()`（重建镜像）
+- **未验**：真浏览器里的首屏表现（冷启动触发 `sync_fetch`、热启动直读镜像、性别偏好过滤、TPDB 走 `sync_put`）——需要打开发现页看控制台
 
 ---
 

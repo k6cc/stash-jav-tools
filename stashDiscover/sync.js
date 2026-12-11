@@ -335,10 +335,17 @@
     });
   }
 
+  // 上次同步（pull 完成）的本地时间戳：调用方用它判断"要不要再去源站补一轮增量"
+  function lastSync(host) {
+    return idbGet(ST_META, metaKey(host)).then(function (m) { return (m && m.at) || 0; });
+  }
+
   // ── 对外 ────────────────────────────────────────────────────────────────
+  // 对外：refresh = 对指纹（必要时取块）+ 拼装。
+  // 即使这一轮没有任何块变化（reused）也要拼一份出来 —— 调用方拿它直接渲染，
+  // 拼装是纯本机操作，比让调用方自己判断"要不要读"简单。
   function refresh(host, opts) {
     return pull(host, opts).then(function (info) {
-      if (info.reused) return { info: info, data: null };
       return assemble(host).then(function (data) { return { info: info, data: data }; });
     }).then(function (out) {
       return enforceCap().then(function () { return out; });
@@ -380,6 +387,7 @@
     pull: pull,
     assemble: assemble,
     refresh: refresh,
+    lastSync: lastSync,
     stats: stats,
     clearHost: clearHost,
     clearAll: clearAll,

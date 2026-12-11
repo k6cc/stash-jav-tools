@@ -922,7 +922,6 @@
   // 3 张：卡片封面 + TPDB 的竖版/外站兜底（它的首图常是外链、更容易 403）。
   // 第 4 张起没有任何读取点 —— 弹窗 detail 一到就整份换掉，存了也是白存。
   var CACHE_IMAGES_PER_SCENE = 3;
-  var CACHE_DETAILS_CHARS = 400;    // 卡片描述是 2 行截断，400 字足够且可被搜索
   // 单份缓存 payload 的字符预算（IDB 路径）。口径是「单源 8000 条」（2026-12-10）：
   // 实测单条 newScenes：javstash 1,364 / TPDB 1,414 / stashdb 866 字符；trending 最肥的
   // TPDB 1,653。按最肥的 1,653 × 8000 ≈ 13.2M 定 14M —— 任何家族装 8000 条都不撞预算。
@@ -1012,7 +1011,9 @@
       id: sc.id, title: sc.title, code: sc.code,
       release_date: sc.release_date, production_date: sc.production_date,
       duration: sc.duration, director: sc.director,
-      details: sc.details ? String(sc.details).slice(0, CACHE_DETAILS_CHARS) : sc.details,
+      // 2026-12-11：details 存完整（取消 400 字截断）。弹窗没有二次取数，
+      // 截断后缓存命中的简介永远是半截；体积代价已被分块镜像 + gzip 吃掉。
+      details: sc.details ? String(sc.details) : sc.details,
       studio: sc.studio ? { id: sc.studio.id, name: sc.studio.name } : sc.studio,
       performers: perf, tags: tags, images: imgs,
       // 站点名一并留着：弹窗的链接标签优先用它（「DMM」），丢了就只能退回域名，
@@ -1702,24 +1703,15 @@
       var wantG = null;
       try { if (SSD.dpGenderFilter) wantG = SSD.dpGenderFilter(); } catch (_) {}
       if (!opts.force) {
-        return cacheReadAsync(host, "newScenes", base.since, wantG).then(function (fresh) {
-          if (fresh) {
-            return loadLinkedOwned(host, base.source.endpoint).then(function (lo) {
-              return buildResult(base, { scenes: fresh.scenes, totalSeen: fresh.totalSeen, fetchedAt: fresh.fetchedAt, linked: lo.linked, ownedKeys: lo.ownedKeys }, "fresh");
-            });
-          }
-          // SWR：陈旧缓存立刻出，后台静默刷新（不等待）。刷新结果挂在 res.refresh
-          // 上由编排层回填界面 —— 只在后台写缓存的话，当前页要重进才更新。
-          return cacheReadStaleAsync(host, "newScenes", wantG).then(function (stale) {
-            if (stale) {
-              return loadLinkedOwned(host, base.source.endpoint).then(function (lo) {
-                var res = buildResult(base, { scenes: stale.scenes, totalSeen: stale.totalSeen, fetchedAt: stale.fetchedAt, linked: lo.linked, ownedKeys: lo.ownedKeys }, "stale");
-                // 不传 opts：后台刷新不该占限流队头，也不该驱动批量进度文案
-                res.refresh = bgRefresh(function () { return refreshDiscover(base, {}); });
-                return res;
-              });
-            }
-            return refreshDiscover(base, opts);
+        // 镜像即权威：先出块拼出来的那份（本机读，毫秒级），后台再去补增量。
+        // 旧路径（cacheReadAsync + SWR）对最新页不再使用，保留函数供热门/工作室族沿用。
+        return readSyncScenes(base, wantG).then(function (r) {
+          return loadLinkedOwned(host, base.source.endpoint).then(function (lo) {
+            var res = buildResult(base, { scenes: r.scenes, fetchedAt: Date.now(),
+                                          linked: lo.linked, ownedKeys: lo.ownedKeys }, "fresh");
+            // 不传 opts：后台刷新不占限流队头，也不驱动批量进度文案
+            res.refresh = bgRefresh(function () { return refreshDiscover(base, {}); });
+            return res;
           });
         });
       }
@@ -1757,44 +1749,123 @@
     };
   }
 
+  // ── 增量镜像（2026-12-11）────────────────────────────────────────────────
+  // 最新页的数据来源换成「服务端分块 + 本端镜像」：py 的 sync_fetch 按 ISO 周把
+  // 场景分块落盘，sync.js 只拉变化块。清浏览器缓存后也不必整窗拉源站。
+  // TPDB 例外：queryScenes 恒 null、date 只收 String，取数仍走前端 REST，
+  // 取完交给 py 的 sync_put 分块（同一套落盘，前端只多一个交接动作）。
+  var SYNC_REFRESH_MS = 10 * 60 * 1000;
+
+  function syncWindowDays() {
+    try { var d = dpRecentDays(); if (d > 0) return d; } catch (_) {}
+    return 30;
+  }
+
+  function isTpdbHost(host) { return String(host || "").indexOf("theporndb") >= 0; }
+
+  // 让服务端把这一轮增量取回来（没有镜像时的首跑也走这里）
+  function ensureServerScenes(base) {
+    var host = base.source.host;
+    var days = syncWindowDays();
+    if (isTpdbHost(host)) {
+      return loadLinkedPerformers(base.source.endpoint).then(function (linked) {
+        var box = { name: base.source.name, endpoint: base.source.endpoint,
+                    apiKey: base.source.apiKey, host: host };
+        var ids = (linked || []).map(function (p) { return p.stashId; })
+          .filter(function (id) { return !!id; });
+        var t0 = Date.now();
+        return fetchNewScenesForPerformers(box, ids, base.since, null, null).then(function (scenes) {
+          if (scenes == null) throw failOf(host, t0, batchNote(t0));
+          return SSD.runPluginOp({ mode: "sync_put", host: host, syncMode: "full",
+                                   windowDays: days, scenes: scenes });
+        });
+      });
+    }
+    return SSD.runPluginOp({ mode: "sync_fetch", host: host, syncMode: "incr", windowDays: days })
+      .then(function (r) {
+        var src = (r && r.sources && r.sources[0]) || null;
+        if (!src) return r;                       // 该源不在本轮（未配置/无链接演员）
+        if (!src.ok) throw failOf(host, Date.now(), String(src.error || ""));
+        return r;
+      });
+  }
+
+  // 块里的 performers 是 id 列表、tags 是全局词典下标：交给 hydrateCacheEntry 还原，
+  // 上层（卡片/弹窗/筛选）就不用知道镜像长什么样。
+  function hydrateSyncScenes(data, allowedG) {
+    if (!data || !data.scenes) return [];
+    var e = hydrateCacheEntry({ fmt: CACHE_FMT, scenes: data.scenes,
+                                perfIndex: data.perfIndex, tagDict: data.tagDict });
+    if (!e) return [];
+    var list = e.scenes || [];
+    // 性别偏好原先是在查询输入里摘演员（省请求）；改成镜像后取数不在前端，
+    // 这里补一道等价过滤：全片的演员都不在允许档位就整条不收。
+    if (allowedG && allowedG.length) {
+      list = list.filter(function (sc) {
+        var ps = sc.performers || [];
+        if (!ps.length) return true;
+        return ps.some(function (p) {
+          var g = String((p.performer && p.performer.gender) || "").toUpperCase();
+          return !g || allowedG.indexOf(g) >= 0;
+        });
+      });
+    }
+    return list;
+  }
+
+  function readSyncScenes(base, allowedG, force) {
+    var host = base.source.host;
+    // 服务端还没有这个源（首跑/换了源/被清过）时 pull 会抛，当作 cold 处理
+    return SSD.sync.refresh(host, { force: !!force }).catch(function () {
+      return { info: {}, data: null };
+    }).then(function (out) {
+      if (out.data && out.data.scenes.length) {
+        return { scenes: hydrateSyncScenes(out.data, allowedG), info: out.info, cold: false };
+      }
+      return ensureServerScenes(base)
+        .then(function () { return SSD.sync.refresh(host, { force: true }); })
+        .then(function (out2) {
+          return { scenes: hydrateSyncScenes(out2.data, allowedG), info: out2.info, cold: true };
+        });
+    });
+  }
+
+  function syncFreshEnough(host) {
+    return SSD.sync.lastSync(host).then(function (at) {
+      return !!at && (Date.now() - at) < SYNC_REFRESH_MS;
+    });
+  }
+
   function refreshDiscover(base, opts) {
     var host = base.source.host;
-    var box = { name: base.source.name, endpoint: base.source.endpoint, apiKey: base.source.apiKey, host: host };
-    // 先取库内演员（分批查询的输入依赖它），再并行取 owned keys + box 场景
+    // 先取库内演员（分批查询的输入依赖它），再并行取 owned keys + 镜像场景
     return loadLinkedPerformers(base.source.endpoint).then(function (linked) {
-      var ids = linked.map(function (p) { return p.stashId; });
-      // 性别偏好（2026-11-28，用户要求「不符的演员不查询、不进发现页」）：直接把
-      // 这些演员从查询输入里摘掉，省掉整批请求。未知性别照查 —— 他的片里可能有
-      // 符合偏好的其他演员，跳过会连那些一起漏掉。
-      // usedGenders 要跟着这份结果一起落盘：这份缓存只覆盖这几档，放宽偏好时不能复用。
+      // 性别偏好：镜像取数不在前端，改用渲染前过滤（见 hydrateSyncScenes）
       var usedGenders = null;
       try {
         if (SSD.dpGenderFilter) {
           var allowedG = SSD.dpGenderFilter();
           if (allowedG && allowedG.length) usedGenders = allowedG;
-          ids = linked.filter(function (p) {
-            var g = String(p.gender || "").toUpperCase();
-            return !g || allowedG.indexOf(g) >= 0;
-          }).map(function (p) { return p.stashId; });
-        }
-      } catch (_) {}
-      // 忽略演员（§6.1 主生效点）：直接从查询输入里摘掉 —— 真不查、省流量。
-      // 缓存路径由 filterPipeline 的「库内演员全部被忽略才跳过」兜底（§6.2）
-      try {
-        if (SSD.dpIgnore) {
-          var ig = SSD.dpIgnore.performers();
-          var ep = String(base.source.endpoint).toLowerCase() + ":";
-          ids = ids.filter(function (id) { return !ig[ep + String(id).toLowerCase()]; });
         }
       } catch (_) {}
       var t0 = Date.now();
-      return Promise.all([loadOwnedKeys(), fetchNewScenesForPerformers(box, ids, base.since, opts && opts.onProgress, opts && opts.prio)]).then(function (r) {
+      var gated = (opts && opts.force) ? Promise.resolve(false) : syncFreshEnough(host);
+      return Promise.all([
+        loadOwnedKeys(),
+        gated.then(function (fresh) {
+          if (fresh) return readSyncScenes(base, usedGenders).then(function (r) { return r.scenes; });
+          return ensureServerScenes(base).then(function () { return readSyncScenes(base, usedGenders); })
+            .then(function (r) { return r.scenes; });
+        }),
+      ]).then(function (r) {
         var ownedKeys = r[0], scenes = r[1];
         if (scenes == null) throw failOf(host, t0, batchNote(t0));
-        cacheWrite(host, "newScenes", base.since, scenes, usedGenders);
+        // 场景换了，共演头像整份作废（与旧写入路径同一口径）
+        coAvatarInvalidate(host);
         cacheWriteLinked(host, linked);
         cacheWriteOwned(host, ownedKeys);
-        return buildResult(base, { sinceIsoDate: base.since, fetchedAt: Date.now(), scenes: scenes, linked: linked, ownedKeys: ownedKeys }, "network");
+        return buildResult(base, { sinceIsoDate: base.since, fetchedAt: Date.now(),
+                                   scenes: scenes, linked: linked, ownedKeys: ownedKeys }, "network");
       });
     });
   }
@@ -2272,7 +2343,10 @@
     return resolveBase().then(function (base) {
       // 等清完再返回：IDB 删除是异步的，提前放行会让紧接着的 force 拉取又把
       // 刚写完的新缓存盖上（或读到还没删掉的旧条目）
-      return cacheInvalidate(base.source.host).then(function () {
+      var clearMirror = (SSD.sync && SSD.sync.clearHost)
+        ? SSD.sync.clearHost(base.source.host).catch(function () { return false; })
+        : Promise.resolve(false);
+      return Promise.all([cacheInvalidate(base.source.host), clearMirror]).then(function () {
         invalidateLocalMemos();
         // 图片失败负缓存也要清：网络波动时的失败记录会让重建的卡片直接跳过封面，
         // 只清数据缓存的话刷新后封面照样空着（用户 2026-10-31）
@@ -2293,6 +2367,18 @@
     sweepOrphanCaches: sweepOrphanCaches,
     prefs: dpPrefs,
     openLocalPerformer: openLocalPerformer,
+    // 增量镜像的两个手操入口（控制台可调，设置页「重建本源缓存」也走这里）
+    syncInfo: function () { return (SSD.sync && SSD.sync.stats) ? SSD.sync.stats() : Promise.resolve(null); },
+    syncRebuild: function () {
+      return resolveBase().then(function (base) {
+        var host = base.source.host;
+        var clear = (SSD.sync && SSD.sync.clearHost) ? SSD.sync.clearHost(host) : Promise.resolve(false);
+        return clear.then(function () {
+          return SSD.runPluginOp({ mode: "sync_fetch", host: host, syncMode: "full",
+                                   windowDays: syncWindowDays() });
+        }).then(function () { return readSyncScenes(base, null, true); });
+      });
+    },
   };
 
   // 加入库事件 → 本地 memo 失效（缓存里场景仍含已拥有项，但 filterPipeline
@@ -3654,7 +3740,11 @@
         return false;
       }
       clearDiscoverStorage();
-      return wipeDiscoverIdb().then(function () {
+      // 增量镜像也要一起清：只清旧缓存的话，reload 后镜像还在，等于没初始化。
+      // 服务端那份（plugin-data）由「初始化」重置 meta 时不动，需要时用设置页的重建入口。
+      var wipeSync = (SSD.sync && SSD.sync.clearAll) ? SSD.sync.clearAll().catch(function () { return false; })
+                                                     : Promise.resolve(false);
+      return wipeSync.then(function () { return wipeDiscoverIdb(); }).then(function () {
         try { window.location.reload(); } catch (_) {}
         return true;
       });

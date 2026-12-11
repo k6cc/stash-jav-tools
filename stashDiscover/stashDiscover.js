@@ -14527,10 +14527,25 @@
   // ui.assets root mapping at /plugin/{id}/assets/discover.js with the
   // correct JS MIME type (tagMerge/oStats precedent).
   var _discoverInjected = false;
+  var _syncInjected = false;
+
+  // 同步层（sync.js）是 discover.js 的依赖：块镜像/指纹比对都在那边，必须先加载。
+  // 两个文件都走 assets 路由、都带时间戳参数，避开启发式缓存。
+  function injectSyncScript() {
+    if (_syncInjected) return;
+    _syncInjected = true;
+    var s = document.createElement("script");
+    s.src = appUrl("/plugin/" + PLUGIN_ID + "/assets/sync.js?t=" + Date.now());
+    s.onerror = function () {
+      console.warn("[SSD] sync.js failed to load — 发现页会退回旧的整窗取数路径");
+    };
+    document.head.appendChild(s);
+  }
 
   function injectDiscoverScript(force) {
     if (_discoverInjected && !force) return;
     _discoverInjected = true;
+    injectSyncScript();
     var s = document.createElement("script");
     // assets 端点不带缓存头（/javascript、/css 端点是 no-cache+ETag，每次刷新
     // 都会 revalidate），无版本参数的 URL 会被浏览器启发式缓存——插件更新后

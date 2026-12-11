@@ -26,13 +26,44 @@
 
 ## 3. Stash 的安装 / 更新口径（决定用户怎么用）
 
-用户口径（2026-12-11）：
+这一节不是推测：2026-12-11 核对了 Stash 源码（master `8777c0b`，2026-12-06），并在测试站 v0.32.0 上用 GraphQL 实测。
 
-- **只有从索引文件安装的插件**才比较版本、才有「检查更新」
-- 从 zip **手动安装**的一律当**新插件**使用，不与索引比版本 —— 所以 rc 装上去既不会被提示降级，也不会被索引里的正式版覆盖
-- 只检查**键位（插件 id）冲突**：同 id 已存在时再装本地包会报冲突，必须先删掉/卸载原来那份
+### 认账靠 `manifest` 文件
 
-推论：rc 装得进去，但之后这台实例就脱离了自动更新链，必须手动维护，直到换回索引版。
+从索引安装时，Stash 在 `plugins/<该源的本地目录>/<插件id>/manifest`（无扩展名）写一份安装快照：
+
+```
+id: tagMerge
+version: 2.7.6
+date: "2026-10-27 10:24:00"
+source_repository: https://k6cc.github.io/stash-plugins/plugins/main/index.yml
+files: [README.md, tagMerge.css, tagMerge.js, tagMerge.yml, tag_merge_map.json]
+```
+
+扫描已安装包时**只认有这份文件的目录**，没有就整个跳过（`pkg/pkg/store.go:54-59`）。所以判断标准不是"从哪装的"，而是"目录里有没有 manifest"。
+
+### 三条判定规则
+
+- **查哪个源**：只查 manifest 里 `source_repository` 记的那一条，不是设置页里的源列表（`pkg/pkg/manager.go:98-114`、`pkg/pkg/pkg.go:157-165`）。键是 `(插件 id, 源 URL)`，URL 差一个字就失配。
+- **比什么**：比**日期**，`Upgradable` 的实现是 `remote.date > local.date`；版本号只用于显示（`pkg/pkg/pkg.go:62-64`，UI 侧 `PackageManager.tsx:98-103`）。
+- **插件加载读不读它**：不读。`pkg/plugin` 里零处引用 manifest，所以没有 manifest 的插件照样加载、照常出现在 `plugins{}` 里，只是不进「已安装包」列表。
+
+### 由此得出的实操结论
+
+1. **rc 完全游离在包管理之外**：rc 包里没有 manifest，既不比版本也不比日期；装上去不会被索引版覆盖，也不会被提示降级。
+2. **zip 覆盖不能当升级手段**：manifest 是安装那一刻的快照，手工覆盖文件不会更新它。测试站就有现成反例 —— `DiceR` 的 manifest 写 1.0.0、实际跑 v2.1，`InsightsI18n` 的 manifest 是 2.17.0-1、实际是 2.17.2-1。包管理页会因此显示旧版本，甚至一直挂着「可更新」。
+3. **用户报「点了更新没反应」时**，先打开该插件目录里的 `manifest`：`source_repository` 与设置里那条源逐字对得上吗？两边 `date` 谁更新？这两个问题能覆盖绝大多数情况。
+4. 只检查**键位（插件 id）冲突**：同 id 已存在时再装本地包会报冲突，必须先删掉/卸载原来那份。
+
+### 实测记录（测试站 v0.32.0 `9e9ad972`，已配 15 个源、含本仓库源）
+
+```
+query{ installedPackages(type: Plugin){ package_id version date sourceURL source_package{ version date } } plugins{ id version } }
+```
+
+- `installedPackages` 返回 37 条，**`stashDiscover` 不在其中**；同样缺席的还有 `ImageMetaSync`、`JavShotsAuto`、`LockdownI18n`、`oStatsI18n`、`TasksToolkitI18n` —— 全是脚本装、无 manifest 的那批。
+- 同一次查询里 `plugins{}` 有 `stashDiscover v2.9.36`，证实受影响的只有包管理那条线，插件照常加载。
+- 现成的「有更新」样本，升级判定与两侧 date 大小完全对应：`stash-curator` 0.60.0(12/2) → 0.66.0(12/9)、`refract` 1.25.4(12/3) → 1.26.0(12/8)、`Flexoki` 1.14.3(12/4) → 1.14.5(12/9)、`sceneTranslate` 2.9.5(11/11) → 2.9.6(12/7)。
 
 ## 4. 用户安装 rc（发布说明必写这三条）
 
@@ -78,5 +109,6 @@
 
 ## 10. 未验证 / 边界
 
-- 「索引安装才比版本、本地安装当新插件、只查 id 冲突」来自用户口述，**未在配置了插件源的实例上实测**（测试站没有插件源）。真要确认，在装了正式版的实例上装 rc 后点一次「检查更新」看行为
+- §3 的机制已核对源码 + 实测，但**没有从索引装一次、再用 UI 装 rc 走完整流程**：id 冲突时前端给什么文案、装完后插件页怎么展示，这两点靠的是数据推断而非眼见
+- 结论对应 Stash master `8777c0b`（2026-12-06）。升级判定换成版本号比较、或 manifest 结构变化时，本文件要重核
 - 同一 id 两份目录并存时的加载优先级由 Stash 决定，`stash-testkit/deploy_plugin.py` 只会报警。发布说明里一律要求"先删再加"，别指望覆盖

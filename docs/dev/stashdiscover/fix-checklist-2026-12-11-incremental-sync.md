@@ -14,15 +14,29 @@
 2. **状态同步不要新造 op log**。现有 `meta_patch`（已读，带 rev 与 cut）、`meta_merge`（忽略，add/del）、`meta_peek_rev`（只读文件头取版本）已经是增量合并语义。复用它们，别引入第三套同步语义。
 3. **details 存完整后**，`CACHE_DETAILS_CHARS` 的 400 字截断要取消，否则「服务端完整、前端 400 字」又是一处对不上。
 4. **命名**：我们自己的块清单叫 `catalog.json`，**不要叫 `manifest` / `index`** —— Stash 里这两个词已有主人：`plugins/<源目录>/<插件id>/manifest`（无扩展名、YAML、装包快照，Stash 写）与插件源的 `index.yml`（版本索引）。同名一混，排查时会把 Stash 的文件当成我们的。hash 只写进 `catalog.json`，与 Stash 的 manifest 无关。
+5. **取数归属（2026-12-11 定）**：分块落盘只认一个入口 `sync_put`，谁来取数不影响落盘。
+   - GraphQL 源（stashdb / javastash）：**py 自己取**（不受浏览器 CORS、不受页面 45s 预算约束；清浏览器缓存后不必整窗拉源站）。
+   - TPDB：`queryScenes` 恒 null，必须切 REST + 431 折半 + 本地筛日期，这段现成的容错留在前端，取完仍走 `sync_put`。
+   - 早期方案里「py 把前端整套管线重写一遍」不成立：重写的只是「按日期窗口拉一轮场景」这一件薄事，筛选/排序/是否上屏仍在前端。
 
 ---
 
-## 1. py 侧：重建取数管线（工作量最大，先做这件）
+## 1. py 侧
+
+### 1.0 落盘层（本轮已完成，`sync_put` / `chunk_get` 已实测）
+
+实测脚本 `stash-testkit/test_sync_chunks.py`（合成数据，23 条断言全过）：分块键、行数、full 替换、incr 跳过、只写变化块、catalog、取块、details 完整、演员 id 字典、标签下标、图片 3 张、missing、窗口外清理。
+
+- 目录：`plugin-data/stashDiscover/sync/<hostsafe>/`（按源分目录，多源不打架），`config_dir()` 找不到时退回插件上级目录，与 `meta_path()` 同口径
+- `chunk-<key>.json`：`{key,fm,rows,hash,minDate,maxDate,perfIndex,tagDict,scenes[]}`
+- `catalog.json`：`{fm,host,windowDays,spillDays,generatedAt,rev,chunks:[{key,hash,rows,bytes,minDate,maxDate}]}`
+- 写入一律 tmp + fsync + `os.replace`（沿用 `meta_save`）
+- `sync_put` 参数：`host / syncMode(full|incr) / windowDays / scenes[]`，返回 `{rev,written,skipped,dropped,pruned,oversized,chunks}`
 
 ### 1.1 与前端口径逐条对齐（凭印象写必错）
 
 - 关注演员 / 工作室的取数范围：对齐 `discover.js` 的 `loadLinkedPerformers` 与工作室管线
-- 过滤链四项：已拥有（code / stash_id 匹配）、已忽略、code 去重、每人上限
+- 过滤链四项：已拥有（code / stash_id 匹配）、已忽略、code 去重、每人上限（**py 取数只做窗口内的原始取回，这四项留在前端**）
 - 分批：`200` id/批；并发 `batchConcurrency(total)`（>20 批降为 2，否则 3）
 - 分页：`per_page 500`、`page 1..20`、count 制终止、源偷降 `per_page` 时的硬上限
 - 超时：普通 20s / heavy 35s，**失败不重试**
@@ -30,30 +44,29 @@
 
 ### 1.2 落盘
 
-- `plugin-data/stashDiscover/chunk-<ISO周>.json`：`{key,minDate,maxDate,rows,hash,perfIndex,tagDict,scenes[]}`
+- 见 §1.0（已完成），此处只保留最终文件形状，不再重复。
 - slim 结构与前端一致（演员字典 + 标签词典 + **完整 details** + 最多 3 张图）
-- `catalog.json`：`{ver,fmt,windowDays,spillDays,sourceHost,generatedAt,chunks:[{key,hash,rows,bytes,minDate,maxDate}]}`
-- 写入一律 tmp + fsync + replace（沿用 `meta_save` 的做法，防半截文件）
 
 ### 1.3 分块
 
 - ISO 周（周一 00:00 起）；窗口 30 天 + 7 天余量 = 保留 37 天，约 6 块
 - **预告单独一块**（`release_date > 今天`），每次整块重取（未来日期会变）
-- `hash` = 对 `scenes` 的规范化 JSON（键序固定、无多余空白）取 sha256 前 16 位
-- 单块目标 ≤2MB 原始；某周超过就按 3 天切一刀（切法写进 key，别改全局规则）
+- `hash` = 对 `{scenes,perfIndex,tagDict}` 规范化 JSON（键序固定、无多余空白）取 sha256 前 16 位
+- 单块目标 ≤2MB 原始；某周超过就按 3 天切一刀（切法写进 key，别改全局规则）。目前超限只记进 `oversized` 返回，**切分未实现**
 
 ### 1.4 增量
 
 - 起点 = 各块 `maxDate` 的最大值，且必须 ≤ 今天（**预告绝不进水位**）
 - 只重算变化块的 hash 与文件；未变块**不重写**（mtime 不变，便于排查）
+- `incr` 合并时字典只追加（`perfIndex` 补 id、`tagDict` 补名），**下标不重排**，否则老块里所有 `tags` 会错位
 
 ### 1.5 任务接口（`runPluginOperation` 的 `mode`）
 
-| mode | args | 行为 |
-|---|---|---|
-| `sync_incr` | — | 只取水位之后，写回变化块 + catalog |
-| `sync_full` | — | 整窗重取，重建全部块 |
-| `chunk_get` | `keys?` | 不带 keys 只回 catalog；带 keys 回这些块的完整内容 |
+| mode | args | 行为 | 状态 |
+|---|---|---|---|
+| `sync_put` | `host / syncMode(full\|incr) / windowDays / scenes[]` | 收取数结果，分块 + 算 hash + 写 catalog | 已实现 |
+| `chunk_get` | `host / keys?` | 不带 keys 只回 catalog；带 keys 回这些块 | 已实现 |
+| `sync_fetch` | `host / since / windowDays` | py 直连 stash-box 取数（GraphQL 源）后自行 `sync_put` | 待实现 |
 
 失败：不写 catalog、保留旧文件，走 `emit_error`。
 

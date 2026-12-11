@@ -25,6 +25,8 @@ import os
 import re
 import time
 import base64
+import hashlib
+import datetime
 import unicodedata
 import urllib.request
 import urllib.parse
@@ -1938,6 +1940,334 @@ def do_test(stash, zh=True):
     emit_result({"mode": "test", "ok": all(i["ok"] for i in items), "items": items})
 
 
+# ─── 增量同步：服务端权威 + 分块（2026-12-11）────────────────────────────
+# 落盘结构：plugin-data/stashDiscover/sync/<host>/chunk-<ISO周>.json + catalog.json
+# 分块键 = 绝对边界（ISO 周），未来日期单独一块 —— 相对桶/自然月会让老块每周变形。
+# 目录清单叫 catalog：manifest / index 在 Stash 里各有主人（装包快照、插件源索引）。
+SYNC_SUBDIR = "sync"
+SYNC_FMT = 1
+SYNC_SPILL_DAYS = 7            # 窗口外的余量，避免边缘反复重建
+SYNC_WINDOW_DEFAULT = 30
+SYNC_PREVIEW_KEY = "preview"   # 未来日期（预告）单独成块
+SYNC_IMAGES_PER_SCENE = 3
+SYNC_CHUNK_MAX_BYTES = 2 * 1024 * 1024
+
+
+def sync_dir(host):
+    base = config_dir() or os.path.dirname(_PLUGIN_DIR)
+    safe = re.sub(r"[^a-z0-9.\-]", "_", str(host or "unknown").lower()) or "unknown"
+    d = os.path.join(base, "plugin-data", PLUGIN_ID, SYNC_SUBDIR, safe)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _write_atomic(path, text):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _iso_week_key(date_str):
+    try:
+        d = datetime.date.fromisoformat(str(date_str)[:10])
+    except (TypeError, ValueError):
+        return None
+    y, w, _ = d.isocalendar()
+    return "%04d-W%02d" % (y, w)
+
+
+def _chunk_key(date_str):
+    day = str(date_str or "")[:10]
+    if day and day > datetime.date.today().isoformat():
+        return SYNC_PREVIEW_KEY
+    return _iso_week_key(day) or "0000-W00"
+
+
+def _slim_scene(sc, perf_index, tag_dict, tag_idx):
+    """与前端 slimSceneForCache 同口径，差别只有 details 存完整。"""
+    perf = []
+    for p in sc.get("performers") or []:
+        pf = (p or {}).get("performer") or {}
+        pid = str(pf.get("id") or "")
+        if not pid:
+            continue
+        if pid not in perf_index:
+            rec = {"n": pf.get("name") or ""}
+            if pf.get("gender"):
+                rec["g"] = pf["gender"]
+            perf_index[pid] = rec
+        perf.append(pid)
+    tags = []
+    for t in sc.get("tags") or []:
+        nm = (t or {}).get("name")
+        if not nm:
+            continue
+        idx = tag_idx.get(nm)
+        if idx is None:
+            idx = len(tag_dict)
+            tag_dict.append(nm)
+            tag_idx[nm] = idx
+        tags.append(idx)
+    imgs = [{"url": im.get("url")}
+            for im in (sc.get("images") or [])[:SYNC_IMAGES_PER_SCENE] if (im or {}).get("url")]
+    urls = []
+    for u in sc.get("urls") or []:
+        item = {"url": (u or {}).get("url")}
+        site = ((u or {}).get("site") or {}).get("name")
+        if site:
+            item["sn"] = site
+        urls.append(item)
+    studio = sc.get("studio")
+    if isinstance(studio, dict):
+        studio = {"id": studio.get("id"), "name": studio.get("name")}
+    return {
+        "id": sc.get("id"),
+        "title": sc.get("title"),
+        "code": sc.get("code"),
+        "release_date": sc.get("release_date"),
+        "production_date": sc.get("production_date"),
+        "duration": sc.get("duration"),
+        "director": sc.get("director"),
+        "details": sc.get("details"),
+        "studio": studio,
+        "performers": perf,
+        "tags": tags,
+        "images": imgs,
+        "urls": urls,
+    }
+
+
+def _canonical(obj):
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _chunk_hash(scenes, perf_index, tag_dict):
+    body = {"scenes": scenes, "perfIndex": perf_index, "tagDict": tag_dict}
+    return hashlib.sha256(_canonical(body).encode("utf-8")).hexdigest()[:16]
+
+
+def _sort_scenes(scenes):
+    # 日期倒序、同日期按 id：前端滑窗与"命中上一轮第 N 条"都靠这个顺序
+    return sorted(scenes, key=lambda s: (str(s.get("release_date") or ""), str(s.get("id") or "")),
+                  reverse=True)
+
+
+def _build_chunk(key, raw_scenes):
+    perf_index, tag_dict, tag_idx = {}, [], {}
+    slim = [_slim_scene(sc, perf_index, tag_dict, tag_idx) for sc in raw_scenes]
+    slim = _sort_scenes(slim)
+    dates = [s["release_date"] for s in slim if s.get("release_date")]
+    payload = {
+        "key": key,
+        "fm": SYNC_FMT,
+        "rows": len(slim),
+        "hash": _chunk_hash(slim, perf_index, tag_dict),
+        "minDate": min(dates) if dates else "",
+        "maxDate": max(dates) if dates else "",
+        "perfIndex": perf_index,
+        "tagDict": tag_dict,
+        "scenes": slim,
+    }
+    return payload, _canonical(payload)
+
+
+def _chunk_meta(payload, text):
+    return {
+        "key": payload["key"],
+        "hash": payload["hash"],
+        "rows": payload["rows"],
+        "bytes": len(text.encode("utf-8")),
+        "minDate": payload["minDate"],
+        "maxDate": payload["maxDate"],
+    }
+
+
+def _chunk_path(d, key):
+    return os.path.join(d, "chunk-%s.json" % key)
+
+
+def _catalog_path(d):
+    return os.path.join(d, "catalog.json")
+
+
+def _load_catalog(d):
+    try:
+        with open(_catalog_path(d), "r", encoding="utf-8") as f:
+            cat = json.load(f)
+        if isinstance(cat, dict) and cat.get("fm") == SYNC_FMT:
+            return cat
+    except (OSError, ValueError):
+        pass
+    return {"fm": SYNC_FMT, "rev": 0, "chunks": []}
+
+
+def _read_chunk(d, key):
+    try:
+        with open(_chunk_path(d, key), "r", encoding="utf-8") as f:
+            ch = json.load(f)
+        return ch if isinstance(ch, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _arg_raw(stash, key, default=None):
+    v = stash.get_arg_raw(key, default)
+    if isinstance(v, dict) and "str" in v:
+        return v["str"]
+    return v
+
+
+def _merge_chunk(d, key, raw_scenes):
+    """增量：把新场景并进已有块，只扩字典不重排（下标必须稳定）。"""
+    old = _read_chunk(d, key) or {}
+    perf_index = dict(old.get("perfIndex") or {})
+    tag_dict = list(old.get("tagDict") or [])
+    tag_idx = {nm: i for i, nm in enumerate(tag_dict)}
+    by_id = {str(s.get("id")): s for s in (old.get("scenes") or [])}
+    for sc in raw_scenes:
+        slim = _slim_scene(sc, perf_index, tag_dict, tag_idx)
+        by_id[str(slim.get("id"))] = slim
+    slim = _sort_scenes(list(by_id.values()))
+    dates = [s["release_date"] for s in slim if s.get("release_date")]
+    payload = {
+        "key": key,
+        "fm": SYNC_FMT,
+        "rows": len(slim),
+        "hash": _chunk_hash(slim, perf_index, tag_dict),
+        "minDate": min(dates) if dates else "",
+        "maxDate": max(dates) if dates else "",
+        "perfIndex": perf_index,
+        "tagDict": tag_dict,
+        "scenes": slim,
+    }
+    return payload, old.get("hash") or ""
+
+
+def do_sync_put(stash, zh=True):
+    host = str(_arg_raw(stash, "host", "") or "").strip()
+    if not host:
+        emit_error(_t(zh, "缺少 host，无法确定落到哪个库的目录",
+                      "Missing host: cannot decide which library directory to write"))
+        return
+    mode = str(_arg_raw(stash, "syncMode", "full") or "full").strip().lower()
+    try:
+        window = int(_arg_raw(stash, "windowDays", SYNC_WINDOW_DEFAULT) or SYNC_WINDOW_DEFAULT)
+    except (TypeError, ValueError):
+        window = SYNC_WINDOW_DEFAULT
+    window = max(1, min(window, 3650))
+    scenes = _arg_raw(stash, "scenes", []) or []
+    if not isinstance(scenes, list):
+        emit_error(_t(zh, "scenes 需要是数组", "scenes must be a list"))
+        return
+
+    d = sync_dir(host)
+    cat = _load_catalog(d)
+    old_meta = {m.get("key"): m for m in (cat.get("chunks") or []) if m.get("key")}
+
+    groups = {}
+    for sc in scenes:
+        groups.setdefault(_chunk_key((sc or {}).get("release_date")), []).append(sc)
+
+    written, new_meta, skipped, oversized = [], {}, [], []
+    for key, group in groups.items():
+        old_hash = ""
+        if mode == "incr" and key in old_meta:
+            payload, old_hash = _merge_chunk(d, key, group)
+        else:
+            payload, _ = _build_chunk(key, group)
+        text = _canonical(payload)
+        if payload["hash"] == old_hash:
+            skipped.append(key)          # 没变就不重写，mtime 可作排查依据
+            continue
+        if len(text.encode("utf-8")) > SYNC_CHUNK_MAX_BYTES:
+            oversized.append(key)        # 超 2MB 的块留给 §1.3 的 3 天切分
+        _write_atomic(_chunk_path(d, key), text)
+        written.append(key)
+        new_meta[key] = _chunk_meta(payload, text)
+
+    # full 的语义是"这一次就是该窗口的全貌"：没出现在本轮的块属于源站已删，整块下线
+    dropped = []
+    if mode != "incr":
+        for key in list(old_meta):
+            if key in groups:
+                continue
+            dropped.append(key)
+            try:
+                os.remove(_chunk_path(d, key))
+            except OSError:
+                pass
+
+    # 窗口外（窗口 + 余量）的块整块丢掉，文件一起删
+    cutoff = (datetime.date.today() - datetime.timedelta(days=window + SYNC_SPILL_DAYS)).isoformat()
+    metas = dict(old_meta)
+    metas.update(new_meta)
+    kept, pruned = [], []
+    for key, m in metas.items():
+        if key in dropped:
+            continue
+        if key != SYNC_PREVIEW_KEY and (m.get("maxDate") or "") and m["maxDate"] < cutoff:
+            pruned.append(key)
+            try:
+                os.remove(_chunk_path(d, key))
+            except OSError:
+                pass
+            continue
+        kept.append(m)
+    kept.sort(key=lambda m: (m.get("key") == SYNC_PREVIEW_KEY, str(m.get("key") or "")))
+
+    cat = {
+        "fm": SYNC_FMT,
+        "host": host,
+        "windowDays": window,
+        "spillDays": SYNC_SPILL_DAYS,
+        "generatedAt": int(time.time()),
+        "rev": int(cat.get("rev") or 0) + 1,
+        "chunks": kept,
+    }
+    _write_atomic(_catalog_path(d), _canonical(cat))
+    log_info("sync_put %s %s: %d scenes → %d chunks (written %d, skipped %d, pruned %d)"
+             % (host, mode, len(scenes), len(kept), len(written), len(skipped), len(pruned)))
+    emit_result({
+        "mode": "sync_put",
+        "host": host,
+        "syncMode": mode,
+        "rev": cat["rev"],
+        "written": written,
+        "skipped": skipped,
+        "dropped": dropped,
+        "pruned": pruned,
+        "oversized": oversized,
+        "chunks": kept,
+    })
+
+
+def do_chunk_get(stash, zh=True):
+    host = str(_arg_raw(stash, "host", "") or "").strip()
+    if not host:
+        emit_error(_t(zh, "缺少 host", "Missing host"))
+        return
+    d = sync_dir(host)
+    cat = _load_catalog(d)
+    keys = _arg_raw(stash, "keys", None)
+    if not keys:
+        emit_result({"mode": "chunk_get", "host": host, "catalog": cat})
+        return
+    if isinstance(keys, str):
+        keys = [keys]
+    chunks, missing = {}, []
+    for k in keys:
+        ch = _read_chunk(d, str(k))
+        if ch:
+            chunks[str(k)] = ch
+        else:
+            missing.append(str(k))
+    emit_result({"mode": "chunk_get", "host": host, "rev": cat.get("rev"),
+                 "chunks": chunks, "missing": missing})
+
+
 def main():
     try:
         if len(sys.argv) > 1:
@@ -1996,6 +2326,10 @@ def main():
             do_meta_merge(stash, zh)
         elif mode == "meta_reset":
             do_meta_reset(stash, zh)
+        elif mode == "sync_put":
+            do_sync_put(stash, zh)
+        elif mode == "chunk_get":
+            do_chunk_get(stash, zh)
         else:
             emit_error(f"Unknown mode: {mode or '(empty)'}")
 

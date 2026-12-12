@@ -7938,6 +7938,9 @@
       if (v < 0) v = 0;
       if (v > 3650) v = 3650;
       inp.value = String(v);
+      // 写 value 会把选区收成一点（原来全选的 30 变成光标停在末尾），
+      // 这里补一次全选：焦点和选区都留在数字上，接着打字就是整段替换（实测 2026-12-12）
+      try { inp.focus(); inp.select(); } catch (_) {}
       syncFar();
     }
     var stepCol = el("div", "ssd-dp-numstep");
@@ -7950,7 +7953,9 @@
       b.type = "button";
       b.tabIndex = -1;                    // 焦点留在输入框里，Enter/Esc 才照常生效
       b.setAttribute("aria-label", tc(d[1] > 0 ? "加一天" : "减一天", d[1] > 0 ? "Increase by one day" : "Decrease by one day"));
-      b.addEventListener("mousedown", function (e) { e.preventDefault(); });  // 别抢走输入框的焦点/选区
+      // mousedown 拦一下：不拦的话按下箭头会把焦点从输入框挪到按钮上（Enter 就去点
+      // 箭头了）。选区另有 step() 里的 select() 负责 —— 光靠这条挡不住选区塌掉。
+      b.addEventListener("mousedown", function (e) { e.preventDefault(); });
       b.addEventListener("click", function () { step(d[1]); });
       stepCol.appendChild(b);
     });

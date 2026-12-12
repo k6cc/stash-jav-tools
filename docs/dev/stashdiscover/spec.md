@@ -500,9 +500,11 @@ plugin-data/stashDiscover/sync/<host>/catalog.json + chunk-*.json   ← 服务�
 | 增量语义 | **以周为单位重建** | 周内任何一块变了就整周重算，不做块内合并 |
 | 权威方 | 服务端 | 客户端 IDB 只镜像；清浏览器缓存后按 catalog 逐块回填，**不发源站查询** |
 | 清浏览器 | 必然整窗拉一次 | 从 py 的落盘读，不走源站；这是可接受的代价 |
-| 源站故障 | 回读镜像标 `fromCache:"stale"`，**不清缓存** | 离线（`navigator.onLine === false`）一律不发 `chunk_get` / `sync_fetch` |
-| 主刷新 | **只补新增** | `sync_fetch:incr`，不再 `clearHost`；全量重建只在设置页「重建本源镜像」 |
-| 初始化插件 | **meta + 镜像一起删** | 「重建本源镜像」不动 meta、只按当前窗口 `full` 重建镜像；「初始化插件」删五份 meta 与整棵 `sync/`，重载停设置页、不发源站查询（2026-12-12） |
+| 源站故障 | 回读镜像标 `fromCache:"stale"`，**不清缓存** | 离线（`navigator.onLine === false`）一律不发 `chunk_get` / `sync_fetch`；服务端不可达（`onLine` 仍为 true）时**打开页面**也走本机镜像兜底，标 `stale`（2026-12-12） |
+| 主刷新 | **只补新增** | `sync_fetch:incr`，不清本机块；数据是本机镜像兜底来的算失败，页头写「连不上服务端 · 本机镜像」（悬停看完整说明），不写「无新增」 |
+| 重建本源镜像 | **服务端整份重建 → 本机整份重拉** | 先 `sync_fetch:full`（演员 + 工作室），成功后才 `readSyncScenes:{full}`；任一步失败本机块一块不动（不再 clearHost） |
+| 初始化插件 | **meta + 镜像一起删** | 「重建本源镜像」不动 meta；「初始化插件」删五份 meta 与整棵 `sync/`，重载停设置页、不发源站查询（2026-12-12） |
+| 前端资源 | **按版本号缓存** | `assets/*.js?v=<plugin version>`；assets 端点只回 `Last-Modified`，同版本走 304 复核，换版本整份失效（时间戳参数会把 595KB 每次重下） |
 | 工作室口径 | 按**工作室**为维度，每库最近 **400** 条 | 不是把库内演员的该工作室场景并到一处；被截断时 catalog 记 `truncated`，详情页尾显示「已达上限 400」 |
 | TPDB | 走 REST 落盘（`api.theporndb.net`） | TPDB 无 GQL；前端 TPDB 订阅走「服务端优先」 |
 

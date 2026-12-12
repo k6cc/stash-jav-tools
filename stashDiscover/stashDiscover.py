@@ -24,6 +24,7 @@ import json
 import os
 import re
 import time
+import shutil
 import base64
 import hashlib
 import datetime
@@ -698,11 +699,17 @@ def do_meta_merge(stash, zh=True):
 
 
 def do_meta_reset(stash, zh=True):
-    """初始化插件：删掉全部共享 meta 文件。
+    """初始化插件：删掉全部共享 meta 文件，以及服务端那份镜像。
 
     直接删文件而不是写空对象：reload 后各端的 bootstrap 只有在「服务器为空」
     时才会上传本机镜像；留下 rev 递增的空文件反而可能被当成有效数据。
     yml 配置不在 META_NAMES 里，永远不碰。
+
+    镜像（plugin-data/stashDiscover/sync/**：各源的 chunk / catalog / 工作室）也一起删
+    （2026-12-12，用户口径）：初始化要的是「清空所有痕迹」，普通用户不会去翻
+    plugin-data 目录；只清 meta 的话重开最新页还能把旧镜像整份读回来，
+    页头还挂着旧时间，看着像没初始化。「只想要一次强制刷新」的场景走设置页的
+    「重建本源镜像」，那条路不删 meta。
     """
     removed = []
     for name in META_NAMES:
@@ -718,7 +725,23 @@ def do_meta_reset(stash, zh=True):
                           f"共享数据删除失败：{_oserror_reason(e)}",
                           f"Could not remove the shared metadata: {e}"))
             return
-    emit_result({"mode": "meta_reset", "ok": True, "removed": removed})
+    # 镜像目录：整棵 sync/ 删掉（含 studios 维度）。不存在算成功，删不掉要中止 ——
+    # 服务端没清干净就接着清本地，reload 后旧镜像会被灌回来。
+    base = config_dir() or os.path.dirname(_PLUGIN_DIR)
+    mirror = os.path.join(base, "plugin-data", PLUGIN_ID, SYNC_SUBDIR)
+    mirror_removed = False
+    if os.path.isdir(mirror):
+        try:
+            shutil.rmtree(mirror)
+            mirror_removed = True
+        except OSError as e:
+            log_warn(f"meta_reset mirror failed: {e}")
+            emit_error(_t(zh,
+                          f"镜像目录删除失败：{_oserror_reason(e)}",
+                          f"Could not remove the mirror directory: {e}"))
+            return
+    emit_result({"mode": "meta_reset", "ok": True, "removed": removed,
+                 "mirrorRemoved": mirror_removed})
 
 
 # ─── 界面语言 ────────────────────────────────────────────────────────────

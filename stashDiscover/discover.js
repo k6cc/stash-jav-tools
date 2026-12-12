@@ -4023,6 +4023,11 @@
         // SSD: 是插件自己的命名空间（dp / ign / codeDedupe / discoverOn / cfgMigrated）
         if (k.indexOf("SSD:") === 0) localStorage.removeItem(k);
       }
+      // 三个没带 SSD: 前缀的老键（2026-12-12 补）：TPDB uuid→int id 映射、box 端点记忆、
+      // 网格/列表偏好。初始化要清成「初次安装」，这三样也是插件自己的痕迹。
+      ["ssd.tpdb.intIds", "ssd.box.epAlt", "ssdDisplayMode"].forEach(function (kk) {
+        try { localStorage.removeItem(kk); } catch (_) {}
+      });
     } catch (_) {}
     try {
       for (var j = sessionStorage.length - 1; j >= 0; j--) {
@@ -7987,8 +7992,8 @@
     var body = el("div", "ssd-dp-modal-body");
     body.appendChild(el("div", "ssd-dp-igmodaltitle", tc("初始化插件", "Reset plugin")));
     body.appendChild(el("div", "ssd-dp-igmodalmeta", tc(
-      "将清除设置、关注、已读、忽略名单、性别偏好与全部缓存，然后重新加载页面。此操作不可撤销。",
-      "This clears settings, follows, read marks, ignored items, gender preference and every cache, then reloads the page. This cannot be undone.")));
+      "将清除设置、关注、已读、忽略名单、性别偏好，以及本地与服务端的全部镜像缓存。此操作不可撤销。",
+      "This clears settings, follows, read marks, ignored items, gender preference, plus the local and server-side mirrors. This cannot be undone.")));
     var acts = el("div", "ssd-dp-pfactions");
     var yes = el("button", "ssd-dp-btn solid danger", tc("初始化并重载", "Reset and reload"));
     yes.type = "button";

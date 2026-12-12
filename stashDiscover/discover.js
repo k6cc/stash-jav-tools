@@ -7732,8 +7732,8 @@
     var body = el("div", "ssd-dp-modal-body");
     body.appendChild(el("div", "ssd-dp-igmodaltitle", tc("重建本源镜像", "Rebuild mirror")));
     body.appendChild(el("div", "ssd-dp-igmodalmeta", tc(
-      "将清掉本浏览器的镜像，并让服务端回源站整份重取（不是读服务端已有缓存）。平时不需要点：清过浏览器数据或换设备时本来就会把服务端那份整份读回来。网络慢时可能要几十秒。",
-      "This drops this browser's mirror and makes the server refetch everything from the source (not from its own cache). Usually unnecessary: clearing site data or switching devices already pulls the server copy in full. It can take a while on a slow network.")));
+      "将清掉本浏览器的镜像，并让服务端回源站整份重取（不是读服务端已有缓存）。网络慢时可能要几十秒。",
+      "This drops this browser's mirror and makes the server refetch everything from the source (not from its own cache). It can take a while on a slow network.")));
     var acts = el("div", "ssd-dp-pfactions");
     var yes = el("button", "ssd-dp-btn solid danger", tc("重建并刷新", "Rebuild and refresh"));
     yes.type = "button";
@@ -8947,10 +8947,10 @@
     mRow.appendChild(mCtl);
     secG.appendChild(mRow);
     // 副标题（用户 2026-12-12 纠正口径）：清浏览器 / 换设备 ≠ 重建 —— 前者是把服务端
-    // 那份整份读回本地（不发源站查询），后者才是让服务端回源站重取，且只有这里能手动触发。
+    // 那份整份读回本地（不发源站查询），后者（让服务端回源站重取）由弹窗说明，不在这里铺陈。
     secG.appendChild(el("div", "ssd-dp-sethint", tc(
-      "平时只补变化的块。清过浏览器数据或换了设备，是把服务端那份整份读回本地（不查源站）；只有点上面这颗按钮，才会让服务端回源站整份重取。",
-      "Only changed blocks are fetched normally. Clearing site data or switching devices pulls the server copy in full (no source queries); only the button above makes the server refetch everything from the source.")));
+      "平时只补变化的块。清过浏览器数据或换了设备，是把服务端那份整份读回本地（不查源站）。",
+      "Only changed blocks are fetched normally. Clearing site data or switching devices pulls the server copy in full (no source queries).")));
     // 数字后填（stats 要读 IDB，异步）：块数 / 行数 / 占用 / 上次同步
     (function fillMirrorInfo() {
       if (!SSD.dp.syncInfo) { mInfo.textContent = ""; return; }

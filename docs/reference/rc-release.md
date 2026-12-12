@@ -86,7 +86,7 @@
 
 - [ ] yml `version` 与 tag 一致，都带 `-rcN`
 - [ ] 代码内版本位同步（`PLUGIN_VERSION` / banner / docstring）
-- [ ] **插件 `README.md` 不动**（2026-12-12 用户定稿）：note 只保留最新一条、本身带版本号，rc 不必另写测试版说明
+- [ ] **插件 `README.md` 只改顶部 note**（版本号 + 本次改动即可，2026-12-12 用户定稿）；**note 以外的正文一个字不改**
 - [ ] **不要改包内身份**：yml 文件名、`name:`、`PLUGIN_ID`、路由 `/plugins/<id>`、`NAV_ID` 全部保持正式版那套
 - [ ] **两处 README 都不动**；`-RC` 条目也不要手工写进 README
 - [ ] 语法校验（`node --check` / `python -m py_compile`）

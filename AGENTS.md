@@ -54,7 +54,7 @@
 把还没定型的改动快速给部分用户试装时用它。**rc 不走完整发版流程**：不做「发版前先清理」，推送后也不逐项做发后复核（瞄一眼 run 成功即可）；那套只对正式版强制。
 
 - 版本号：正式版号 + `-rcN`（如 `2.10.0-rc4`），tag 同名 `stashDiscover-v2.10.0-rc4`；同一轮里 rc 号递增。
-- **只改两处**：插件 yml 的 `version:`、代码里的版本位（如 `stashDiscover.js` 的 `PLUGIN_VERSION`）。**插件 `README.md` 头部 note 与根 `README.md` 版本表都不动** —— note 只保留最新一条、本身带版本号，rc 不需要另写说明。
+- **必改两处**：插件 yml 的 `version:`、代码里的版本位（如 `stashDiscover.js` 的 `PLUGIN_VERSION`）。**可以改插件 `README.md` 顶部那条 note**（版本号 + 这次改了什么），但 **note 以外的正文一个字都不动**。根 `README.md` 版本表不动（它只反映正式版）。
 - 索引：rc 自动进主安装索引、另起独立条目 `- id: <插件>-RC`（正式版条目一字不动；两处 README 都不动）。**包内身份一个字不改**（yml 文件名、`name:`、`PLUGIN_ID`、路由、`NAV_ID` 全保持正式版那套）——Stash 的插件 id 取 yml 文件名，所以 rc 与正式版同一个 id、共用设置与 `plugin-data`；同 id 只加载一个且正式版字典序在前，故**发行说明首行写死「安装前请先卸载正式版」**。
 - 收敛：发正式版时只升正式版条目，`<插件>-RC` 条目长期保留，后续 rc 覆盖它。
 - 完整口径与检查表：`docs/reference/rc-release.md`。

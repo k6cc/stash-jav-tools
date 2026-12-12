@@ -70,33 +70,21 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Pack zip
-        # rc 构建把「包身份」整体改成 `<插件>-RC`，改四处（yml name / PLUGIN_ID /
-        # 路由 `/plugins/<id>` / 导航 NAV_ID）：漏了 PLUGIN_ID，API 调用与 plugin-data
-        # 目录会指回正式版；漏了路由，两个插件抢同一个页面。改名逻辑在
-        # `.github/scripts/rc_rename.py`（可本地 `--check` 先看命中处数）。
-        # 代价：rc 是**另一个插件**——设置（configuration.plugins["<插件>-RC"]）与
-        # plugin-data/<插件>-RC/ 都是独立一份，不从正式版继承；浏览器 IDB/localStorage
-        # 同源共用（同库同站，可接受，见 docs/reference/rc-release.md §9）。
-        # 正式版原样打包。所有改动都在临时副本里做，不动工作区。
-        env:
-          PRERELEASE: ${{ contains(github.ref_name, '-rc') }}
+        # rc 包**不改任何身份**（2026-12-12 定稿）：Stash 的插件 id 取的是 yml **文件名**
+        # （pkg/plugin/config.go:442-445），不是 `name:` 字段，而设置、plugin-data、
+        # 关注/忽略/镜像全按这个 id 记账。所以 rc 与正式版共用同一个 id `stashDiscover`：
+        # 数据天然共用，切换版本不用迁移。
+        # 代价：同一个 id 只能有一个生效 —— 两目录并存时 Stash 按目录字典序取先到的那个
+        # （`stashDiscover` 排在 `stashDiscover-RC` 前），后加载的只留一行 `plugin ID already
+        # exists` 日志。因此**必须先卸载正式版再装 rc**，发行说明里写死了这句。
+        # rc 的区分只在索引侧：条目 id `<插件>-RC`、版本号带 `-rcN`（插件列表显示
+        # `stashDiscover (2.10.0-rc4)`）。正文与正式版完全一样。
         run: |
           ID="${{ steps.ver.outputs.plugin_id }}"
           VER="${{ steps.ver.outputs.version }}"
-          RC_ID="${ID}-RC"
           EXCLUDES=(-x "auto_state/*" "__pycache__/*" "*.log" "*.pyc" "*.bomtmp" "*.tmp" "*.bak")
-          if [ "$PRERELEASE" = "true" ]; then
-            STAGE="$(mktemp -d)/${RC_ID}"
-            cp -r "$ID" "$STAGE"
-            # 旧名不传：脚本从包内 yml 的 `name:` 读（目录名不一定等于包名），新名必须
-            # 与索引条目 id 一致，所以用 tag 推出来的 ${RC_ID}。
-            python3 .github/scripts/rc_rename.py "$STAGE" --new "$RC_ID"
-            cd "$STAGE"
-            zip "$GITHUB_WORKSPACE/${ID}-v${VER}.zip" * "${EXCLUDES[@]}"
-          else
-            cd "$ID"
-            zip "../${ID}-v${VER}.zip" * "${EXCLUDES[@]}"
-          fi
+          cd "$ID"
+          zip "../${ID}-v${VER}.zip" * "${EXCLUDES[@]}"
 
       - name: Compute metadata
         id: meta
@@ -153,10 +141,10 @@ jobs:
           # awk -v 会解释转义序列（\" → "），先把反斜杠加倍，JSON 的转义才能原样落到 YAML
           DESC_AWK=$(printf '%s' "$DESC" | sed 's/\\/\\\\/g')
           echo "description: $DESC"
-          # -RC 条目固定一句英文：只说明「测试分支」与「收敛后要卸载重装」，
-          # **不复述正式版介绍**，也不从插件 yml 同步（2026-12-12 用户口径）。
+          # -RC 条目固定**一句英文**（用户口径）：测试分支 + 先卸正式版 + 收敛后卸载重装都在这一句里，
+          # 因为包管理器列表只显示这条 description，读不到 release 说明。
           RC_ID="${PLUGIN_ID}-RC"
-          RC_DESC="Test build of the ${PLUGIN_ID} feature branch — not the stable release. Install for testing only: once the stable version ships, uninstall this package and reinstall ${PLUGIN_ID} from the same plugin source."
+          RC_DESC="Test build of the ${PLUGIN_ID} feature branch, not the stable release — uninstall the stable ${PLUGIN_ID} before installing it (both share the same plugin id, so the test build is silently skipped otherwise), and reinstall ${PLUGIN_ID} from the same source to go back."
           echo "rc entry: $RC_ID"
           # 竞争安全：多个 release 并发推送时 push 可能被拒（non-fast-forward），
           # 每次重试前 fetch + reset 到远程最新（已包含其他插件刚推的改动），
@@ -237,7 +225,10 @@ jobs:
           echo "✗ failed to push index after 5 attempts"
           exit 1
 
-      - name: Create GitHub Release
+      - name: Create GitHub Release (rc)
+        # rc：自动生成的变更列表之外再补一段使用说明。github API 会把
+        # generate_release_notes 的结果追加到 body 后面，两者可以共存。
+        if: ${{ contains(github.ref_name, '-rc') }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
@@ -245,5 +236,21 @@ jobs:
           files: ${{ steps.ver.outputs.plugin_id }}-v${{ steps.ver.outputs.version }}.zip
           generate_release_notes: true
           fail_on_unmatched_files: true
-          # rc 打上 Pre-release 标记：Release 页明确标注、不出现在 Latest 里
-          prerelease: ${{ contains(github.ref_name, '-rc') }}
+          prerelease: true
+          body: |
+            **这是功能分支测试版，不是正式版。**
+
+            **安装前请先卸载正式版 `${{ steps.ver.outputs.plugin_id }}`。** 本测试包与正式版使用同一个插件 id，正式版还装着时这个包会被静默跳过（日志里只有一行 `plugin ID already exists`），看着装上了、跑的其实还是旧版。
+
+            两者共用同一套设置与 `plugin-data`（关注 / 忽略 / 偏好 / 镜像），所以切换版本不丢数据：卸载正式版 → 装这个测试包；测试完卸载它 → 再从同一个插件源装回正式版。
+
+      - name: Create GitHub Release (stable)
+        if: ${{ !contains(github.ref_name, '-rc') }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: ${{ steps.ver.outputs.tag }}
+          files: ${{ steps.ver.outputs.plugin_id }}-v${{ steps.ver.outputs.version }}.zip
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          prerelease: false

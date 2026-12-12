@@ -7,7 +7,7 @@
 
 ## 这是什么
 
-stashDiscover —— Stash 插件（`interface: raw`，JS UI + Python 后端）。从已配置的 stash-box（stashdb.org / javstash.org / theporndb.net）找出本地库没有的场景：浏览、加入库、找下载资源（Jackett）、推送下载（qBittorrent / Motrix / Whisparr）；另有演员页与工作室页的「发现」标签、关注新作提醒、忽略管理、多选批量。当前版本 **2.10.0-rc3**（2026-12-12，Pre-release，tag `stashDiscover-v2.10.0-rc3`；最后一个正式版仍是 **2.9.36**）。**rc 进主安装索引，但另起独立条目 `stashDiscover-RC`（打包时把 yml `name` 与代码 `PLUGIN_ID` 一起改名，rc 的 plugin-data 与设置是独立一份），正式版条目与两处 README 始终不动**（口径见 `../../reference/rc-release.md`）。2.10 的主线是「增量模式」：服务端权威镜像 + 浏览器全量镜像，详见 `spec.md` §17。
+stashDiscover —— Stash 插件（`interface: raw`，JS UI + Python 后端）。从已配置的 stash-box（stashdb.org / javstash.org / theporndb.net）找出本地库没有的场景：浏览、加入库、找下载资源（Jackett）、推送下载（qBittorrent / Motrix / Whisparr）；另有演员页与工作室页的「发现」标签、关注新作提醒、忽略管理、多选批量。当前版本 **2.10.0-rc3**（2026-12-12，Pre-release，tag `stashDiscover-v2.10.0-rc3`；最后一个正式版仍是 **2.9.36**）。**rc 进主安装索引、另起独立条目 `stashDiscover-RC`，但包内身份不改**（插件 id 仍取 yml 文件名 `stashDiscover`，设置与 `plugin-data` 与正式版共用同一份，所以**装 rc 前必须先卸正式版**）；正式版条目与两处 README 始终不动（口径见 `../../reference/rc-release.md`）。2.10 的主线是「增量模式」：服务端权威镜像 + 浏览器全量镜像，详见 `spec.md` §17。
 
 **动手前先读 `spec.md`**：发现页 / 发现 tab 的口径、常量与实测数据都合并在那一份（含"发现页只有 20/35 两档超时"这类容易被口传搞混的点）。版本历史见 `changelog.md`。
 
@@ -110,9 +110,9 @@ timeout 110 python stash_dev.py --keep ui /plugins/stashDiscover --settle 6 \
 
 ## 现状 / 遗留
 
-**2.10.0 主线已到 rc3**（2026-12-12）：增量镜像层（§17）、2MB 通用切分、离线闸门、主刷新增量、工作室维度镜像、TPDB REST 落盘、工作室详情「已达上限 400」都已完成并实测。**rc 收敛成正式版 2.10.0 的事还没做**（等发版指令）：合并版本号、根 README 版本表恢复、删掉索引里的 `stashDiscover-RC` 条目。
+**2.10.0 主线已到 rc3**（2026-12-12）：增量镜像层（§17）、2MB 通用切分、离线闸门、主刷新增量、工作室维度镜像、TPDB REST 落盘、工作室详情「已达上限 400」都已完成并实测。**rc 收敛成正式版 2.10.0 的事还没做**（等发版指令）：合并版本号、根 README 版本表恢复、删掉索引里的 `stashDiscover-RC` 条目（数据本来同一份，用户只需卸 rc 装正式版）。
 
-rc 发版口径已定稿：**主索引里另起 `<插件>-RC` 条目，正式版条目一字不动，README 不动，收敛时删掉该条目**。包身份整体改名意味着 rc 是另一个插件（设置与 `plugin-data/stashDiscover-RC` 独立），收敛说明里要写「卸载 RC 再装正式版」。
+rc 发版口径已定稿：**主索引里另起 `<插件>-RC` 条目、包内身份不动**。插件 id 取 yml 文件名，所以 rc 与正式版同 id、共用设置与 `plugin-data`；反过来同一 id 只能有一个生效（正式版目录字典序在前），**必须先卸正式版再装 rc**，发行说明 body 里写死了这句。
 
 **v2.9.0 已发布**（2026-11-27，含 2.8.11 与 2.8.10 那批，以及 issue [#2](https://github.com/k6cc/stash-jav-tools/issues/2) 的 K1/K2/K4/K7 移植）。2.9.0 之后到 2.9.36 的增量已逐版发布（见 `changelog.md` 的版本记录表）。
 

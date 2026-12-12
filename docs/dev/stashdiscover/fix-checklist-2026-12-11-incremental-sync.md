@@ -552,22 +552,22 @@
 
 坑：探针里直接调 `SSD.runPluginOp({mode:"sync_fetch", host:...})` 必须传**短 host**（`theporndb.net`），传完整 endpoint（`https://theporndb.net/graphql`）会被 `host != only` 全过滤，py 报「没有找到可用的 stash-box」。
 
-### 19.2 rc 发版口径：另立索引源（正式版条目不动）
+### 19.2 rc 发版口径：主索引里的 -RC 条目（包内身份不改）
 
 用户纠正：rc 应当**另立条目**，正式版的条目一字不动。原实现是 awk 原地覆盖 `plugins/main/index.yml` 里同 id 的 version/date/path/sha，等于每个 rc 都把正式版顶掉（2.9.36 → rc1 → rc2 → rc3 三次都发生了）。
 
-最终口径（2026-12-12 定稿，第三次也是最后一次改）：**rc 进主安装索引，但另起独立条目 `<插件>-RC`**。
+最终口径（2026-12-12 定稿，第四次也是最后一次改）：**rc 进主安装索引、另起独立条目 `<插件>-RC`，但包内身份一个字不改。**
 
-- 索引：`plugins/main/index.yml` 里 rc 期间多一条 `- id: stashDiscover-RC / name: stashDiscover-RC`，description 固定一句英文（测试分支 + 收敛后卸载重装），不从插件 yml 同步；正式版条目与两处 README 一字不动
-- 打包：`Pack zip` 在临时副本里调 `.github/scripts/rc_rename.py` 把包身份整体换成 `stashDiscover-RC` —— yml `name`、`*.js`/`*.py` 的 `PLUGIN_ID`、`/plugins/<id>` 路由字面量、`NAV_ID`；UI 标签加「RC」后缀。`PLUGIN_ID` 没命中会直接失败退出（那种情况 rc 会以正式版身份运行）
+- 索引：rc 期间 `plugins/main/index.yml` 多一条 `- id: stashDiscover-RC`，description 固定一句英文（测试分支 + **先卸正式版** + 收敛后卸载重装），不从插件 yml 同步；正式版条目与两处 README 一字不动
+- 打包：`Pack zip` 与正式版完全一样，**不再改名**（中途试过的 `.github/scripts/rc_rename.py` 已删）。理由：插件 id 取 yml **文件名**（`pkg/plugin/config.go:442-445`），`name:` 只用于显示，设置 / `plugin-data` / hook / `runPluginOperation` 全按 id 记账；安装器也不读 zip 内 yml（`pkg/pkg/manager.go:304-339`）。所以索引条目 id 可以和插件 id 不同，rc 与正式版**共用同一个 id 与同一份数据**，切换版本不迁移
+- 必须先卸正式版：同 id 两目录并存时 `ReloadPlugins` 跳过后加载的那个（`pkg/plugin/plugins.go:147-151`），且 `stashDiscover/` 字典序在前 → 正式版胜出、rc 静默不生效。发行说明 body 与 `-RC` description 都写死了这句
 - 收敛：正式版 release 升正式版条目 + 用 awk 整块删 `<插件>-RC` + `cat -s` 收空行
 - 校验：`validate_index.py` 对 `-RC` id 跳过 README 漂移检查，其余照常；`sync_readme.py` 同时跳过 `-RC` 条目与带 `-` 的版本
-- 已清理的中间产物：`stash-plugins` 的 `plugins/rc/index.yml` 与 `scripts/rc_index.py`、`validate_index.py` 里的「rc 目录」分支、`validate-index.yml` 的 rc 路径
+- 已清理的中间产物：`stash-plugins` 的 `plugins/rc/index.yml` 与 `scripts/rc_index.py`、`validate_index.py` 里的「rc 目录」分支、`validate-index.yml` 的 rc 路径、本仓库的 `.github/scripts/rc_rename.py`
 
 本地模拟（Python 逐条复刻 workflow 的两段 awk，在临时副本上跑，不碰仓库）：rc 追加 → 26 条、无重复 id、validate OK；再次 upsert → 仍 1 条 `-RC`；正式版升版 + 删 `-RC` → 回 25 条、validate OK、无多余空行；`sync_readme.parse_index` 只看到正式版 `2.9.36`、看不到 `-RC`。
 
-**未实测**：真实 rc 包的端到端（包内 `name`/`PLUGIN_ID` 是否如预期、Stash 是否认作独立插件）—— 第一次跑这条路径时按 `reference/rc-release.md` §8 第 5 条核包内身份，再在测试站装一遍看 `plugins{}` 是否出现两个条目。另外 rc3 的 zip 是旧口径打的（包内 name 仍是 `stashDiscover`），不能拿来补 `-RC` 条目，这条路径只能从下一个 rc 开始验证。
-
+**未实测**：「同 id 两目录只加载一个、正式版胜出」是读源码得出的；rc4 上线后先不卸正式版装一次，看 stderr 那行 `plugin ID already exists`、插件列表版本号不变即可证实（`reference/rc-release.md` §7）。
 ### 19.3 文档口径同步
 
 - `changelog.md` 补 rc1 / rc2 / rc3 / 未发版增量四行

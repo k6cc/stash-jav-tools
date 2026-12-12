@@ -509,5 +509,5 @@ plugin-data/stashDiscover/sync/<host>/catalog.json + chunk-*.json   ← 服务�
 
 **接口**（`runPluginOperation` 的 `mode`）：`sync_fetch`（`incr` / `full`，可带 `scope: studios`）、`chunk_get`、`sync_put`、`meta_*`（原有）。`host` 参数必须传**短域名**（`theporndb.net`），传完整 endpoint 会被 `host != only` 过滤掉。
 
-**rc 与索引**：rc 进主安装索引，但另起独立条目 `stashDiscover-RC`（包身份整体改名：yml `name` + 代码 `PLUGIN_ID`），正式版条目与 README 不动；收敛时正式版 release 删掉该条目。口径见 `docs/reference/rc-release.md`。
+**rc 与索引**：rc 进主安装索引、另起独立条目 `stashDiscover-RC`，但**包内身份不改**（插件 id 仍是 `stashDiscover`，与正式版共用设置与 `plugin-data`，必须先卸正式版再装）；正式版条目与 README 不动；收敛时正式版 release 删掉该条目。口径见 `docs/reference/rc-release.md`。
 

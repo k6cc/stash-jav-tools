@@ -182,6 +182,9 @@
       windowDays: cat.windowDays || 0,
       spillDays: cat.spillDays || 0,
       favSig: cat.favSig || "",
+      // 镜像真实的生成时间（catalog.generatedAt，毫秒）：服务端不可达时首屏改读本机块，
+      // 页头还要能说出「这份镜像是什么时候生成的」（2026-12-12）
+      generatedAt: catAt(cat),
       at: Date.now(),
       chunks: hashes,
     });
@@ -235,8 +238,13 @@
         });
 
         if (!changed.length && !removed.length) {
-          return { host: host, scope: scope, rev: cat.rev, changed: [], removed: [],
-                   bytes: bytes, rows: rows, reused: true, generatedAt: catAt(cat) };
+          // 没有变化也把 catalog 元信息写回：镜像生成时间（generatedAt）要能读到 ——
+          // 服务端不可达时首屏只读本机块，页头还得说出镜像是什么时候生成的；
+          // 只写这一个 1KB 记录，块一个都不动（2026-12-12）
+          return metaPut(h, scope, cat, localHashes).then(function () {
+            return { host: host, scope: scope, rev: cat.rev, changed: [], removed: [],
+                     bytes: bytes, rows: rows, reused: true, generatedAt: catAt(cat) };
+          });
         }
 
         // 丢掉已经不在服务端的块（full 替换后源站删条目、窗口滑出去的块）
@@ -396,21 +404,20 @@
     });
   }
 
-  // 清掉某个源某个口径的镜像（设置页「强制全量」用；下次 pull 会整份重取）
-  function clearHost(host, scope) {
-    var h = nsKey(host, scope);
-    return idbByHost(h).then(function (recs) {
-      return Promise.all(recs.map(function (r) { return idbDelete(ST_CHUNK, r.key); }))
-        .then(function () { return idbDelete(ST_META, metaKey(h)); });
-    }).then(function () { return true; });
-  }
-
-  // 清掉整层（换源、升 fmt 用）
+  // 清掉整层（换源、初始化插件用）
   function clearAll() {
     return Promise.all([
       idbTx(ST_CHUNK, "readwrite", function (os) { return os.clear(); }).catch(function () { return null; }),
       idbTx(ST_META, "readwrite", function (os) { return os.clear(); }).catch(function () { return null; }),
     ]).then(function () { return true; });
+  }
+
+  // 本机 meta 记着上次 pull 时的版本（含镜像生成时间）：服务端不可达、只读本机块渲染时，
+  // 页头要靠它说「这份镜像什么时候生成的」，不能退化成「刚刚更新」（2026-12-12）。
+  function localInfo(h) {
+    return metaGet(nsKey(h)).then(function (m) {
+      return { generatedAt: (m && m.generatedAt) || 0, at: (m && m.at) || 0 };
+    }, function () { return { generatedAt: 0, at: 0 }; });
   }
 
   // 对外只暴露调用方真正在用的成员（2026-12-12 收口）：fmt / pull / lastSync /
@@ -420,7 +427,7 @@
     assemble: assemble,
     refresh: refresh,
     stats: stats,
-    clearHost: clearHost,
     clearAll: clearAll,
+    localInfo: localInfo,
   };
 })();

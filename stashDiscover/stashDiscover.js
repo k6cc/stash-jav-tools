@@ -22,7 +22,7 @@
   window.__ssdLoaded = true;
 
   var PLUGIN_ID = "stashDiscover";
-  var PLUGIN_VERSION = "2.10.1-rc1";
+  var PLUGIN_VERSION = "2.10.1";
   // DOM event fired after a discover-page scene is saved to the library;
   // discover.js listens and drops the card from its results
   var SCENE_SAVED_EVENT = "ssd:scene-saved";
@@ -895,8 +895,8 @@
   // 学到的值只按 TTL 过期（`tpdbPerPage()` 里 6h），没有「立即重探」的入口：
   //   · 源放宽：TTL 到期后自然用回 100
   //   · 源收紧：第一条 100 会 422，`tpdbGetPageRetry` 学到新值并当场重发
-  // 早先有个 `tpdbPerPageReset()` 给刷新按钮调，但它让「每次刷新白打一发 100→422」
-  // （2026-12-11 实测：一次刷新多付 4 个工作室的往返 ≈3.6s），已删。
+  // 别给刷新按钮加「重探」：每次刷新都会白打一发 100→422（实测一次刷新多付
+  // 4 个工作室的往返 ≈3.6s），等 TTL 自然过期即可。
 
   // 从 422 正文取上限：{"message":"The per page field must not be greater than 25"}
   function tpdbPerPageFromError(e) {
@@ -14792,12 +14792,18 @@
   var _syncInjected = false;
 
   // 同步层（sync.js）是 discover.js 的依赖：块镜像/指纹比对都在那边，必须先加载。
-  // 两个文件都走 assets 路由、都带时间戳参数，避开启发式缓存。
+  // 两个文件都走 assets 路由，缓存参数用**版本号**而不是时间戳（2026-12-12 弱网实测）：
+  // 时间戳等于每次打开都重下 595KB（sync.js 19KB + discover.js 576KB），2G/弱 WiFi
+  // 下首屏能被拖到 30s+。assets 端点只回 Last-Modified、没有 Cache-Control，所以
+  // 同版本内浏览器按启发式新鲜度复用、过期后 304 复核；换版本号即整份失效。
+  function assetVer() {
+    return "?v=" + encodeURIComponent(String(PLUGIN_VERSION || "0"));
+  }
   function injectSyncScript() {
     if (_syncInjected) return;
     _syncInjected = true;
     var s = document.createElement("script");
-    s.src = appUrl("/plugin/" + PLUGIN_ID + "/assets/sync.js?t=" + Date.now());
+    s.src = appUrl("/plugin/" + PLUGIN_ID + "/assets/sync.js" + assetVer());
     s.onerror = function () {
       console.warn("[SSD] sync.js failed to load — 发现页会退回旧的整窗取数路径");
     };
@@ -14809,11 +14815,8 @@
     _discoverInjected = true;
     injectSyncScript();
     var s = document.createElement("script");
-    // assets 端点不带缓存头（/javascript、/css 端点是 no-cache+ETag，每次刷新
-    // 都会 revalidate），无版本参数的 URL 会被浏览器启发式缓存——插件更新后
-    // 用户看到的还是旧 discover.js（2026-10-25 实测踩坑）。时间戳参数强制
-    // 每次文档加载都拉新，与 ui.* 文件的 no-cache 语义对齐。
-    s.src = appUrl("/plugin/" + PLUGIN_ID + "/assets/discover.js?t=" + Date.now());
+    // 版本号参数见 assetVer()：同一个版本内复用缓存，插件更新后 URL 变了必然重取。
+    s.src = appUrl("/plugin/" + PLUGIN_ID + "/assets/discover.js" + assetVer());
     s.onerror = function () {
       console.warn("[SSD] discover.js failed to load — check the plugin directory");
     };

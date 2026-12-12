@@ -1749,7 +1749,10 @@
           return loadLinkedOwned(host, base.source.endpoint).then(function (lo) {
             var res = buildResult(base, { scenes: r.scenes, fetchedAt: Date.now(),
                                           mirrorAt: (r.info && r.info.generatedAt) || 0,
-                                          linked: lo.linked, ownedKeys: lo.ownedKeys }, "fresh");
+                                          linked: lo.linked, ownedKeys: lo.ownedKeys },
+                                  // 服务端没连上、本机镜像顶上：状态行要照实说
+                                  // 「显示的是上次缓存」（2026-12-12）
+                                  r.stale ? "stale" : "fresh");
             // 打开页面不查询（用户 2026-12-12）：镜像刚写过就到此为止，只读缓存渲染；
             // 只有 catalog.generatedAt 超过 12 小时（或压根没有）才让 py 回源站补一轮。
             var genAt = (r.info && r.info.generatedAt) || 0;
@@ -1829,6 +1832,20 @@
       if (!data || !data.scenes || !data.scenes.length) return null;
       return hydrateSyncScenes(data, allowedG, since);
     }, function () { return null; });
+  }
+
+  // 服务端不可达时用本机块顶上：拼装 + 带上本机 meta 的镜像生成时间
+  // （页头要显示「这份镜像什么时候生成的」，不能退化成「刚刚更新」）
+  function staleFromMirror(host, allowedG, since) {
+    return readMirrorLocal(host, null, allowedG, since).then(function (scenes) {
+      if (!scenes || !scenes.length) return null;
+      var infoP = (SSD.sync && SSD.sync.localInfo)
+        ? SSD.sync.localInfo(host).catch(function () { return {}; })
+        : Promise.resolve({});
+      return infoP.then(function (info) {
+        return { scenes: scenes, info: info || {}, cold: false, stale: true };
+      });
+    });
   }
 
   // 让服务端把这一轮增量取回来（没有镜像时的首跑也走这里）
@@ -1918,8 +1935,9 @@
     var full = !!(opts && opts.full);
     // 离线：只读本机块，一次请求都不发（用户可能只是翻镜像）
     if (isOffline()) {
-      return readMirrorLocal(host, null, allowedG, base.since).then(function (scenes) {
-        return { scenes: scenes || [], info: {}, cold: !scenes, offline: true };
+      return staleFromMirror(host, allowedG, base.since).then(function (r) {
+        if (r) return { scenes: r.scenes, info: r.info, cold: false, offline: true, stale: true };
+        return { scenes: [], info: {}, cold: true, offline: true, stale: false };
       });
     }
     // 服务端还没有这个源（首跑/换了源/被清过）时 pull 会抛，当作 cold 处理
@@ -1933,14 +1951,17 @@
         .then(function () { return SSD.sync.refresh(host, { full: true }); })
         .then(function (out2) {
           return { scenes: hydrateSyncScenes(out2.data, allowedG, base.since), info: out2.info, cold: true };
+        })
+        .catch(function (e) {
+          // 服务端连不上：有本机镜像就先出镜像（纯本机拼装，不再补发取数）；
+          // 一条都没有才把原错误抛给上层（首屏落错误框 + 重试）
+          return staleFromMirror(host, allowedG, base.since).then(function (r) {
+            if (r) return r;
+            throw e;
+          });
         });
     });
   }
-
-  // 打开页面时「要不要让 py 回源站补一轮」由调用方按 catalog.generatedAt 判好，
-  // 这里只认这个决定（opts.allowSync）或用户主动刷新（opts.force）。
-  // 以前这里再查一次「本机上次 pull 时间」，换浏览器/清缓存后恒为 0，
-  // 会把「有镜像」误判成「该更新了」—— 已退场（2026-12-12）。
 
   // ── 工作室维度镜像（2026-12-12）────────────────────────────────────────────
   // 工作室 tab 的口径是「这个工作室在窗口期内有哪些片」，不是「库内演员的片」的子集：
@@ -2062,6 +2083,8 @@
           }
           if (fresh) return readSyncScenes(base, usedGenders).then(function (r) {
             mirrorAt = (r.info && r.info.generatedAt) || 0;
+            // 服务端连不上、readSyncScenes 用本机镜像顶上时也标 stale
+            if (r.stale) staleFallback = true;
             return r.scenes;
           });
           return ensureServerScenes(base).then(function () {
@@ -2607,7 +2630,7 @@
     } catch (_) {}
     return resolveBase().then(function (base) {
       // 主刷新 = 「现在补一次新增」，不是「重建镜像」（2026-12-12 用户口径）：
-      // 以前这里会 clearHost 把本机块全删，下一次 pull 就得整窗重新下载，
+      // 以前这里会把本机块全删，下一次 pull 就得整窗重新下载，
       // 跟设置页的「重建本源镜像」功能上趋同了，还白付几十 MB 流量。
       // 现在只清 12h 场景缓存（热门/累计热度这类不进镜像的数据集必须重取），
       // 镜像块一块不动：sync_fetch 走 incr，pull 按 catalog 只拉变化的块。
@@ -2633,27 +2656,39 @@
     // 增量镜像的两个手操入口（控制台可调，设置页「重建本源镜像」也走这里）
     syncInfo: function () { return (SSD.sync && SSD.sync.stats) ? SSD.sync.stats() : Promise.resolve(null); },
     syncRebuild: function () {
-      // 离线不做：先清本机镜像再整份重建，断网时清完补不回来（同 doRefresh 的闸）
+      // 离线不做：断网时重建必然失败，别让用户白等（同 doRefresh 的闸）
       if (isOffline()) {
         return Promise.reject(new Error(tc("已离线：无法重建镜像",
                                            "Offline: cannot rebuild the mirror")));
       }
       return resolveBase().then(function (base) {
         var host = base.source.host;
-        var clear = (SSD.sync && SSD.sync.clearHost)
-          ? Promise.all([SSD.sync.clearHost(host), SSD.sync.clearHost(host, "studios")])
-          : Promise.resolve(false);
-        return clear.then(function () {
-          return SSD.runPluginOp({ mode: "sync_fetch", host: host, syncMode: "full",
-                                   windowDays: syncWindowDays() });
-        }).then(function () {
-          // 工作室那份也一起重建：clearHost 连 studios 一起清了，只补 perf 会让
-          // 工作室 tab 下次打开又跑一轮 full（等于重建两遍）；没有收藏工作室时
-          // py 侧回 skipped，不会白跑查询。
-          return SSD.runPluginOp({ mode: "sync_fetch", host: host, scope: "studios",
-                                   syncMode: "full", windowDays: syncWindowDays() })
-            .catch(function () { return null; });
-        }).then(function () { return readSyncScenes(base, null, { full: true }); });
+        var days = syncWindowDays();
+        // 顺序（2026-12-12 弱网实测）：先让服务端整份重建，两步都成功后才按新
+        // catalog 重拉本机块；任一步失败本机镜像一块不动（先清后拉会在失败时把
+        // 镜像清空且补不回来，实测 11 块 → 0）。
+        return SSD.runPluginOp({ mode: "sync_fetch", host: host, syncMode: "full",
+                                 windowDays: days })
+          .then(function (r) {
+            var src = (r && r.sources && r.sources[0]) || null;
+            // 源站这一轮没取成（ok:false）：服务端镜像没变，别动本机那份
+            if (src && src.ok === false) {
+              throw new Error(tc("源站取数失败：" + String(src.error || ""),
+                                 "Source fetch failed: " + String(src.error || "")));
+            }
+            return r;
+          })
+          .then(function () {
+            // 工作室那份也一起重建：没有收藏工作室时 py 侧回 skipped，不会白跑查询
+            return SSD.runPluginOp({ mode: "sync_fetch", host: host, scope: "studios",
+                                     syncMode: "full", windowDays: days })
+              .catch(function () { return null; });
+          })
+          .then(function () {
+            // 服务端已整份重建，本机只需按 catalog 的块哈希整份重拉（full）；
+            // 这里不清本机块 —— 清完到拉回之间是空窗，且 studios 那份会一起被删掉。
+            return readSyncScenes(base, null, { full: true });
+          });
       });
     },
   };
@@ -3085,8 +3120,10 @@
     }).catch(function (e) {
       // 走到这里是提交前的同步异常（metaPatch 自己的失败已经在 submitRead 里处理）
       _readFailed = null;
-      SSD.toast(tc("已读记录没能保存：" + ((e && e.message) || e),
-                   "Read marks were not saved: " + ((e && e.message) || e)),
+      var m = String((e && e.message) || e);
+      SSD.toast(tc("已读记录没能保存：" + (isNetErr(m) ? "连不上服务端" : m),
+                   "Read marks were not saved: " +
+                   (isNetErr(m) ? "server unreachable" : m)),
         { duration: 8000 });
     });
     return _readChain;
@@ -3152,7 +3189,11 @@
       try { localStorage.setItem(READ_KEY, JSON.stringify(_readCache)); } catch (_) {}
       if (_dp.refs.page) { try { render(); } catch (_) {} }
     }).catch(function (e) {
-      SSD.toast(tc("已读记录读取失败：" + ((e && e.message) || e), "Could not read the read marks: " + ((e && e.message) || e)),
+      // 通道连不上时 fetch 只给 "Failed to fetch"，别把原文抛给人看（2026-12-12）
+      var m = String((e && e.message) || e);
+      SSD.toast(tc("已读记录读取失败：" + (isNetErr(m) ? "连不上服务端" : m),
+                   "Could not read the read marks: " +
+                   (isNetErr(m) ? "server unreachable" : m)),
         { duration: 8000 });
     });
   }
@@ -3498,7 +3539,9 @@
     sync();
     return b;
   }
-  function relTime(ts) {
+  // terse = 后面还要接「· +3 / · 无新增」，省掉「更新」两字（窄屏 481–560 一行
+  // 要同时放状态、失败/结果和刷新按钮，用户 2026-12-12：能省则省）。
+  function relTime(ts, terse) {
     if (!ts) return "";
     var s = Math.floor((Date.now() - ts) / 1000);
     // 英文比中文天然长 80px 左右，页头又必须和刷新按钮同一行（481–560px）。
@@ -3506,10 +3549,10 @@
     // 不再重复 "updated"（位置和刷新图标已经说明这是更新时间）。
     if (s < 60) return tc("刚刚更新", "just now");
     var m = Math.floor(s / 60);
-    if (m < 60) return tc(m + " 分钟前更新", m + "m ago");
+    if (m < 60) return tc(m + (terse ? " 分钟前" : " 分钟前更新"), m + "m ago");
     var h = Math.floor(m / 60);
-    if (h < 24) return tc(h + " 小时前更新", h + "h ago");
-    return tc(Math.floor(h / 24) + " 天前更新", Math.floor(h / 24) + "d ago");
+    if (h < 24) return tc(h + (terse ? " 小时前" : " 小时前更新"), h + "h ago");
+    return tc(Math.floor(h / 24) + (terse ? " 天前" : " 天前更新"), Math.floor(h / 24) + "d ago");
   }
   // 关注记录里的 image 是关注当时的绝对地址（Stash GraphQL 的 image_path 会带
   // 当时访问的 host，可能是 127.0.0.1、局域网 IP 或 Tailscale 地址）。换网络后
@@ -4154,18 +4197,21 @@
       return tc("加载中 " + Math.max(0, total - bp) + "/" + total,
         "Loading " + Math.max(0, total - bp) + "/" + total);
     }
-    var base = relTime(Math.max(_dp.displayAt || 0, pollMetaAt()));
+    var at = Math.max(_dp.displayAt || 0, pollMetaAt());
     var note = _dp.refreshNote;
     // 失败类不带 until（常驻到下次成功），结果类 10 秒后自动退回纯时间
     var live = !!note && (!note.until || Date.now() <= note.until);
-    if (!live) return base;
+    if (!live) return relTime(at);
     if (note.fail) {
       // 失败文案保持极短：页头一行不换行，窄屏也别把刷新按钮挤走（用户 2026-12-02）。
-      // 手动刷新失败 = 「刷新失败」；静默刷新失败 = 「2 天前快照 · 更新失败」。
+      // 手动刷新失败 = 「刷新失败」；服务端连不上、数据是本机镜像 = 「连不上服务端 ·
+      // 本机镜像」（完整句进 title，见 syncChrome）；静默失败 = 「2 天前快照 · 更新失败」。
       return note.text;
     }
-    // 还没有元数据时间时别输出「· +3」这种开头空一截的文案
-    return base ? base + " · " + note.text : note.text;
+    // 还没有元数据时间时别输出「· +3」这种开头空一截的文案；有结果要接在后面时
+    // 时间用短写（「4 分钟前」），省下「更新」两个字（用户 2026-12-12）。
+    var shortBase = relTime(at, true);
+    return shortBase ? shortBase + " · " + note.text : note.text;
   }
 
   // 静默刷新失败时「缓存有多旧」：页头只用最短写法（2 天 / 3 小时），越长越挤。
@@ -4531,11 +4577,21 @@
     box: ["请求被源拒绝", "Rejected by the source"],
     unknown: ["未知错误", "Unknown error"],
   };
+  // 浏览器 / 反代层直接连不上服务端时，fetch 只给一句 "Failed to fetch"：
+  // 插件通道（runPluginOperation）的失败没有 ssdKind，落到 unknown 就成了
+  // 「未知错误（Failed to fetch）」（2026-12-12 弱网实测）。统一认成网络层。
+  function isNetErr(msg) {
+    return /failed to fetch|networkerror|load failed|network request failed/i
+      .test(String(msg || ""));
+  }
   function errText(e) {
     if (!e) return tc("未知错误", "Unknown error");
     if (e.ssdKind === "no-box") return tc(
       "未配置 stash-box — 请在 设置 → 元数据提供者 中添加一个实例",
       "No stash-box configured — add one under Settings → Metadata Providers");
+    if (!e.ssdKind && isNetErr(e.message)) return tc(
+      "连不上 Stash 服务端（网络中断、反向代理不可用或被拦截）",
+      "Cannot reach the Stash server (offline, proxy down or blocked)");
     var pair = ERR_KIND_TEXT[e.ssdKind] || ERR_KIND_TEXT.unknown;
     var zh = pair[0], en = pair[1];
     // 明细一律附上：以前只有 "HTTP xxx" 才拼进去，于是 TPDB 在发现页的任何
@@ -9165,7 +9221,13 @@
           ensureData(viewDataKeysWithHeader(_dp.view));
           render();
         }).catch(function (e) {
-          SSD.toast(tc("重建失败：" + ((e && e.message) || e), "Rebuild failed: " + ((e && e.message) || e)),
+          // 失败文案：连不上服务端和「源站取数失败」要分开说，别把 fetch 的
+          // 原始英文（Failed to fetch）直接抛给用户（2026-12-12）
+          var m = String((e && e.message) || e || "");
+          var txt = isNetErr(m)
+            ? tc("连不上 Stash 服务端（网络中断或被拦截）", "Cannot reach the Stash server")
+            : m;
+          SSD.toast(tc("重建失败：" + txt, "Rebuild failed: " + txt),
             { duration: 8000 });
         }).then(function () {
           mBtn.disabled = false;
@@ -10147,8 +10209,7 @@
 
   function doRefresh() {
     if (_dp.refreshing) return;
-    // 离线：刷新会先清本机镜像再重建（refreshAll 里 clearHost），断网时清完补不回来，
-    // 等于把用户手里唯一能看的数据删掉 —— 直接拒绝，卡片留在原地。
+    // 离线：这一轮必然全失败（还会白等 60–75 秒），不如直接拒绝、卡片留在原地
     if (isOffline()) {
       SSD.toast(tc("已离线：暂不刷新，继续显示本机镜像",
                    "Offline: refresh skipped, showing the local mirror"),
@@ -10203,11 +10264,15 @@
         // 判「这一轮这一集拿到新的没有」只看落地时间戳（_dp.dsAt ≥ 本轮开始），
         // 不看 _dp.err：看门狗判超时后、收尾之前，收尾前的重建会把 err 折成降暗并清零，
         // 收尾就数到 failed=0，页头写成「无新增」—— 明明一集都没拉到（2026-12-09 实测）
-        var failed = 0, restore = [];
+        var failed = 0, restore = [], fromMirror = 0;
         keys.forEach(function (k) {
           var landed = (_dp.dsAt[k] || 0) >= _dp.lastRefreshAt;
-          if (landed && !_dp.err[k]) { clearStale(k); return; }
+          // 落地了但数据是「本机镜像兜底」来的（服务端没连上）：不算刷新成功 ——
+          // 否则整轮失败也数成 0，页头就写「无新增」，等于谎报刷新成功
+          var mirrored = !!(landed && _dp.d[k] && _dp.d[k].fromCache === "stale");
+          if (landed && !_dp.err[k] && !mirrored) { clearStale(k); return; }
           failed++;
+          if (mirrored) fromMirror++;
           if (_dp.d[k]) {
             // 保留数据 + 清掉 err，任何后续重绘（搜索/切视图/翻页）都还画旧卡
             markStale(k, false);
@@ -10220,7 +10285,15 @@
         if (restore.length && _dp.view === "overview") refreshModules(restore);
         if (failed) {
           // 异常优先于新增数，且常驻到下一次全部成功（各集成功落地时 clearStale）
-          setRefreshNote({ text: tc("刷新失败", "Refresh failed"), fail: true });
+          var onlyMirror = fromMirror > 0 && fromMirror === failed;
+          // 页头一行要同时放状态和刷新按钮（481–560px），文案只留「连不上服务端 ·
+          // 本机镜像」；完整解释进 title（用户 2026-12-12：窄屏能省则省）。
+          setRefreshNote(onlyMirror ? {
+            fail: true,
+            text: tc("连不上服务端 · 本机镜像", "Server unreachable · local mirror"),
+            tip: tc("刷新失败：连不上 Stash 服务端（网络中断、反向代理不可用或被拦截）· 现在显示的是本机镜像",
+              "Refresh failed: cannot reach the Stash server — showing the local mirror"),
+          } : { fail: true, text: tc("刷新失败", "Refresh failed") });
         } else if (hasOld && !(_dp.refreshNote && _dp.refreshNote.fail)) {
           // 页头已经挂着失败（看门狗判超时）就别降级成「无新增」——
           // 那等于告诉用户这次刷新成功了（2026-12-09 实测：4 条全超时，页头写 no new）
@@ -10561,14 +10634,15 @@
       var rn = _dp.refreshNote;
       refs.updated.classList.toggle("is-fail", !!(rn && rn.fail && !rn.soft));
       refs.updated.classList.toggle("is-soft", !!(rn && rn.fail && rn.soft));
-      // 悬停可核验：一是完整状态文案（481–560 最长组合会被省略），
-      // 二是镜像真正生成的时间（页头相对时间显示的就是它）。
+      // 悬停可核验：一是完整状态文案（页头为窄屏省字，失败那条只留短句，
+      // 真正的解释在 note.tip 里），二是镜像真正生成的时间（页头相对时间显示的就是它）。
       var shownAt = Math.max(_dp.displayAt || 0, pollMetaAt());
       var absTip = shownAt
         ? tc("元数据更新 " + fmtClock(shownAt), "Metadata updated " + fmtClock(shownAt))
         : "";
-      if (st || absTip) {
-        refs.updated.title = absTip ? (st ? st + "\n" + absTip : absTip) : st;
+      var fullTxt = rn && rn.tip && st === rn.text ? rn.tip : st;
+      if (fullTxt || absTip) {
+        refs.updated.title = absTip ? (fullTxt ? fullTxt + "\n" + absTip : absTip) : fullTxt;
       } else {
         refs.updated.removeAttribute("title");
       }

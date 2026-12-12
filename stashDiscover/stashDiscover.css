@@ -2466,13 +2466,15 @@ body .ssd-dp-page .ssd-dp-toolbar[data-stash-filter] {
    与主 tab 图标同一套色相，扫读时「关注/最新/热门」在页面上下能对应起来。
    同样与 --sx-tx1b mixed 一次，深浅主题自动适配，不写死亮度。
    「即将发布」无对应 tab，取唯一剩余的蓝（未来感），与热门橙拉开距离。
-   定义成变量：原图标（svg）和刷新用的转圈图案（::before）共用同一色。 */
-.ssd-dp-sec[data-mod="actors"]     { --ssd-mod-c: color-mix(in srgb, #f472b6 78%, var(--sx-tx1b)); }
-.ssd-dp-sec[data-mod="latest"]     { --ssd-mod-c: color-mix(in srgb, #34d399 78%, var(--sx-tx1b)); }
-.ssd-dp-sec[data-mod="trending"]   { --ssd-mod-c: color-mix(in srgb, #fb923c 78%, var(--sx-tx1b)); }
-.ssd-dp-sec[data-mod="preview"]    { --ssd-mod-c: color-mix(in srgb, #60a5fa 78%, var(--sx-tx1b)); }
-.ssd-dp-sec[data-mod="studios"]    { --ssd-mod-c: color-mix(in srgb, #22d3ee 78%, var(--sx-tx1b)); }
-.ssd-dp-sec[data-mod="performers"] { --ssd-mod-c: color-mix(in srgb, #a78bfa 78%, var(--sx-tx1b)); }
+   定义成变量：原图标（svg）和刷新用的转圈图案（::before）共用同一色。
+   选择器不带 `.ssd-dp-sec` 前缀（2026-12-12）：设置页「总览模块」那几行也要
+   用同一套色，一处定义、两处引用，改色不用改两遍。 */
+[data-mod="actors"]     { --ssd-mod-c: color-mix(in srgb, #f472b6 78%, var(--sx-tx1b)); }
+[data-mod="latest"]     { --ssd-mod-c: color-mix(in srgb, #34d399 78%, var(--sx-tx1b)); }
+[data-mod="trending"]   { --ssd-mod-c: color-mix(in srgb, #fb923c 78%, var(--sx-tx1b)); }
+[data-mod="preview"]    { --ssd-mod-c: color-mix(in srgb, #60a5fa 78%, var(--sx-tx1b)); }
+[data-mod="studios"]    { --ssd-mod-c: color-mix(in srgb, #22d3ee 78%, var(--sx-tx1b)); }
+[data-mod="performers"] { --ssd-mod-c: color-mix(in srgb, #a78bfa 78%, var(--sx-tx1b)); }
 
 /* 刷新中：本模块的卡片降到半透明（标题行不降，图标在那转）。
    数据集落地时整块重建 → 新元素没有 is-busy，同时挂 ssd-sec-brighten 淡入回来。 */
@@ -4818,17 +4820,57 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 .ssd-dp-setvalico svg { width: 13px; height: 13px; }
 /* 回看窗口弹窗：数字框与「最远查询到 …」同一行，垂直居中对齐 */
 .ssd-dp-dlgrow { display: flex; align-items: center; gap: 10px; margin: 2px 0 8px; }
-.ssd-dp-dlgnum { width: 88px; flex: 0 0 auto; margin: 0; text-align: center; font-size: 14px; }
+/* 数字框带自建上下箭头（2026-12-12 用户要求补回滚轮与箭头）：text + inputMode
+   才能全选，所以 spinner 自己做，位置与原生一致（框内右侧） */
+.ssd-dp-numwrap { position: relative; display: inline-flex; flex: 0 0 auto; }
+.ssd-dp-dlgnum {
+  width: 88px;
+  margin: 0;
+  padding-right: 22px;
+  text-align: center;
+  font-size: 14px;
+}
+.ssd-dp-numstep {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  bottom: 1px;
+  width: 19px;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--sx-ui3);
+  overflow: hidden;
+  border-radius: 0 5px 5px 0;
+}
+.ssd-dp-numstep button {
+  flex: 1 1 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--sx-tx2);
+  cursor: pointer;
+}
+.ssd-dp-numstep button + button { border-top: 1px solid var(--sx-ui3); }
+.ssd-dp-numstep button:hover { background: var(--sx-ui2); color: var(--sx-tx); }
+.ssd-dp-numstep svg { width: 9px; height: 6px; }
 .ssd-dp-dlgfar { margin: 0; }
+/* 弹窗里的说明行贴按钮太远（2026-12-12）：sethint 自带 9px 下内边距，
+   再叠 .ssd-dp-igmodal .ssd-dp-pfactions 的 14px，中间空出小半行。 */
+.ssd-dp-dlghint { padding-bottom: 0; }
+.ssd-dp-dlghint + .ssd-dp-pfactions { margin-top: 10px; }
 /* 设置页带图标的按钮（入库默认字段 / 已忽略管理，2026-12-12）：图标在前、
-   文字居中，13px 与 .ssd-dp-banbtn 的那颗禁止符同尺寸 */
-.ssd-dp-setbtn .ssd-dp-btnico { display: inline-flex; align-items: center; margin-right: 6px; }
+   文字居中，13px 与 .ssd-dp-banbtn 的那颗禁止符同尺寸。间距只用 .ssd-dp-btn
+   自带的 6px gap —— 再加 margin 就是 12px，图标会离文字一截。 */
+.ssd-dp-setbtn .ssd-dp-btnico { display: inline-flex; align-items: center; }
 .ssd-dp-setbtn .ssd-dp-btnico svg { width: 13px; height: 13px; }
 .ssd-dp-ignbtn .ssd-dp-btnico { color: var(--sx-re-d); }
-/* 总览模块行的图标（勾选框与文字之间）：勾掉是次要色，勾上跟强调色 */
+/* 总览模块行的图标（勾选框与文字之间）：勾掉是次要色，勾上取总览页该模块的颜色 */
 .ssd-dp-modico { display: inline-flex; align-items: center; color: var(--sx-tx2); }
 .ssd-dp-modico svg { width: 14px; height: 14px; }
-.ssd-dp-settoggle input:checked ~ .ssd-dp-modico { color: var(--sx-acc); }
+.ssd-dp-settoggle input:checked ~ .ssd-dp-modico { color: var(--ssd-mod-c, var(--sx-acc)); }
 /* 设置页下拉的自定义浮层（discover.js enhanceSettingSelects）：
    原生 select 的弹层在靠近视口底部时会整块跑出屏幕，且不会自动向上翻。 */
 .ssd-dp-nsel-off { display: none; }   /* 原生节点只当值与事件来源 */

@@ -7894,7 +7894,8 @@
     body.appendChild(el("div", "ssd-dp-igmodaltitle", tc("回看窗口", "Lookback window")));
 
     // text + inputmode=numeric：数字型 input 的 select() 在 Chrome 上不生效（全选不了），
-    // 而且上下箭头/滚轮会顺手改值 —— 这里只需要一个能全选、能打数字的框。
+    // 所以 type 仍是 text；原生那对上下箭头与滚轮改由下面自建的 spinner 补回来
+    // （2026-12-12 用户要求「保留滚轮增减 + 上下箭头」）。
     var inp = document.createElement("input");
     inp.type = "text";
     inp.inputMode = "numeric";
@@ -7906,7 +7907,8 @@
     // 输入框与「最远查询到 …」同一行（2026-12-12）：日期是输入值的直接后果，
     // 放右边比压在下面少占两行高度，视线也不用上下跳。
     var dlgRow = el("div", "ssd-dp-dlgrow");
-    dlgRow.appendChild(inp);
+    var numWrap = el("div", "ssd-dp-numwrap");
+    numWrap.appendChild(inp);
 
     // 只读展示，不夹值：输入框里打什么就照实算日期（真正落盘时再夹一次）
     function shownVal() {
@@ -7927,10 +7929,47 @@
       if (t !== inp.value) inp.value = t;
       syncFar();
     });
+
+    // 自建 spinner：上下两颗箭头 + 滚轮 + ↑↓ 键，步长 1 天，夹在 0–3650（0 = 不限）。
+    // 输入框留空时按 0 起算，减到 0 就停，不会跳成负数。
+    var STEP = 1;
+    function step(delta) {
+      var v = shownVal() + delta * STEP;
+      if (v < 0) v = 0;
+      if (v > 3650) v = 3650;
+      inp.value = String(v);
+      syncFar();
+    }
+    var stepCol = el("div", "ssd-dp-numstep");
+    [["up", 1], ["down", -1]].forEach(function (d) {
+      var b = el("button", null,
+        '<svg viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.6" ' +
+        'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        (d[1] > 0 ? '<path d="M1.2 4.6L5 1l3.8 3.6"/>' : '<path d="M1.2 1.4L5 5l3.8-3.6"/>') +
+        "</svg>");
+      b.type = "button";
+      b.tabIndex = -1;                    // 焦点留在输入框里，Enter/Esc 才照常生效
+      b.setAttribute("aria-label", tc(d[1] > 0 ? "加一天" : "减一天", d[1] > 0 ? "Increase by one day" : "Decrease by one day"));
+      b.addEventListener("mousedown", function (e) { e.preventDefault(); });  // 别抢走输入框的焦点/选区
+      b.addEventListener("click", function () { step(d[1]); });
+      stepCol.appendChild(b);
+    });
+    numWrap.appendChild(stepCol);
+    // 滚轮：阻止默认，否则会把弹窗背后的页面一起滚走
+    numWrap.addEventListener("wheel", function (e) {
+      e.preventDefault();
+      step(e.deltaY < 0 ? 1 : -1);
+    }, { passive: false });
+    inp.addEventListener("keydown", function (e) {
+      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      e.preventDefault();
+      step(e.key === "ArrowUp" ? 1 : -1);
+    });
     syncFar();
+    dlgRow.appendChild(numWrap);
     dlgRow.appendChild(far);
     body.appendChild(dlgRow);
-    body.appendChild(el("div", "ssd-dp-sethint", tc(
+    body.appendChild(el("div", "ssd-dp-sethint ssd-dp-dlghint", tc(
       "改大要向源站重取更早的历史，耗时随天数增长；改小只收窄显示，不重取。",
       "Raising it makes the server refetch older history from the source, so it takes longer; lowering it only narrows what is shown and refetches nothing.")));
 
@@ -9493,6 +9532,8 @@
       var isPair = merged && m.id === "trending";
       var row = el("div", "ssd-dp-setrow");
       var lab = el("label", "ssd-dp-settoggle");
+      // data-mod 让图标取到总览页该模块的颜色（--ssd-mod-c 由模块名定义）
+      lab.dataset.mod = m.id;
       var cb = document.createElement("input");
       cb.type = "checkbox";
       cb.checked = isPair

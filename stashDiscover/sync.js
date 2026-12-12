@@ -189,9 +189,11 @@
 
   // ── 拉取：对指纹 → 只取变化块 ────────────────────────────────────────────
   // 返回 {host, scope, rev, changed:[块key], removed:[块key], bytes, rows, reused:bool}
+  // full=true 才整份重下（首建 / 设置页「重建本源镜像」）。主刷新不要传 full：
+  // sync_fetch 已经把 catalog 的块哈希更新了，按哈希比对本就能认出变了的那几块。
   function pull(host, opts) {
     opts = opts || {};
-    var force = !!opts.force;
+    var full = !!opts.full;
     var scope = normScope(opts.scope);
     var h = nsKey(host, scope);
     return SSD.runPluginOp({ mode: "chunk_get", host: host, scope: scope }).then(function (r) {
@@ -210,7 +212,7 @@
 
       return metaGet(h).then(function (local) {
         var localHashes = (local && local.chunks) || {};
-        var needFull = force || !local;
+        var needFull = full || !local;
         var changed = [], removed = [];
         cat.chunks.forEach(function (c) {
           if (!c || !c.key) return;

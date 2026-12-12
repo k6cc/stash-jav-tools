@@ -1896,8 +1896,12 @@
     return list;
   }
 
-  function readSyncScenes(base, allowedG, force) {
+  // opts.full：整份重下本机块。只有两种来源 —— 首建（本机一块没有）与设置页
+  // 「重建本源镜像」。日常打开与主刷新都不要传：服务端 sync_fetch 已更新 catalog 的
+  // 块哈希，pull 按哈希比对只取变了的块（2026-12-12 实测，主刷新曾因 force 整份重下）。
+  function readSyncScenes(base, allowedG, opts) {
     var host = base.source.host;
+    var full = !!(opts && opts.full);
     // 离线：只读本机块，一次请求都不发（用户可能只是翻镜像）
     if (isOffline()) {
       return readMirrorLocal(host, null, allowedG, base.since).then(function (scenes) {
@@ -1905,14 +1909,14 @@
       });
     }
     // 服务端还没有这个源（首跑/换了源/被清过）时 pull 会抛，当作 cold 处理
-    return SSD.sync.refresh(host, { force: !!force }).catch(function () {
+    return SSD.sync.refresh(host, { full: full }).catch(function () {
       return { info: {}, data: null };
     }).then(function (out) {
       if (out.data && out.data.scenes.length) {
         return { scenes: hydrateSyncScenes(out.data, allowedG, base.since), info: out.info, cold: false };
       }
       return ensureServerScenes(base)
-        .then(function () { return SSD.sync.refresh(host, { force: true }); })
+        .then(function () { return SSD.sync.refresh(host, { full: true }); })
         .then(function (out2) {
           return { scenes: hydrateSyncScenes(out2.data, allowedG, base.since), info: out2.info, cold: true };
         });
@@ -1983,8 +1987,9 @@
   }
 
   // 从本端镜像拼场景（首屏纯本地；只有 catalog 里变化的块才会走一次 chunk_get）
-  function readStudioMirror(base, force) {
-    return SSD.sync.refresh(base.source.host, { scope: "studios", force: !!force })
+  // opts.full 同 readSyncScenes：只给首建与重建本源镜像用
+  function readStudioMirror(base, opts) {
+    return SSD.sync.refresh(base.source.host, { scope: "studios", full: !!(opts && opts.full) })
       .then(function (out) {
         if (!out.data || !out.data.scenes.length) return null;
         // 性别偏好在 buildStudio 里按 scenePassesGender 剪（与老路径同一处），这里不再过滤
@@ -2035,11 +2040,11 @@
               return scenes;
             });
           }
-          if (fresh) return readSyncScenes(base, usedGenders, !!(opts && opts.force)).then(function (r) { return r.scenes; });
+          if (fresh) return readSyncScenes(base, usedGenders).then(function (r) { return r.scenes; });
           return ensureServerScenes(base).then(function () {
-            // force：sync_fetch 补完新增后必须真去 pull 一次，否则会被 10 分钟
-            // 的 refresh 节流吃掉，点了刷新却看不到新场景
-            return readSyncScenes(base, usedGenders, !!(opts && opts.force));
+            // sync_fetch 补完新增后必须真去拼一次（点了刷新要看到新场景）；
+            // 但不传 full：catalog 里变了的那几块按哈希拉，整份重下只留给重建。
+            return readSyncScenes(base, usedGenders);
           })
             .then(function (r) { coldBuild = !!r.cold; return r.scenes; })
             .catch(function (e) {
@@ -2414,7 +2419,7 @@
         // ensureStudioMirror 报 usable=false 或直接抛（源站连不上 / 任务失败）都走本机镜像
         return ensureStudioMirror(base, studios, !!opts.force).then(function (st) {
           if (!st.usable) return mirror();
-          return readStudioMirror(base, !!opts.force).then(function (mir) {
+          return readStudioMirror(base).then(function (mir) {
             if (!mir) return mirror();
             return buildStudio(base, { sinceIsoDate: base.since, fetchedAt: Date.now(),
                                        scenes: mir.scenes, truncated: !!st.truncated }, "mirror");
@@ -2620,7 +2625,7 @@
           return SSD.runPluginOp({ mode: "sync_fetch", host: host, scope: "studios",
                                    syncMode: "full", windowDays: syncWindowDays() })
             .catch(function () { return null; });
-        }).then(function () { return readSyncScenes(base, null, true); });
+        }).then(function () { return readSyncScenes(base, null, { full: true }); });
       });
     },
   };

@@ -2235,6 +2235,11 @@ def _ingest(host, scenes, mode="full", window=None, spill=None, sweep=False,
 
     d = _scope_dir(host, scope)
     cat = _load_catalog(d)
+    # 窗口标记只跟着「这轮真的覆盖了整个窗口」的轮次走：incr 只从水位补新增，
+    # 若把调用方传的更大 windowDays 直接记上去，前端「days > catDays 才整份重取」
+    # 的自愈判断就永久失效，多出来那段历史再也补不回来（2026-12-12 实测）。
+    if mode != "full" and int(cat.get("windowDays") or 0):
+        window = min(int(cat["windowDays"]), window)
     old_meta = {m.get("key"): m for m in (cat.get("chunks") or []) if m.get("key")}
 
     groups = {}

@@ -3447,6 +3447,16 @@
     // ← / × 这类纯图标按钮用 svg 而不是文字 &times;：文字字号撑不满 15px，
     // 和旁边的 svg 图标并排时明显小一圈（用户 2026-10-30）
     close: sv('<path d="M4.5 4.5l15 15M19.5 4.5l-15 15"/>'),
+    // 设置页用的一组（2026-12-12）：日历给「回看窗口」、film 给入库的「场景」、
+    // person 给入库的「演员」（头肩，和导航里圆脸笑脸的 performers 不是一回事）
+    calendar: sv('<rect x="3" y="4.5" width="18" height="16" rx="2.5"/><path d="M3 9.5h18"/><path d="M8 2.5v4M16 2.5v4"/>'),
+    film: sv('<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M7.5 5v14M16.5 5v14"/><path d="M2.5 9.5h5M16.5 9.5h5M2.5 14.5h5M16.5 14.5h5"/>'),
+    person: sv('<circle cx="12" cy="8" r="3.6"/><path d="M4.6 20c1-3.6 3.9-5.6 7.4-5.6s6.4 2 7.4 5.6"/>'),
+    // 忽略：与 stashDiscover.js 里 SSD.banButton 的 BAN_SVG 同一路径（实心禁止符）。
+    // 那份是主 JS 的私有变量，发现页脚本取不到，按 MODAL_X 的既有做法复制一份。
+    ban: '<svg viewBox="0 0 512 512" fill="currentColor" aria-hidden="true">' +
+      '<path d="M367.2 412.5L99.5 144.8C77.1 176.1 64 214.5 64 256c0 106 86 192 192 192c41.5 0 79.9-13.1 111.2-35.5zm45.3-45.3C434.9 335.9 448 297.5 448 256c0-106-86-192-192-192c-41.5 0-79.9 13.1-111.2 35.5L412.5 367.2zM0 256a256 256 0 1 1 512 0A256 256 0 1 1 0 256z"/>' +
+      "</svg>",
   };
   // 弹窗右上角关闭钮的叉：与场景详情弹窗（stashDiscover.js 的 MODAL_X_SVG）同一份
   // 路径与线宽。原来这里是文字 &times; 配 font-size:22/line-height:1，墨迹中心比
@@ -5296,6 +5306,11 @@
     { id: "performers", zh: "发现演员", en: "Discover performers" },
   ];
   var DEFAULT_ROWS = { actors: 1, latest: 2, trending: 1, preview: 1, studios: 1, performers: 1 };
+  // 总览模块设置行的图标（2026-12-12）：勾选框和文字之间那格，让六行一眼可辨
+  var MODULE_ICONS = {
+    actors: I.follow, latest: I.latest, trending: I.trending,
+    preview: I.preview, studios: I.studios, performers: I.performers,
+  };
 
   // prefs.order 防御性归一：补缺失模块、滤未知 id（§3.7 上移/下移写入）
   function moduleOrder() {
@@ -7887,7 +7902,11 @@
     inp.className = "ssd-dp-setsel ssd-dp-dlgnum";
     inp.value = String(cur);
     inp.setAttribute("aria-label", tc("回看窗口（天）", "Lookback window (days)"));
-    body.appendChild(inp);
+
+    // 输入框与「最远查询到 …」同一行（2026-12-12）：日期是输入值的直接后果，
+    // 放右边比压在下面少占两行高度，视线也不用上下跳。
+    var dlgRow = el("div", "ssd-dp-dlgrow");
+    dlgRow.appendChild(inp);
 
     // 只读展示，不夹值：输入框里打什么就照实算日期（真正落盘时再夹一次）
     function shownVal() {
@@ -7909,7 +7928,8 @@
       syncFar();
     });
     syncFar();
-    body.appendChild(far);
+    dlgRow.appendChild(far);
+    body.appendChild(dlgRow);
     body.appendChild(el("div", "ssd-dp-sethint", tc(
       "改大要向源站重取更早的历史，耗时随天数增长；改小只收窄显示，不重取。",
       "Raising it makes the server refetch older history from the source, so it takes longer; lowering it only narrows what is shown and refetches nothing.")));
@@ -8959,7 +8979,8 @@
     // 三个入口按钮统一实心（用户 2026-10-30）：设置页整屏都是「带边框的卡片里
     // 放一行控件」，幽灵按钮（透明底 + 细边）看着像没加载完的占位；下拉框是实底
     // 的，并排时更明显。
-    var ignBtn = el("button", "ssd-dp-btn solid ssd-dp-setbtn", tc("已忽略管理", "Manage ignored"));
+    var ignBtn = el("button", "ssd-dp-btn solid ssd-dp-setbtn ssd-dp-ignbtn",
+      '<span class="ssd-dp-btnico">' + I.ban + "</span><span>" + tc("已忽略管理", "Manage ignored") + "</span>");
     ignBtn.type = "button";
     ignBtn.addEventListener("click", function () { switchView("ignored"); });
     ignRow.appendChild(ignBtn);
@@ -9043,8 +9064,11 @@
       // 演员那项已改成三态，也不再算得准「勾了几项」。
       impRow.appendChild(el("span", "ssd-dp-setname", tc("入库默认字段", "Default import fields")));
       var impCtl = el("div", "ssd-dp-setctl");
-      [["scene", tc("场景", "Scenes")], ["performer", tc("演员", "Performers")]].forEach(function (p) {
-        var b = el("button", "ssd-dp-btn solid ssd-dp-setbtn", p[1]);
+      // 文字前加图标（2026-12-12）：场景=film（片格），演员=person（头肩头像），
+      // 两者都在同一行并排，纯文字要读两遍才分得清哪个管什么。
+      [["scene", tc("场景", "Scenes"), I.film], ["performer", tc("演员", "Performers"), I.person]].forEach(function (p) {
+        var b = el("button", "ssd-dp-btn solid ssd-dp-setbtn",
+          '<span class="ssd-dp-btnico">' + p[2] + "</span><span>" + p[1] + "</span>");
         b.type = "button";
         b.addEventListener("click", function () { openImportFieldsDialog(p[0]); });
         impCtl.appendChild(b);
@@ -9172,7 +9196,11 @@
     btnW.type = "button";
     btnW.setAttribute("aria-haspopup", "dialog");
     var lbW = dpRecentDays();
-    btnW.textContent = (lbW > 0 ? tc(lbW + " 天", lbW + "d") : tc("不限", "Unlimited")) + " ›";
+    // 右箭头换成日历图标（2026-12-12）：值按钮读起来是「天数 + 日期范围」，
+    // 箭头只是「能点开」的旧暗示，日历直接说明点开调的是时间窗口。
+    btnW.innerHTML = "<span>" +
+      (lbW > 0 ? tc(lbW + " 天", lbW + "d") : tc("不限", "Unlimited")) +
+      '</span><span class="ssd-dp-setvalico">' + I.calendar + "</span>";
     btnW.addEventListener("click", function () { openLookbackModal(); });
     rowW.appendChild(btnW);
     secG.appendChild(rowW);
@@ -9482,6 +9510,8 @@
         render();
       });
       lab.appendChild(cb);
+      // 图标跟着勾选态变色：勾上 = 强调色，勾掉 = 次要文字色（只做视觉，不带交互）
+      lab.appendChild(el("span", "ssd-dp-modico", MODULE_ICONS[m.id] || ""));
       lab.appendChild(el("span", null, isPair
         ? (trendingOnTPDB()
           ? tc(trendingTitle() + "与即将发布", "New on site & Upcoming")

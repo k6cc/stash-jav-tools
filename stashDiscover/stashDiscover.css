@@ -4803,12 +4803,32 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 }
 .ssd-dp-setsel:focus { border-color: var(--sx-acc); }
 .ssd-dp-setsel.num { width: 88px; }
-/* 只读值按钮（回看窗口，2026-12-12）：外观沿用 .ssd-dp-setsel，但整块可点、值居中 */
-.ssd-dp-setvalbtn { text-align: center; font-variant-numeric: tabular-nums; }
+/* 只读值按钮（回看窗口，2026-12-12）：外观沿用 .ssd-dp-setsel，但整块可点、
+   文字居中、日历图标跟在右侧（原来是「›」箭头） */
+.ssd-dp-setvalbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
 .ssd-dp-setvalbtn:hover { border-color: var(--sx-ui4, var(--sx-ui3)); }
-/* 回看窗口弹窗：数字框收窄，下面紧跟「最远查询到 …」 */
-.ssd-dp-dlgnum { width: 128px; margin: 2px 0 6px; text-align: center; font-size: 14px; }
-.ssd-dp-dlgfar { margin-bottom: 8px; }
+.ssd-dp-setvalico { display: inline-flex; color: var(--sx-tx2); }
+.ssd-dp-setvalico svg { width: 13px; height: 13px; }
+/* 回看窗口弹窗：数字框与「最远查询到 …」同一行，垂直居中对齐 */
+.ssd-dp-dlgrow { display: flex; align-items: center; gap: 10px; margin: 2px 0 8px; }
+.ssd-dp-dlgnum { width: 88px; flex: 0 0 auto; margin: 0; text-align: center; font-size: 14px; }
+.ssd-dp-dlgfar { margin: 0; }
+/* 设置页带图标的按钮（入库默认字段 / 已忽略管理，2026-12-12）：图标在前、
+   文字居中，13px 与 .ssd-dp-banbtn 的那颗禁止符同尺寸 */
+.ssd-dp-setbtn .ssd-dp-btnico { display: inline-flex; align-items: center; margin-right: 6px; }
+.ssd-dp-setbtn .ssd-dp-btnico svg { width: 13px; height: 13px; }
+.ssd-dp-ignbtn .ssd-dp-btnico { color: var(--sx-re-d); }
+/* 总览模块行的图标（勾选框与文字之间）：勾掉是次要色，勾上跟强调色 */
+.ssd-dp-modico { display: inline-flex; align-items: center; color: var(--sx-tx2); }
+.ssd-dp-modico svg { width: 14px; height: 14px; }
+.ssd-dp-settoggle input:checked ~ .ssd-dp-modico { color: var(--sx-acc); }
 /* 设置页下拉的自定义浮层（discover.js enhanceSettingSelects）：
    原生 select 的弹层在靠近视口底部时会整块跑出屏幕，且不会自动向上翻。 */
 .ssd-dp-nsel-off { display: none; }   /* 原生节点只当值与事件来源 */

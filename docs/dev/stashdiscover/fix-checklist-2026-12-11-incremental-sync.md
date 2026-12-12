@@ -556,19 +556,22 @@
 
 用户纠正：rc 应当**另立条目**，正式版的条目一字不动。原实现是 awk 原地覆盖 `plugins/main/index.yml` 里同 id 的 version/date/path/sha，等于每个 rc 都把正式版顶掉（2.9.36 → rc1 → rc2 → rc3 三次都发生了）。
 
-落地方案与验证：
+最终口径（2026-12-12 定稿，第三次也是最后一次改）：**rc 进主安装索引，但另起独立条目 `<插件>-RC`**。
 
-- `stash-plugins` 新增 `plugins/rc/index.yml`（rc 专用源，条目 id 与插件 yml `name` 一致，不加 `-rc` 后缀）+ `scripts/rc_index.py`（`set` / `drop`，保留文件头注释）；`validate_index.py` 对非 main 索引跳过 README 漂移检查、允许空列表；`validate-index.yml` 同时校验 rc 文件
-- `release.yml`：`PRERELEASE=true` 只 upsert rc 源、main 与 README 不动；正式版更新 main 后 `rc_index.py drop` 掉同 id
-- 线上已修：main 的 stashDiscover 回 2.9.36 原值（`stash-plugins@48b8ec1`）、rc3 条目移进 rc 源、`4e35f67` 补脚本
-- Stash 侧实测（测试站临时加 rc 源再撤掉）：`availablePackages(source: rc)` 回 1 条 `stashDiscover 2.10.0-rc3`，`availablePackages(source: main)` 回 25 条且 `stashDiscover 2.9.36` —— 两条源并存、互不覆盖
+- 索引：`plugins/main/index.yml` 里 rc 期间多一条 `- id: stashDiscover-RC / name: stashDiscover-RC`，description 固定一句英文（测试分支 + 收敛后卸载重装），不从插件 yml 同步；正式版条目与两处 README 一字不动
+- 打包：`Pack zip` 在临时副本里调 `.github/scripts/rc_rename.py` 把包身份整体换成 `stashDiscover-RC` —— yml `name`、`*.js`/`*.py` 的 `PLUGIN_ID`、`/plugins/<id>` 路由字面量、`NAV_ID`；UI 标签加「RC」后缀。`PLUGIN_ID` 没命中会直接失败退出（那种情况 rc 会以正式版身份运行）
+- 收敛：正式版 release 升正式版条目 + 用 awk 整块删 `<插件>-RC` + `cat -s` 收空行
+- 校验：`validate_index.py` 对 `-RC` id 跳过 README 漂移检查，其余照常；`sync_readme.py` 同时跳过 `-RC` 条目与带 `-` 的版本
+- 已清理的中间产物：`stash-plugins` 的 `plugins/rc/index.yml` 与 `scripts/rc_index.py`、`validate_index.py` 里的「rc 目录」分支、`validate-index.yml` 的 rc 路径
 
-边界（写进 `reference/rc-release.md` §3/§9）：manifest 记的是安装时的源 URL，**从 rc 源装的实例在条目被移除后不会自动升到正式版**，收敛时需删掉从 main 源重装。
+本地模拟（Python 逐条复刻 workflow 的两段 awk，在临时副本上跑，不碰仓库）：rc 追加 → 26 条、无重复 id、validate OK；再次 upsert → 仍 1 条 `-RC`；正式版升版 + 删 `-RC` → 回 25 条、validate OK、无多余空行；`sync_readme.parse_index` 只看到正式版 `2.9.36`、看不到 `-RC`。
+
+**未实测**：真实 rc 包的端到端（包内 `name`/`PLUGIN_ID` 是否如预期、Stash 是否认作独立插件）—— 第一次跑这条路径时按 `reference/rc-release.md` §8 第 5 条核包内身份，再在测试站装一遍看 `plugins{}` 是否出现两个条目。另外 rc3 的 zip 是旧口径打的（包内 name 仍是 `stashDiscover`），不能拿来补 `-RC` 条目，这条路径只能从下一个 rc 开始验证。
 
 ### 19.3 文档口径同步
 
 - `changelog.md` 补 rc1 / rc2 / rc3 / 未发版增量四行
-- `reference/rc-release.md` 按「rc 走独立源」整篇改写；`AGENTS.md` 发版节的 rc 段同步
+- `reference/rc-release.md` 按「主索引里的 `<插件>-RC` 独立条目」整篇重写；`AGENTS.md` 发版节的 rc 段同步
 - `spec.md` 的 2.9 版留档到 `docs/archive/stashdiscover/spec-2.9.36.md`（备查），现行版补增量镜像一节
 - 已完成的 12-10/12-11 三份施工清单归档到 `docs/archive/stashdiscover/`
 

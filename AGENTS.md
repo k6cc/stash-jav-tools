@@ -8,7 +8,7 @@
 
 **用户说「发版」但没给版本号时，默认只递增最后一位（patch）**（2026-12-11 用户定的口径）：`v1.3.1 → v1.3.2`，不做 minor / major 判断、不因为「这轮改动看起来大」自己跳号。只有用户明确写出 `vX.Y.Z`、或明说「升 minor / major」时才按那个来；拿不准就问一句，别先改版本号。
 
-**rc / 测试版（2026-12-11 定，2026-12-12 再改口径）**：大功能先给部分用户试装时版本号带 `-rcN`（如 `2.10.0-rc1`），tag 同名 `stashDiscover-v2.10.0-rc1`。`release.yml` 照常打包、建 Release（Pre-release），但 **rc 绝不写进 `plugins/main/index.yml`**——那条源是所有人共用的，写进同一 id 会顶掉正式版条目，任何装本源的实例点「检查更新」都会看到未收敛的测试版。rc 改为 **另立条目、只 upsert 到 rc 专用源** `plugins/rc/index.yml`（发布地址 `https://k6cc.github.io/stash-plugins/plugins/rc/index.yml`，试装者自己在 Stash 里加这条源；条目 id 与插件 yml 的 `name` 保持一致，加了 `-rc` 后缀会认不出「已安装」）。正式版发布时才更新 `main`，**并把同 id 从 rc 源移除**（rc 已收敛进主线）。README 版本表始终只反映正式版：rc 时 `sync_readme.py` 跳过，`stash-plugins` 侧 `sync_readme.py` 也忽略带 `-` 的版本，且 rc 源故意不进 README 的插件表。完整口径见 `docs/reference/rc-release.md`。
+**rc / 测试版（2026-12-11 定，2026-12-12 两次改口径，以此为准）**：大功能先给部分用户试装时版本号带 `-rcN`（如 `2.10.0-rc3`），tag 同名 `stashDiscover-v2.10.0-rc3`。rc **进主安装索引，但另起一个独立条目**：`plugins/main/index.yml` 里追加 `- id: stashDiscover-RC`（`name` 同名），正式版条目一字不动。为让 Stash 认账（它按「索引条目 id == 包内 yml 的 name」记账），rc 打包时把**包身份整体换成 `<插件>-RC`**（`.github/scripts/rc_rename.py`，四处一起改）：yml 的 `name`、代码里的 `PLUGIN_ID` 常量（JS 拿它调 `runPluginOperation`/`configurePlugin`/拼 assets URL，py 拿它定位 `plugin-data`）、路由字面量 `/plugins/<id>`（不改会抢同一路径）、`NAV_ID`（不改会撞菜单项 id）；UI 标签顺带加「RC」后缀。→ rc 对 Stash 是另一个插件，**设置项与 plugin-data（关注/忽略/偏好/镜像）都是独立一份**。`-RC` 条目的 `metadata.description` 只写一句英文：这是功能分支测试版、正式版上线后要卸载重装，**不复述正式版介绍、也不从插件 yml 同步**。README 版本表始终只反映正式版：rc 跳过 `sync_readme.py`，`-RC` 条目故意不进 README（`validate_index.py` 对 `-RC` id 跳过漂移检查）。**收敛成正式版时，正式版 release 会删掉 `<插件>-RC` 条目**并把正式版条目升上去（不是覆盖同一条目）。完整口径见 `docs/reference/rc-release.md`。
 
 **权威版本号 = 各插件 `<name>.yml` 的 `version:`**，其余位置必须与之一致。通用同步项：
 
@@ -123,7 +123,7 @@ return max(LO, min(HI, v))
 - **改带 UI 的插件 `.js` 前**：读 `docs/reference/ui-guidelines.md`（按钮语义/状态切换/搜索框/幂等守卫/窄屏/i18n）。纯后台 Python 插件不适用。
 - **写/改插件 README、论坛帖、或 yml 里 `displayName`/`description` 前**：读 `docs/reference/docs-writing.md`（README 结构与取舍 + 论坛帖规则 + 设置文案规则 + 写完必做的「逐句三问」；论坛草稿在 `docs/forum/`，已 gitignore）。
 - **新插件首次发布前**：读 `docs/reference/new-plugin-release.md`（release.yml 白名单 + stash-plugins 占位符）。
-- **发 rc / 测试版前**：读 `docs/reference/rc-release.md`（版本号带 `-rcN`、只进独立源 `plugins/rc` 不进 main、Stash 的安装与更新口径、回退方式、rc 期间的数据约束）。
+- **发 rc / 测试版前**：读 `docs/reference/rc-release.md`（版本号带 `-rcN`、主索引里另起 `<插件>-RC` 条目、包身份改名的影响、Stash 的安装与更新口径、回退方式、rc 期间的数据约束）。
 - **做主题适配 / 排查「这个色不跟主题」前**：读 `docs/reference/theme-follow.md`（`--sx-*` 三层结构、采样与派生规则、与主题 `!important` 抢样式的做法）。
 - **动导航栏入口、未读角标或未读口径前**：读 `docs/reference/nav-badge.md`（两条数据路、缓存键与口径版本、跨树事件、`<b>` + `data-n` 与 `data-nav` 的成因）。
 - **不许动「源」的定义**（用户 2026-12-08 锁定）：yml `preferredBox` 管演员页/工作室页的发现 tab，并只作为发现页首次打开（`prefs.source` 为空）时的默认源；发现页源下拉 `prefs.source` 管发现页查询。顺序都是 `prefs.source` → `preferredBox` → 第一个源。**一律按域名（endpoint）比**：`prefs.source` 全等、`preferredBox` 子串；box 名只用于下拉展示，不参与匹配。别再合并两处口径、别再加名字匹配、别把角标改成「匹配不上就换源」。

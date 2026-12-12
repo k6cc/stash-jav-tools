@@ -2573,7 +2573,7 @@
     return resolveBase().then(function (base) {
       // 主刷新 = 「现在补一次新增」，不是「重建镜像」（2026-12-12 用户口径）：
       // 以前这里会 clearHost 把本机块全删，下一次 pull 就得整窗重新下载，
-      // 跟设置页的「重建本源缓存」功能上趋同了，还白付几十 MB 流量。
+      // 跟设置页的「重建本源镜像」功能上趋同了，还白付几十 MB 流量。
       // 现在只清 12h 场景缓存（热门/累计热度这类不进镜像的数据集必须重取），
       // 镜像块一块不动：sync_fetch 走 incr，pull 按 catalog 只拉变化的块。
       return cacheInvalidate(base.source.host).then(function () {
@@ -2597,7 +2597,7 @@
     sweepOrphanCaches: sweepOrphanCaches,
     prefs: dpPrefs,
     openLocalPerformer: openLocalPerformer,
-    // 增量镜像的两个手操入口（控制台可调，设置页「重建本源缓存」也走这里）
+    // 增量镜像的两个手操入口（控制台可调，设置页「重建本源镜像」也走这里）
     syncInfo: function () { return (SSD.sync && SSD.sync.stats) ? SSD.sync.stats() : Promise.resolve(null); },
     syncRebuild: function () {
       // 离线不做：先清本机镜像再整份重建，断网时清完补不回来（同 doRefresh 的闸）
@@ -7715,6 +7715,46 @@
     backId = SSD.modalBack.hold(shutdown);   // 返回键＝关闭（移动端）
   }
 
+  // 重建本源镜像：不可逆的手动全量操作（清本地镜像 + 服务端回源站整份重取），
+  // 所以走二次确认；弹窗照「初始化插件」同一套（用户 2026-12-12）。
+  function confirmMirrorRebuild(onYes) {
+    var overlay = el("div", "ssd-dp-modal-overlay");
+    var backId = 0;
+    function shutdown() {
+      overlay.remove();
+      if (backId) { SSD.modalBack.release(backId); backId = 0; }
+    }
+    SSD.bindOverlayClose(overlay, shutdown);
+    var m = el("div", "ssd-dp-modal ssd-dp-igmodal ssd-dp-initmodal");
+    m.setAttribute("role", "dialog");
+    m.setAttribute("aria-modal", "true");
+    m.setAttribute("aria-label", tc("重建本源镜像", "Rebuild mirror"));
+    var body = el("div", "ssd-dp-modal-body");
+    body.appendChild(el("div", "ssd-dp-igmodaltitle", tc("重建本源镜像", "Rebuild mirror")));
+    body.appendChild(el("div", "ssd-dp-igmodalmeta", tc(
+      "将清掉本浏览器的镜像，并让服务端回源站整份重取（不是读服务端已有缓存）。平时不需要点：清过浏览器数据或换设备时本来就会把服务端那份整份读回来。网络慢时可能要几十秒。",
+      "This drops this browser's mirror and makes the server refetch everything from the source (not from its own cache). Usually unnecessary: clearing site data or switching devices already pulls the server copy in full. It can take a while on a slow network.")));
+    var acts = el("div", "ssd-dp-pfactions");
+    var yes = el("button", "ssd-dp-btn solid danger", tc("重建并刷新", "Rebuild and refresh"));
+    yes.type = "button";
+    yes.addEventListener("click", function () {
+      yes.disabled = true;
+      shutdown();
+      onYes();
+    });
+    acts.appendChild(yes);
+    var no = el("button", "ssd-dp-btn ghost", tc("取消", "Cancel"));
+    no.type = "button";
+    no.addEventListener("click", shutdown);
+    acts.appendChild(no);
+    body.appendChild(acts);
+    m.appendChild(body);
+    guardDpScroll(overlay);
+    overlay.appendChild(m);
+    document.body.appendChild(overlay);
+    backId = SSD.modalBack.hold(shutdown);
+  }
+
   // 还原全部：弹窗确认（不可撤销的大批量操作，不用 4 秒两步确认）
   function confirmPluginInit() {
     var overlay = el("div", "ssd-dp-modal-overlay");
@@ -8824,67 +8864,6 @@
       wrap.appendChild(impBox);
     }
 
-    // ── 本地镜像（2026-12-11）────────────────────────────────────────────
-    // 最新页的数据来自「服务端权威镜像 + 本浏览器镜像」，这一格只说两件事：
-    // 现在镜像多大/多新，以及一个「重建本源缓存」（清本地镜像 → 服务端整份重取）。
-    // 平时根本不需要点：块指纹一致就只补变化的块。
-    var mBox = el("div", "ssd-dp-set-box");
-    var mRow = el("div", "ssd-dp-setrow");
-    mRow.appendChild(el("span", "ssd-dp-setname", tc("本地镜像", "Local mirror")));
-    var mCtl = el("div", "ssd-dp-setctl");
-    var mInfo = el("span", "ssd-dp-sethint ssd-dp-mirrorinfo", tc("读取中…", "Loading…"));
-    mCtl.appendChild(mInfo);
-    var mBtn = el("button", "ssd-dp-btn solid ssd-dp-setbtn", tc("重建本源缓存", "Rebuild mirror"));
-    mBtn.type = "button";
-    mBtn.title = tc("清掉本浏览器的镜像，再从源站整份重建（网络慢时可能要几十秒）",
-                    "Drop this browser's mirror and rebuild it from the source (can take a while)");
-    mBtn.addEventListener("click", function () {
-      if (mBtn.disabled) return;
-      mBtn.disabled = true;
-      var old = mBtn.textContent;
-      mBtn.textContent = tc("重建中…", "Rebuilding…");
-      SSD.dp.syncRebuild().then(function () {
-        SSD.toast(tc("镜像已重建", "Mirror rebuilt"));
-        resetDataState();
-        ensureData(viewDataKeysWithHeader(_dp.view));
-        render();
-      }).catch(function (e) {
-        SSD.toast(tc("重建失败：" + ((e && e.message) || e), "Rebuild failed: " + ((e && e.message) || e)),
-          { duration: 8000 });
-      }).then(function () {
-        mBtn.disabled = false;
-        mBtn.textContent = old;
-      });
-    });
-    mCtl.appendChild(mBtn);
-    mRow.appendChild(mCtl);
-    mBox.appendChild(mRow);
-    mBox.appendChild(el("div", "ssd-dp-sethint",
-      tc("最新页只补变化的块；清过浏览器数据或换了设备才会整份重建。",
-         "Only changed blocks are fetched; a full rebuild happens after clearing site data or on a new device.")));
-    wrap.appendChild(mBox);
-    // 数字后填（stats 要读 IDB，异步）：块数 / 行数 / 占用 / 上次同步
-    (function fillMirrorInfo() {
-      if (!SSD.dp.syncInfo) { mInfo.textContent = ""; return; }
-      SSD.dp.syncInfo().then(function (st) {
-        if (!st || !st.hosts) return;
-        var host = "";
-        try { host = new URL(String(dpPrefs().source || "")).host; } catch (_) {}
-        // 演员维度与工作室维度各存一份，卡片按本源合计（2026-12-12）
-        var a = st.hosts[host], b2 = st.hosts[host + "#studios"];
-        var h = null;
-        if (a || b2) {
-          h = { chunks: (a ? a.chunks : 0) + (b2 ? b2.chunks : 0),
-                rows: (a ? a.rows : 0) + (b2 ? b2.rows : 0),
-                bytes: (a ? a.bytes : 0) + (b2 ? b2.bytes : 0) };
-        }
-        if (!h) { mInfo.textContent = tc("尚未建立（下次打开最新页会自动建）", "Not built yet (opens with the Latest tab)"); return; }
-        var mb = Math.round((h.bytes || 0) / 1048576 * 10) / 10;
-        mInfo.textContent = tc(h.chunks + " 块 · " + h.rows + " 条 · " + mb + " MB",
-                               h.chunks + " chunks · " + h.rows + " rows · " + mb + " MB");
-      }).catch(function () {});
-    })();
-
     // ── 通用 ──
     wrap.appendChild(el("h3", "ssd-dp-set-h", tc("通用", "General")));
     var secG = el("div", "ssd-dp-set-box");
@@ -8928,6 +8907,71 @@
     });
     rowS.appendChild(srcSel);
     secG.appendChild(rowS);
+
+    // ── 本地镜像（2026-12-11；2026-12-12 并入「通用」，紧随查询源）──────────
+    // 最新页的数据来自「服务端权威镜像 + 本浏览器镜像」，这一格只说两件事：
+    // 现在镜像多大，以及一个「重建本源镜像」（清本地镜像 → 服务端回源站整份重取）。
+    // 平时根本不需要点：块指纹一致就只补变化的块；清过浏览器数据 / 换设备是
+    // 「把服务端那份整份读回本地」，不发源站查询，与这里的重建不是一回事。
+    var mRow = el("div", "ssd-dp-setrow");
+    mRow.appendChild(el("span", "ssd-dp-setname", tc("本地镜像", "Local mirror")));
+    var mCtl = el("div", "ssd-dp-setctl");
+    var mInfo = el("span", "ssd-dp-mirrorinfo", tc("读取中…", "Loading…"));
+    mCtl.appendChild(mInfo);
+    var mBtn = el("button", "ssd-dp-btn solid ssd-dp-setbtn ssd-dp-dangerhint",
+      tc("重建本源镜像", "Rebuild mirror"));
+    mBtn.type = "button";
+    mBtn.title = tc("清掉本浏览器的镜像，再让服务端回源站整份重取（网络慢时可能要几十秒）",
+                    "Drop this browser's mirror and have the server refetch everything from the source (can take a while)");
+    mBtn.addEventListener("click", function () {
+      if (mBtn.disabled) return;
+      confirmMirrorRebuild(function () {
+        mBtn.disabled = true;
+        var old = mBtn.textContent;
+        mBtn.textContent = tc("重建中…", "Rebuilding…");
+        return SSD.dp.syncRebuild().then(function () {
+          SSD.toast(tc("镜像已重建", "Mirror rebuilt"));
+          resetDataState();
+          ensureData(viewDataKeysWithHeader(_dp.view));
+          render();
+        }).catch(function (e) {
+          SSD.toast(tc("重建失败：" + ((e && e.message) || e), "Rebuild failed: " + ((e && e.message) || e)),
+            { duration: 8000 });
+        }).then(function () {
+          mBtn.disabled = false;
+          mBtn.textContent = old;
+        });
+      });
+    });
+    mCtl.appendChild(mBtn);
+    mRow.appendChild(mCtl);
+    secG.appendChild(mRow);
+    // 副标题（用户 2026-12-12 纠正口径）：清浏览器 / 换设备 ≠ 重建 —— 前者是把服务端
+    // 那份整份读回本地（不发源站查询），后者才是让服务端回源站重取，且只有这里能手动触发。
+    secG.appendChild(el("div", "ssd-dp-sethint", tc(
+      "平时只补变化的块。清过浏览器数据或换了设备，是把服务端那份整份读回本地（不查源站）；只有点上面这颗按钮，才会让服务端回源站整份重取。",
+      "Only changed blocks are fetched normally. Clearing site data or switching devices pulls the server copy in full (no source queries); only the button above makes the server refetch everything from the source.")));
+    // 数字后填（stats 要读 IDB，异步）：块数 / 行数 / 占用 / 上次同步
+    (function fillMirrorInfo() {
+      if (!SSD.dp.syncInfo) { mInfo.textContent = ""; return; }
+      SSD.dp.syncInfo().then(function (st) {
+        if (!st || !st.hosts) return;
+        var host = "";
+        try { host = new URL(String(dpPrefs().source || "")).host; } catch (_) {}
+        // 演员维度与工作室维度各存一份，卡片按本源合计（2026-12-12）
+        var a = st.hosts[host], b2 = st.hosts[host + "#studios"];
+        var h = null;
+        if (a || b2) {
+          h = { chunks: (a ? a.chunks : 0) + (b2 ? b2.chunks : 0),
+                rows: (a ? a.rows : 0) + (b2 ? b2.rows : 0),
+                bytes: (a ? a.bytes : 0) + (b2 ? b2.bytes : 0) };
+        }
+        if (!h) { mInfo.textContent = tc("尚未建立（下次打开最新页会自动建）", "Not built yet (opens with the Latest tab)"); return; }
+        var mb = Math.round((h.bytes || 0) / 1048576 * 10) / 10;
+        mInfo.textContent = tc(h.chunks + " 块 · " + h.rows + " 条 · " + mb + " MB",
+                               h.chunks + " chunks · " + h.rows + " rows · " + mb + " MB");
+      }).catch(function () {});
+    })();
 
     // 回看窗口（发现页口径；用户 2026-10-26：总览短窗、演员 tab 长窗）
     var rowW = el("div", "ssd-dp-setrow");

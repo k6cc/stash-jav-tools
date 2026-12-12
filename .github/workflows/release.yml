@@ -27,8 +27,6 @@ name: release
 #     （validate_index.py 对 `-RC` id 跳过 README 漂移检查）。
 #   · 收敛成正式版时**不删** `<插件>-RC` 条目：正式版只升自己那条，-RC 长期保留给后续 rc 覆盖
 #     （用户 2026-12-12 定稿）。
-#
-# 下面是 2026-12-11 的旧口径（已被上面替代，留作沿革）：rc 曾直接覆盖 main 里同一个 id。
 
 on:
   push:
@@ -108,10 +106,10 @@ jobs:
           echo "date     : $TS"
           echo "path     : $PATH_URL"
 
-      - name: Update stash-plugins index (rc → extra -RC entry, stable → bump + drop -RC)
+      - name: Update stash-plugins index (rc → extra -RC entry, stable → bump own entry only)
         # 同一份 plugins/main/index.yml，两条互不相干的条目：
-        #   rc     → 追加/更新 `- id: <插件>-RC` 条目（正式版条目、README 都不动）
-        #   正式版 → 升正式版条目，并**删掉** `<插件>-RC` 条目（rc 已收敛）
+        #   rc     → upsert `- id: <插件>-RC` 条目（正式版条目、README 都不动）
+        #   正式版 → 只升正式版条目，`-RC` 条目原样保留（想试装测试版的入口不关）
         # 判断用 tag 而非 version，两者本来就同源（version = tag 去掉 `<插件>-v` 前缀）。
         env:
           PLUGIN_ID: ${{ steps.ver.outputs.plugin_id }}
@@ -126,7 +124,7 @@ jobs:
           if [ -z "$STASH_PLUGINS_TOKEN" ]; then
             echo "⚠ STASH_PLUGINS_TOKEN secret not set — skipping index update"
             echo "  Manual update needed: clone k6cc/stash-plugins, edit plugins/main/index.yml"
-            echo "  rc: add/update the '<plugin>-RC' entry; stable: bump the plugin entry and delete '<plugin>-RC'"
+            echo "  rc: add/update the '<plugin>-RC' entry; stable: bump the plugin entry (keep '<plugin>-RC')"
             exit 0
           fi
           git clone https://x-access-token:${STASH_PLUGINS_TOKEN}@github.com/k6cc/stash-plugins.git /tmp/stash-plugins

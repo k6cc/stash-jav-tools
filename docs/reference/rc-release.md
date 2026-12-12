@@ -3,13 +3,13 @@
 > **读这文件的时机**：要把还没定型的改动先给部分用户试装时（大功能、口径变更、需要真实大库验证的优化）。日常正式发版见根 `AGENTS.md` 发版节；新插件首发见 `new-plugin-release.md`。
 > 2026-12-12 定稿（第三版）。前两版都作废并已清理：① rc 直接覆盖 main 里同一个 id 的条目；② rc 另开一条 `plugins/rc` 独立源。中途还试过「打包时把包身份改成 `<插件>-RC`」，也已删除 —— 原因见 §1。
 
-一句话口径：**rc 进主安装索引、另起一个 `<插件>-RC` 条目，但包内身份一个字不改**（与正式版同一个插件 id，共用设置与数据）；正式版条目与两处 README 不动；**装 rc 前必须先卸载正式版**；收敛时删掉 `-RC` 条目。
+一句话口径：**rc 进主安装索引、另起一个 `<插件>-RC` 条目，但包内身份一个字不改**（与正式版同一个插件 id，共用设置与数据）；正式版条目与两处 README 不动；**装 rc 前必须先卸载正式版**；收敛时**只升正式版条目，`-RC` 条目长期保留**（2026-12-12 用户定稿）。
 
 ## 0. 日常发版节奏（用户 2026-12-12 定稿）
 
 1. **改动先只存本地，不发版**：代码 + 文档提交进仓库就行，不动版本号、不推 tag、不建 release。
 2. **需要线上验证时才发 RC**：同一轮里 rc 号递增（`-rc4` → `-rc5` …），每次都是 Pre-release，正文首行「安装前请先卸载正式版」。
-3. **RC 通过后再发正式版**：合并版本号去掉 `-rcN`、根 README 版本表恢复、正式版 release 顺带删掉索引里的 `-RC` 条目。
+3. **RC 通过后再发正式版**：合并版本号去掉 `-rcN`、根 README 版本表恢复；**正式版 release 只升正式版条目，`-RC` 条目保留不动**（后续 rc 继续覆盖它）。
 4. **安装索引可以长期保留 `-RC` 条目**：后续多轮线上测试都只发新的 RC 版本，反复覆盖这一条，不占正式版条目、也不改正式版版本号。
 5. 没有用户明确指令就不发版（不改版本号、不推 tag、不建 release）。
 
@@ -45,12 +45,12 @@
   name: stashDiscover
   metadata:
     description: "Finds scenes on your stash-box instances that your library doesn't own yet — …"
-  version: 2.9.36
+  version: 2.10.0
   ...
 - id: stashDiscover-RC
   name: stashDiscover-RC
   metadata:
-    # 固定一句英文：测试分支 + 先卸正式版 + 收敛后卸载重装。不复述正式版介绍，也不从插件 yml 同步。
+    # 固定一句英文：测试分支 + 先卸正式版 + 想回正式版就卸载重装。不复述正式版介绍，也不从插件 yml 同步。
     description: "Test build of the stashDiscover feature branch, not the stable release — uninstall the stable stashDiscover before installing it (both share the same plugin id, so the test build is silently skipped otherwise), and reinstall stashDiscover from the same source to go back."
   version: 2.10.0-rc4
   date: ...
@@ -59,6 +59,7 @@
 ```
 
 - 已存在就就地更新（version/date/path/sha256/description），不存在就追加到文件末尾
+- **两条长期并存**：正式版收敛到 `2.10.0` 之后，`-RC` 条目仍留在原地（版本号停在最后发过的那版 rc），后续发新 rc 时覆盖它 —— 正式版 release **不再删**这条（2026-12-12 定稿）
 - **README 两处都不动**：rc 跳过 `sync_readme.py`；`-RC` 条目故意不进 README 插件表，`validate_index.py` 对 `-RC` id 跳过「README 漂移」检查（其余字段照常校验：`metadata` 块、sha256 格式、id 不重复）
 - `stash-plugins` 的 `sync_readme.py` 的 `parse_index` 也会跳过 `-RC` 条目
 
@@ -79,7 +80,7 @@
 1. 包列表卸载 `stashDiscover - RC` —— 只删该目录与 manifest（`manager.go:342-354`），**不碰 `plugin-data` 与设置**
 2. 再从同一源装正式版条目即可，关注 / 忽略 / 偏好 / 镜像原样还在
 
-**收敛**：正式版 release 升正式版条目 + 用 awk 整块删掉 `-RC` 条目（`cat -s` 收空行）。因为数据本来就是同一份，用户侧只需要「卸载 RC 包 → 装正式版」，不需要迁移。
+**收敛**：正式版 release 只升正式版条目（`-RC` 条目原样保留，见 §2）。因为数据本来就是同一份，用户侧只需要「卸载 RC 包 → 装正式版」，不需要迁移；不卸载直接装正式版不会被加载（同 id 正式版字典序在前，见 §1）。
 
 ## 4. 发 rc 前检查
 
@@ -95,9 +96,9 @@
 
 1. `gh run list --limit 1` → run 成功
 2. `gh release view <tag> --json isPrerelease,body` → `isPrerelease: true`，body 里有「安装前请先卸载正式版」
-3. **索引里有两条**：`curl -s "https://k6cc.github.io/stash-plugins/plugins/main/index.yml?cb=$(date +%s)" | grep -A6 "id: stashDiscover"` → 正式版条目仍是 `2.9.36`，另有 `- id: stashDiscover-RC` / `2.10.0-rc4`
+3. **索引里有两条**：`curl -s "https://k6cc.github.io/stash-plugins/plugins/main/index.yml?cb=$(date +%s)" | grep -A6 "id: stashDiscover"` → 正式版条目是新版（如 `2.10.0`），另有 `- id: stashDiscover-RC` 保持原样（发正式版不删它）
 4. **README 仍是正式版**：根表与 `stash-plugins` 表都没变
-5. **包内身份未改**：`unzip -p <zip> stashDiscover.yml | grep -E '^(name|version):'` → `name: stashDiscover`、`version: 2.10.0-rc4`
+5. **包内身份未改**：`unzip -p <zip> stashDiscover.yml | grep -E '^(name|version):'` → `name: stashDiscover`、`version: 2.10.0-rc4`（正式版则 `2.10.0`）
 6. Pages：`gh api repos/k6cc/stash-plugins/pages --jq .status` 应为 `built`
 
 ## 6. rc 期间的施工约束（判据，不是建议）

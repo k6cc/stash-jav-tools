@@ -16,14 +16,17 @@ name: release
 #
 # rc / beta（tag 带 -rc）：2026-12-12 用户定稿口径 —— rc 进**主安装索引**，但**另起一个
 # 独立条目**（id / name 都带 `-RC`，如 `stashDiscover-RC`），正式版条目一字不动。
-#   · 打包时把包内 yml 的 `name:` 改成 `<插件>-RC`：Stash 按「索引条目 id == 包内 name」
-#     记账，不一致会显示未安装、也匹配不到更新。所以 rc 对 Stash 而言是**另一个插件**
-#     （独立设置项、独立包管理行），与正式版可并存，但数据目录与浏览器键是同一份。
-#   · 条目 description 只写一句「这是测试分支 + 正式版上线后要卸载重装」，**不复述正式版
-#     介绍**，也不从插件 yml 同步（rc 分支跳过 DESCRIPTION 同步）。
+#   · **包内身份一个字不改**：yml 文件名、`name:`、`PLUGIN_ID`、路由、`NAV_ID` 全保持正式版那套。
+#     Stash 的插件 id 取 yml **文件名**（`pkg/plugin/config.go:442`），`name:` 只用于显示，安装器
+#     也只按索引条目 id 建目录（`pkg/pkg/manager.go:304`）—— 所以 rc 与正式版同一个插件 id、
+#     共用设置与 `plugin-data`，切版本不用迁移。代价是同 id 只加载一个（目录字典序正式版在前），
+#     所以**必须先卸载正式版再装 rc**。
+#   · 条目 description 只写一句「这是测试分支 + 装前先卸正式版」，**不复述正式版介绍**，
+#     也不从插件 yml 同步（rc 分支跳过 DESCRIPTION 同步）。
 #   · README 版本表始终只反映正式版：rc 跳过 sync_readme.py；`-RC` 条目也故意不进 README
 #     （validate_index.py 对 `-RC` id 跳过 README 漂移检查）。
-#   · 收敛成正式版时，正式版 release 会**删掉 `<插件>-RC` 条目**并把正式版条目升上去。
+#   · 收敛成正式版时**不删** `<插件>-RC` 条目：正式版只升自己那条，-RC 长期保留给后续 rc 覆盖
+#     （用户 2026-12-12 定稿）。
 #
 # 下面是 2026-12-11 的旧口径（已被上面替代，留作沿革）：rc 曾直接覆盖 main 里同一个 id。
 
@@ -194,12 +197,8 @@ jobs:
               in_block && /^  sha256: / { print "  sha256: " sha; next }
               { print }
               ' plugins/main/index.yml > /tmp/index.yml && mv /tmp/index.yml plugins/main/index.yml
-              # 收敛：删掉 `<插件>-RC` 这条独立条目（连同它前面的空行），正式版条目升完即无 rc 入口
-              awk -v rid="$RC_ID" '
-              /^- id: / { in_blk = ($3 == rid); if (in_blk) next }
-              in_blk { next }
-              { print }
-              ' plugins/main/index.yml | cat -s > /tmp/index2.yml && mv /tmp/index2.yml plugins/main/index.yml
+              # 收敛成正式版时**不再删** `<插件>-RC` 条目（用户 2026-12-12 定稿）：正式版只升自己那条，
+              # -RC 那条留着，后续多轮线上测试继续发新 rc 覆盖它，想试装测试版的人永远有入口。
               # 校验闸：不合法就整步失败、不推送；同款校验见 stash-plugins 的
               # .github/workflows/validate-index.yml
               python3 scripts/validate_index.py plugins/main/index.yml || {

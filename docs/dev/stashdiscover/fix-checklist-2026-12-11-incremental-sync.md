@@ -536,6 +536,43 @@
 
 > 未测且已知：真断网（只能注入模拟）、≥8 路并发打 TPDB、从索引源安装 rc 全流程、4000 演员大库耗时。
 
+## 19. rc3 之后的三件收尾（2026-12-12）
+
+### 19.1 工作室详情「已达上限 400」
+
+判据不是「条数到了 400 就写死一行」，而是**服务端说这次查询被截了才写**：
+
+| 层 | 改动 | 位置 |
+|---|---|---|
+| py | `is_tpdb and truncated` 时给 catalog 写 `extra["truncated"]=True`，`_ingest(..., extra=extra)` 把键并进 catalog；每次 `_ingest` 重建 catalog，所以下一轮没截断时标记自动消失 | `stashDiscover.py` 的 `do_sync_fetch` / `_ingest` |
+| js | `ensureStudioMirror` 读 catalog 得 `capped`，两个返回点（`fresh && !force` 复用、`sync_fetch` 成功）都带 `truncated`；`getStudioData` 的 mirror 分支透传；`buildStudio` 回 `studioTruncated`；`renderStudioFilter` 在底部 pager 之后、`layoutCardGrid()` 之前追加一行 `.ssd-dp-capnote` | `discover.js` |
+| css | `.ssd-dp-capnote`（居中 / 12px / `var(--sx-tx3)`），放在 `.ssd-dp-subtime` 之后 | `stashDiscover.css` |
+
+文案：`已达上限 400（只显示该工作室最近的 400 部）`。实测（TPDB 源，chip「ManyVids · 355」进详情）：页尾出现该行，数据层 `truncatedFlag:true`；同一源 `incr` 那轮 `rows:39, truncated:false`。
+
+坑：探针里直接调 `SSD.runPluginOp({mode:"sync_fetch", host:...})` 必须传**短 host**（`theporndb.net`），传完整 endpoint（`https://theporndb.net/graphql`）会被 `host != only` 全过滤，py 报「没有找到可用的 stash-box」。
+
+### 19.2 rc 发版口径：另立索引源（正式版条目不动）
+
+用户纠正：rc 应当**另立条目**，正式版的条目一字不动。原实现是 awk 原地覆盖 `plugins/main/index.yml` 里同 id 的 version/date/path/sha，等于每个 rc 都把正式版顶掉（2.9.36 → rc1 → rc2 → rc3 三次都发生了）。
+
+落地方案与验证：
+
+- `stash-plugins` 新增 `plugins/rc/index.yml`（rc 专用源，条目 id 与插件 yml `name` 一致，不加 `-rc` 后缀）+ `scripts/rc_index.py`（`set` / `drop`，保留文件头注释）；`validate_index.py` 对非 main 索引跳过 README 漂移检查、允许空列表；`validate-index.yml` 同时校验 rc 文件
+- `release.yml`：`PRERELEASE=true` 只 upsert rc 源、main 与 README 不动；正式版更新 main 后 `rc_index.py drop` 掉同 id
+- 线上已修：main 的 stashDiscover 回 2.9.36 原值（`stash-plugins@48b8ec1`）、rc3 条目移进 rc 源、`4e35f67` 补脚本
+- Stash 侧实测（测试站临时加 rc 源再撤掉）：`availablePackages(source: rc)` 回 1 条 `stashDiscover 2.10.0-rc3`，`availablePackages(source: main)` 回 25 条且 `stashDiscover 2.9.36` —— 两条源并存、互不覆盖
+
+边界（写进 `reference/rc-release.md` §3/§9）：manifest 记的是安装时的源 URL，**从 rc 源装的实例在条目被移除后不会自动升到正式版**，收敛时需删掉从 main 源重装。
+
+### 19.3 文档口径同步
+
+- `changelog.md` 补 rc1 / rc2 / rc3 / 未发版增量四行
+- `reference/rc-release.md` 按「rc 走独立源」整篇改写；`AGENTS.md` 发版节的 rc 段同步
+- `spec.md` 的 2.9 版留档到 `docs/archive/stashdiscover/spec-2.9.36.md`（备查），现行版补增量镜像一节
+- 已完成的 12-10/12-11 三份施工清单归档到 `docs/archive/stashdiscover/`
+
+
 
 
 

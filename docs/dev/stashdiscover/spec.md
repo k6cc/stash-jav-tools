@@ -475,3 +475,39 @@
 - 旧文档（按主题归档，仅追溯用）：`docs/archive/stashdiscover/`
 - 论坛回复草稿：`docs/forum/`
 - 测试脚本：`stash-testkit/tests/stashDiscover/scripts/`、`measure_home_timeline.py`
+- 2.9.36 时点的本文快照：`docs/archive/stashdiscover/spec-2.9.36.md`（只备查，别照着改代码）
+
+---
+
+## 17. 增量镜像层（2.10.0 起，2026-12-12）
+
+2.9 及以前只有一层：「浏览器缓存（IDB + gzip）↔ 源站直取」。2.10 加了一层**服务端镜像**，前端不再直接问源站，而是问插件进程要块：
+
+```
+源站 (stash-box / TPDB REST)
+   ↓  py 拉一次，落盘（唯一写入口 sync_put）
+plugin-data/stashDiscover/sync/<host>/catalog.json + chunk-*.json   ← 服务端权威
+   ↓  chunk_get（按 catalog 校验 hash，缺块才传）
+浏览器 IDB 全量镜像                                               ← 客户端只做镜像
+```
+
+口径（判据，不是建议）：
+
+| 项 | 值 | 说明 |
+|---|---|---|
+| 块单位 | **ISO 周**，周一起（`2026-W50`） | 边界按 ISO 周确认；预告单独一块（`preview`） |
+| 单块上限 | **2MB**，超了自动切 | 周 → 天（`2026-W50#1210`）→ 四桶（`-2`）→ 仍超则照写并在 catalog 记 `oversized`；预告块同规则 |
+| 增量语义 | **以周为单位重建** | 周内任何一块变了就整周重算，不做块内合并 |
+| 权威方 | 服务端 | 客户端 IDB 只镜像；清浏览器缓存后按 catalog 逐块回填，**不发源站查询** |
+| 清浏览器 | 必然整窗拉一次 | 从 py 的落盘读，不走源站；这是可接受的代价 |
+| 源站故障 | 回读镜像标 `fromCache:"stale"`，**不清缓存** | 离线（`navigator.onLine === false`）一律不发 `chunk_get` / `sync_fetch` |
+| 主刷新 | **只补新增** | `sync_fetch:incr`，不再 `clearHost`；全量重建只在设置页「重建本源缓存」 |
+| 工作室口径 | 按**工作室**为维度，每库最近 **400** 条 | 不是把库内演员的该工作室场景并到一处；被截断时 catalog 记 `truncated`，详情页尾显示「已达上限 400」 |
+| TPDB | 走 REST 落盘（`api.theporndb.net`） | TPDB 无 GQL；前端 TPDB 订阅走「服务端优先」 |
+
+不进镜像：热门榜 / 累计热度（榜单每天重排，7 天前的没有意义）。
+
+**接口**（`runPluginOperation` 的 `mode`）：`sync_fetch`（`incr` / `full`，可带 `scope: studios`）、`chunk_get`、`sync_put`、`meta_*`（原有）。`host` 参数必须传**短域名**（`theporndb.net`），传完整 endpoint 会被 `host != only` 过滤掉。
+
+**rc 与索引**：rc 只进 `plugins/rc/index.yml`（独立源），`plugins/main/index.yml` 与 README 不动；口径见 `docs/reference/rc-release.md`。
+

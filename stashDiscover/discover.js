@@ -2708,7 +2708,6 @@
     stale: {},
     loading: {},      // 数据集加载中标记
     progress: null,   // latest 拉取进度 {done,total}（4a，仅加载态文案）
-    fetchedAt: 0,     // 数据集最新 fetchedAt（本页拿到数据的时间）
     // 镜像真正生成的时间（catalog.generatedAt，毫秒）：页头显示的是这个 ——
     // 「刚拿到」和「数据刚生成」是两回事，重载页面不该显示「刚刚更新」（2026-12-12）
     dataAt: {},
@@ -3974,7 +3973,7 @@
   // 清数据重取（换源 / 改窗口 / 重置设置）：时间戳和首屏记账一起清，
   // 否则页头会挂着上一轮的时间，新请求也不计入「加载中 n/N」
   function resetDataState() {
-    _dp.d = {}; _dp.err = {}; _dp.stale = {}; _dp.fetchedAt = 0;
+    _dp.d = {}; _dp.err = {}; _dp.stale = {};
     _dp.dataAt = {}; _dp.displayAt = 0;
     _dp.dsAt = {}; _dp.booting = {}; _dp.bootTotal = 0;
     _dp.page = 1;
@@ -4091,9 +4090,6 @@
     var pending = keys.some(function (k) { return !!_dp.loading[k]; });
     var anyErr = keys.some(function (k) { return !!_dp.err[k]; });
     if (pending || anyErr) return;
-    var at = 0;
-    keys.forEach(function (k) { at = Math.max(at, _dp.dsAt[k] || 0); });
-    if (at) _dp.fetchedAt = Math.max(_dp.fetchedAt, at);
     // 页头显示「元数据最后一次写回」的时间：latest 镜像时间与角标轮询观察到的
     // catalog 时间取较新，两者都没有就留空（不再回退「本页落地时间」——
     // 那会把「刚打开页面」显示成「刚刚更新」，用户 2026-12-12）。

@@ -24,7 +24,7 @@
 
 所以 rc 包安装后，插件 id 依然是 `stashDiscover` → **设置、`plugin-data/stashDiscover`、关注名单、忽略记录、偏好、镜像全部与正式版共用同一份**，切换版本不需要迁移任何数据。
 
-**代价是同一个 id 只能有一个生效**：两个目录并存时 `ReloadPlugins` 按「插件 id 已存在」直接跳过后加载的那个（`pkg/plugin/plugins.go:147-151`，stderr 只留一行 `plugin ID already exists`）。目录按字典序遍历，`stashDiscover/` 排在 `stashDiscover-RC/` 前面 —— 也就是**正式版永远胜出**，装了 rc 不卸正式版就会「看着装上了、跑的其实是旧版」。这就是发行说明里「安装前请先卸载正式版」的原因，它是功能前提，不是礼貌提示。
+**代价是同一个 id 只能有一个生效**：两个目录并存时 `ReloadPlugins` 按「插件 id 已存在」直接跳过后加载的那个（`pkg/plugin/plugins.go:147-151`，stderr 只留一行 `plugin ID already exists`）。目录按字典序遍历，`stashDiscover/` 排在 `stashDiscover-RC/` 前面 —— 也就是**正式版永远胜出**（已实测，见 §7），装了 rc 不卸正式版就会「看着装上了、跑的其实是旧版」。这就是发行说明里「安装前请先卸载正式版」的原因，它是功能前提，不是礼貌提示。
 
 顺带解释旧现象：rc1–rc3 当初覆盖正式版条目也能装、功能也正常，正是因为身份从来没变（id 一直是 `stashDiscover`），只是版本号变了。
 
@@ -99,7 +99,20 @@
 - 不会产生第二份 `plugin-data`；也**不能**靠它做「正式版 / rc 并行对比」
 - 每次切换版本都要卸载再安装（包管理器层面是两个条目）
 
-## 7. 未验证 / 边界
+## 7. 已验证 / 边界
 
-- 「同 id 两目录只加载一个、且正式版胜出」是读源码得出的（`plugins.go:147-151` + 目录字典序），**尚未真机实证**：rc4 上线后可以在测试站先不卸正式版装一次，看 stderr 那行 `plugin ID already exists`、插件列表版本号没变，即证实
-- 结论对应 Stash master `8777c0b`（2026-12-06）。插件 id 的取法、包管理器 manifest 结构、`ReloadPlugins` 的去重逻辑任一处变化，本文件都要重核
+**「同 id 两目录只加载一个、且正式版胜出」已在测试站真机实证**（2026-12-12，rc4，Stash 2.9.x + 源码 master `8777c0b`）：
+
+| 现场 | 插件列表 `plugins{id version}` |
+| --- | --- |
+| `stashDiscover/`（脚本部署，2.10.0-rc4）+ `stashDiscover-RC/`（包管理器装，yml 版本改成 `9.9.9-marker`） | `stashDiscover 2.10.0-rc4` —— 加载的是正式版目录，rc 目录被跳过 |
+| 同上，把正式版目录临时移出插件根 | `stashDiscover 9.9.9-marker` —— rc 目录可用，且插件 id 仍是 `stashDiscover` |
+| 正式版目录放回 | `stashDiscover 2.10.0-rc4` —— 又回到正式版 |
+
+同时证实的三件事：
+
+- 日志里 install 后紧接着一行 `Error loading plugin plugins\k6cc\stashDiscover-RC\stashDiscover.yml: plugin ID stashDiscover already exists`，`Finished installing packages` 照常打印 —— **包管理器装成功、只是加载被跳过**，不算安装失败
+- 全程 `plugin-data/` 下只有 `stashDiscover` 一个目录，没有 `stashDiscover-RC` —— 两版共用一份数据成立
+- `uninstallPackages` 只删插件目录与 manifest，`plugin-data` 原样保留；卸载是异步的（调用返回后约 3 秒目录才消失），脚本里验现场要等一下再读
+
+边界：结论对应 Stash master `8777c0b`（2026-12-06）。插件 id 的取法、包管理器 manifest 结构、`ReloadPlugins` 的去重逻辑任一处变化，本文件都要重核。

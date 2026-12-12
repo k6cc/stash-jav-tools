@@ -1748,6 +1748,7 @@
         return readSyncScenes(base, wantG).then(function (r) {
           return loadLinkedOwned(host, base.source.endpoint).then(function (lo) {
             var res = buildResult(base, { scenes: r.scenes, fetchedAt: Date.now(),
+                                          mirrorAt: (r.info && r.info.generatedAt) || 0,
                                           linked: lo.linked, ownedKeys: lo.ownedKeys }, "fresh");
             // 不传 opts：后台刷新不占限流队头，也不驱动批量进度文案
             res.refresh = bgRefresh(function () { return refreshDiscover(base, {}); });
@@ -1777,6 +1778,11 @@
       since: base.since, previewCutoff: base.previewCutoff,
       recentDays: base.recentDays, previewDays: base.previewDays,
       fetchedAt: entry.fetchedAt, fromCache: fromCache,
+      // 镜像真正生成的时间（catalog.generatedAt，毫秒）。页头显示它 —— 会话里
+      // 「拿到数据」和「数据是刚生成的」是两回事（2026-12-12 用户）。
+      mirrorAt: entry.mirrorAt || 0,
+      // 忽略名单变化时用它在本地重跑管线（零请求、不出「加载中」帧）
+      raw: { scenes: entry.scenes || [], ownedKeys: entry.ownedKeys || {} },
       linkedCount: linked.length,
       cacheTrim: fromCache === "network" ? null : cacheTrimOf(entry),
       // linked 一并暴露：发现演员"共同出演"排除在库演员（§3.5）、关注视图
@@ -2030,6 +2036,8 @@
                              : ((opts && opts.force) ? Promise.resolve(false) : syncFreshEnough(host));
       var coldBuild = false;
       var staleFallback = false;
+      // 镜像真正生成的时间（catalog.generatedAt）：页头显示它，见 buildResult 的 mirrorAt
+      var mirrorAt = 0;
       return Promise.all([
         loadOwnedKeys(),
         gated.then(function (fresh) {
@@ -2040,13 +2048,20 @@
               return scenes;
             });
           }
-          if (fresh) return readSyncScenes(base, usedGenders).then(function (r) { return r.scenes; });
+          if (fresh) return readSyncScenes(base, usedGenders).then(function (r) {
+            mirrorAt = (r.info && r.info.generatedAt) || 0;
+            return r.scenes;
+          });
           return ensureServerScenes(base).then(function () {
             // sync_fetch 补完新增后必须真去拼一次（点了刷新要看到新场景）；
             // 但不传 full：catalog 里变了的那几块按哈希拉，整份重下只留给重建。
             return readSyncScenes(base, usedGenders);
           })
-            .then(function (r) { coldBuild = !!r.cold; return r.scenes; })
+            .then(function (r) {
+              coldBuild = !!r.cold;
+              mirrorAt = (r.info && r.info.generatedAt) || 0;
+              return r.scenes;
+            })
             .catch(function (e) {
               // 源站连不上：不清缓存、不把首屏顶成错误页 —— 有本机镜像就先出镜像
               // （fromCache="stale"，状态行照旧显示「（显示的是上次缓存）」）。
@@ -2070,6 +2085,7 @@
         cacheWriteLinked(host, linked);
         cacheWriteOwned(host, ownedKeys);
         return buildResult(base, { sinceIsoDate: base.since, fetchedAt: Date.now(),
+                                   mirrorAt: mirrorAt,
                                    scenes: scenes, linked: linked, ownedKeys: ownedKeys },
                            staleFallback ? "stale" : "network");
       });
@@ -2422,6 +2438,7 @@
           return readStudioMirror(base).then(function (mir) {
             if (!mir) return mirror();
             return buildStudio(base, { sinceIsoDate: base.since, fetchedAt: Date.now(),
+                                       mirrorAt: (mir.info && mir.info.generatedAt) || 0,
                                        scenes: mir.scenes, truncated: !!st.truncated }, "mirror");
           });
         }, mirror);
@@ -2501,6 +2518,7 @@
       }
       return {
         source: base.source, fetchedAt: entry.fetchedAt, fromCache: fromCache,
+        mirrorAt: entry.mirrorAt || 0,
         studioCount: studios.length,
         items: capStudio(items, overviewCapPerStudio()),
         publishedItems: capStudio(publishedItems, overviewCapPerStudio()),
@@ -2639,17 +2657,43 @@
   window.addEventListener("ssd:ignore-changed", function () {
     try { if (SSD.dpIgnore) SSD.dpIgnore.reload(); } catch (_) {}
     try { ignViewInvalidate(); } catch (_) {}   // 名单变了，管理页那块要重取
-    _dp.d = {};
-    _dp.err = {};
-    ensureData(viewDataKeysWithHeader(_dp.view));
+    // 手里有上次的原始场景（buildResult 的 raw）就在本地重跑管线：零请求、同步完成、
+    // 不会把模块打回骨架。以前是无条件 `_dp.d = {}` + ensureData，等于整页重画一次，
+    // 启动时 adopt 忽略名单会派发这个事件 → 用户看到「有 → 空(加载中…) → 有」（2026-12-12）。
+    var keys = viewDataKeysWithHeader(_dp.view);
+    if (rebuildFromRaw(keys)) { render(); return; }
+    // 实在没有原始数据：只清没有 raw 的那几集，不要连累已经画好的模块
+    var rest = keys.filter(function (k) { return !(_dp.d[k] && _dp.d[k].raw); });
+    rest.forEach(function (k) { delete _dp.d[k]; delete _dp.err[k]; });
+    if (rest.length) ensureData(rest);
     render();
   });
+
+  // 忽略名单变化时用上次的原始场景在本地重跑一遍管线。raw 是 filterPipeline 之前的
+  // 全量场景，所以剪枝结果跟重新取数一致（被忽略的场景本来就还在缓存里）。
+  // 返回 true 表示本屏有数据在本地重跑过了，调用方不必再发请求。
+  function rebuildFromRaw(keys) {
+    var done = false;
+    (keys || []).forEach(function (k) {
+      var d = _dp.d[k], raw = d && d.raw;
+      if (!d || !raw) return;
+      var base = { source: d.source, since: d.since, previewCutoff: d.previewCutoff,
+                   recentDays: d.recentDays, previewDays: d.previewDays };
+      _dp.d[k] = buildResult(base, { scenes: raw.scenes, linked: d.linked,
+                                     ownedKeys: raw.ownedKeys, fetchedAt: d.fetchedAt,
+                                     mirrorAt: d.mirrorAt }, d.fromCache);
+      if (k === "latest") _dp.followSeq = null;   // 关注序列的信号要重算
+      done = true;
+    });
+    return done;
+  }
 
 
   // ═══ 页面状态 + 关注/已读 store + 视图机（设计文档 §3/§6/§8）════════════
   var _dp = {
     view: "overview", // overview|follow|latest|trending|preview|performers|studios|settings|perfFilter|studioFilter
     d: {},            // 数据集缓存: latest(=getDiscoverData) trending studios trendingPerf
+    lastLatest: null, // 上一份 latest 结果：清空瞬间给关注视图顶着用，避免闪「加载中」
     err: {},          // 数据集错误（重试可清）
     // 手动/静默刷新失败、手里还有旧数据的数据集（2026-12-02）：数据保留、模块常驻
     // 降暗 + 页头「刷新失败」，直到这一集成功或重开页面（缓存已在开刷时清掉）。
@@ -2658,7 +2702,11 @@
     stale: {},
     loading: {},      // 数据集加载中标记
     progress: null,   // latest 拉取进度 {done,total}（4a，仅加载态文案）
-    fetchedAt: 0,     // 数据集最新 fetchedAt（页头相对时间）
+    fetchedAt: 0,     // 数据集最新 fetchedAt（本页拿到数据的时间）
+    // 镜像真正生成的时间（catalog.generatedAt，毫秒）：页头显示的是这个 ——
+    // 「刚拿到」和「数据刚生成」是两回事，重载页面不该显示「刚刚更新」（2026-12-12）
+    dataAt: {},
+    displayAt: 0,
     search: "", page: 1,
     previewSort: "date-asc", // 预告的会话内排序（重开页面回到发布日期升序）
     popSort: "hot", // 热门 / 累计热度的会话内排序（重开页面回到原榜顺序）
@@ -3921,6 +3969,7 @@
   // 否则页头会挂着上一轮的时间，新请求也不计入「加载中 n/N」
   function resetDataState() {
     _dp.d = {}; _dp.err = {}; _dp.stale = {}; _dp.fetchedAt = 0;
+    _dp.dataAt = {}; _dp.displayAt = 0;
     _dp.dsAt = {}; _dp.booting = {}; _dp.bootTotal = 0;
     _dp.page = 1;
     setRefreshNote(null);
@@ -4039,6 +4088,13 @@
     var at = 0;
     keys.forEach(function (k) { at = Math.max(at, _dp.dsAt[k] || 0); });
     if (at) _dp.fetchedAt = Math.max(_dp.fetchedAt, at);
+    // 页头显示「数据什么时候生成的」：以 latest（镜像主数据集）的 catalog.generatedAt
+    // 为准；它没有镜像时间（离线回落/老缓存）才退回本页落地时间。
+    // 不取各集最大值 —— 热门榜、工作室这些没有镜像的集刚落地就把「刚刚更新」顶上来，
+    // 页头又会变回「本页什么时候打开的」，正是这次要改掉的东西（2026-12-12）。
+    var shown = _dp.dataAt["latest"] || 0;
+    if (!shown) keys.forEach(function (k) { shown = Math.max(shown, _dp.dsAt[k] || 0); });
+    if (shown) _dp.displayAt = shown;
   }
 
   // 累计热度自己的更新时间：节点上是 data-at，按它重算「刚刚 / N 分钟前」。
@@ -4065,7 +4121,7 @@
       return tc("加载中 " + Math.max(0, total - bp) + "/" + total,
         "Loading " + Math.max(0, total - bp) + "/" + total);
     }
-    var base = relTime(_dp.fetchedAt);
+    var base = relTime(_dp.displayAt || _dp.fetchedAt);
     var note = _dp.refreshNote;
     // 失败类不带 until（常驻到下次成功），结果类 10 秒后自动退回纯时间
     var live = !!note && (!note.until || Date.now() <= note.until);
@@ -4202,6 +4258,7 @@
         _dp.d[k] = r; _dp.loading[k] = false;
         if (k === "latest") { _dp.progress = null; _dp.followSeq = null; }
         _dp.dsAt[k] = r.fetchedAt || 0;
+        _dp.dataAt[k] = r.mirrorAt || 0;
         // 这一集拿到新的了：撤掉降暗标记，全部撤完页头失败字样自然消失
         clearStale(k);
         stampFetchedAt();
@@ -4232,6 +4289,7 @@
           // SWR 回填也是一次换数据：分组顺序跟着新数据重排
           if (k === "latest") _dp.followSeq = null;
           _dp.dsAt[k] = fresh.fetchedAt || _dp.dsAt[k] || 0;
+          _dp.dataAt[k] = fresh.mirrorAt || _dp.dataAt[k] || 0;
           clearStale(k);
           clearFailNoteIfRecovered();
           stampFetchedAt();
@@ -7170,7 +7228,11 @@
   }
 
   function renderFollow(c) {
-    var d = _dp.d.latest;
+    // 上一份可用结果：数据集被清掉的那一瞬（换源、重建、忽略名单 adopt）先拿它顶着，
+    // 别把已经画出来的演员组换成「加载中…」再画回来（用户 2026-12-12：刷新网页时
+    // 关注列表会「有 → 空(加载中…) → 有」）。
+    if (_dp.d.latest) _dp.lastLatest = _dp.d.latest;
+    var d = _dp.d.latest || _dp.lastLatest;
     var allFollow = followList();
     if (!d) {
       if (_dp.err.latest) { c.appendChild(stateBox("error", errText(_dp.err.latest), retryLatest)); return; }
@@ -10337,9 +10399,10 @@
       refs.updated.classList.toggle("is-fail", !!(rn && rn.fail && !rn.soft));
       refs.updated.classList.toggle("is-soft", !!(rn && rn.fail && rn.soft));
       // 悬停可核验：一是完整状态文案（481–560 最长组合会被省略），
-      // 二是绝对刷新时间（用户怀疑没刷新时能自己查）。
-      var absTip = _dp.fetchedAt
-        ? tc("上次刷新 " + fmtClock(_dp.fetchedAt), "Last refresh " + fmtClock(_dp.fetchedAt))
+      // 二是镜像真正生成的时间（页头相对时间显示的就是它）。
+      var shownAt = _dp.displayAt || _dp.fetchedAt;
+      var absTip = shownAt
+        ? tc("镜像生成 " + fmtClock(shownAt), "Mirror built " + fmtClock(shownAt))
         : "";
       if (st || absTip) {
         refs.updated.title = absTip ? (st ? st + "\n" + absTip : absTip) : st;

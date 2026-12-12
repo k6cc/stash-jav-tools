@@ -191,6 +191,14 @@
   // 返回 {host, scope, rev, changed:[块key], removed:[块key], bytes, rows, reused:bool}
   // full=true 才整份重下（首建 / 设置页「重建本源镜像」）。主刷新不要传 full：
   // sync_fetch 已经把 catalog 的块哈希更新了，按哈希比对本就能认出变了的那几块。
+  // catalog.generatedAt 是秒（py 用 int(time.time())）→ 统一换成毫秒给页头用；
+  // 缺字段/异常值回 0，调用方据此退回「本页落地时间」。
+  function catAt(cat) {
+    var s = Number((cat && cat.generatedAt) || 0);
+    if (!s) return 0;
+    return s < 1e12 ? s * 1000 : s;
+  }
+
   function pull(host, opts) {
     opts = opts || {};
     var full = !!opts.full;
@@ -224,7 +232,7 @@
 
         if (!changed.length && !removed.length) {
           return { host: host, scope: scope, rev: cat.rev, changed: [], removed: [],
-                   bytes: bytes, rows: rows, reused: true };
+                   bytes: bytes, rows: rows, reused: true, generatedAt: catAt(cat) };
         }
 
         // 丢掉已经不在服务端的块（full 替换后源站删条目、窗口滑出去的块）
@@ -233,7 +241,7 @@
           .then(function (hashes) {
             return metaPut(h, scope, cat, hashes).then(function () {
               return { host: host, scope: scope, rev: cat.rev, changed: changed, removed: removed,
-                       bytes: bytes, rows: rows, reused: false };
+                       bytes: bytes, rows: rows, reused: false, generatedAt: catAt(cat) };
             });
           });
       });

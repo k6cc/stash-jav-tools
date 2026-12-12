@@ -4081,8 +4081,9 @@
     }
   }
   // 页头时间只在「这页依赖全部成功落地」时才前进：以前 Math.max 任一数据集落地就盖章，
-  // 会出现「刚刚更新」挂着、主场景卡还在骨架（用户 2026-12-02 实测 2s 盖章 / 6.1s 才有卡）
-  function stampFetchedAt() {
+  // 会出现「刚刚更新」挂着、主场景卡还在骨架（用户 2026-12-02 实测 2s 盖章 / 6.1s 才有卡）。
+  // 现在它不再记「本页何时落地」，只决定页头显示哪个元数据时间（2026-12-12）。
+  function stampHeaderTime() {
     var all = viewDataKeysWithHeader(_dp.view);
     var keys = all.filter(function (k) { return !SECONDARY_DATASETS[k]; });
     // 这一页只有次级榜单（热门 › 累计热度）：页头保持主数据时间，不动
@@ -4275,7 +4276,7 @@
         _dp.dataAt[k] = r.mirrorAt || 0;
         // 这一集拿到新的了：撤掉降暗标记，全部撤完页头失败字样自然消失
         clearStale(k);
-        stampFetchedAt();
+        stampHeaderTime();
         // 源列表不再由取数结果回吐（2026-12-10）：它是配置面，只由 ensureSourceList
         // 与 refreshAll 从 getStashBoxes 写；这里只把下拉的选中项同步一次。
         if (k === "latest") syncSourceSelect();
@@ -4306,7 +4307,7 @@
           _dp.dataAt[k] = fresh.mirrorAt || _dp.dataAt[k] || 0;
           clearStale(k);
           clearFailNoteIfRecovered();
-          stampFetchedAt();
+          stampHeaderTime();
           if (k === "latest") syncSourceSelect();
           afterDataset(k);
         });

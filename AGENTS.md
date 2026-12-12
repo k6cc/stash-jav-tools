@@ -8,7 +8,8 @@
 
 **用户说「发版」但没给版本号时，默认只递增最后一位（patch）**（2026-12-11 用户定的口径）：`v1.3.1 → v1.3.2`，不做 minor / major 判断、不因为「这轮改动看起来大」自己跳号。只有用户明确写出 `vX.Y.Z`、或明说「升 minor / major」时才按那个来；拿不准就问一句，别先改版本号。
 
-**rc / 测试版（2026-12-12 定稿，以此为准）**：大功能先给部分用户试装时版本号带 `-rcN`（如 `2.10.0-rc4`），tag 同名 `stashDiscover-v2.10.0-rc4`。rc **进主安装索引、另起一个独立条目** `- id: stashDiscover-RC`，正式版条目一字不动；**包内身份一个字不改**（yml 文件名、`name:`、`PLUGIN_ID`、路由、`NAV_ID` 全部保持正式版那套）。依据：Stash 的插件 id 取 yml **文件名**（`pkg/plugin/config.go:442`），`name:` 只用于显示，安装器也只按索引条目 id 建目录（`pkg/pkg/manager.go:304`）—— 所以条目 id 可以和插件 id 不同，rc 与正式版**共用同一个插件 id、共用设置与 `plugin-data`**（关注/忽略/偏好/镜像同一份），切换版本不需要迁移数据。代价是同一个 id 只能有一个生效：两目录并存时 `ReloadPlugins` 跳过后加载的那个（`plugins.go:147`），目录字典序上正式版在前 → **必须先卸载正式版再装 rc**，发行说明 body 与 `-RC` 条目的 description 都写死了这句。`-RC` 条目的 `metadata.description` 固定一句英文（测试分支 + 先卸正式版 + 收敛后卸载重装），**不复述正式版介绍、也不从插件 yml 同步**。README 版本表始终只反映正式版：rc 跳过 `sync_readme.py`，`-RC` 条目故意不进 README（`validate_index.py` 对 `-RC` id 跳过漂移检查）。**收敛成正式版时只升正式版条目，`<插件>-RC` 条目长期保留**（2026-12-12 用户定稿）：后续多轮线上测试继续发新 rc 覆盖那一条，想试装测试版的人随时有入口。完整口径见 `docs/reference/rc-release.md`。
+**rc / 测试版**：走快车道，规则单独一节（见下方「rc / 测试版发版」），不走本节的清理与复核。
+
 **权威版本号 = 各插件 `<name>.yml` 的 `version:`**，其余位置必须与之一致。通用同步项：
 
 - 根 `README.md` 版本表（含全部 14 插件，发版必同步）
@@ -47,6 +48,16 @@
 - **多 tag 一次 `git push --tags` 可能不触发 workflow**（2026-12-07 实测：远端 tag 全部更新成功、Actions 却 0 个 run，等 3 分钟也没有）：删掉再逐个重推即可 —— `git push origin :refs/tags/<tag>; git push origin refs/tags/<tag>`；推完用 `gh api "repos/k6cc/stash-jav-tools/actions/runs?head_sha=<sha>"` 看 `total_count` 不为 0，再进第 6 步验证
 - Windows：git 提示 LF→CRLF 属正常，不影响内容；commit 用 `-m "..."`、命令链用 `;`（勿用 `&&`/`||`，PowerShell 5.1 不支持）；**受限沙箱环境下 `git push` 可能因 schannel TLS 握手失败被拦**（`fatal: unable to access ... schannel: failed to receive handshake`）——push/tag 推送需在沙箱外执行，commit/add 等本地操作不受影响
 - **新插件首次发布**（仓库中无其发布条目时）另需 release.yml 白名单 + stash-plugins 占位符两步，见 `docs/reference/new-plugin-release.md`
+
+## rc / 测试版发版（快车道）
+
+把还没定型的改动快速给部分用户试装时用它。**rc 不走完整发版流程**：不做「发版前先清理」，推送后也不逐项做发后复核（瞄一眼 run 成功即可）；那套只对正式版强制。
+
+- 版本号：正式版号 + `-rcN`（如 `2.10.0-rc4`），tag 同名 `stashDiscover-v2.10.0-rc4`；同一轮里 rc 号递增。
+- **只改两处**：插件 yml 的 `version:`、代码里的版本位（如 `stashDiscover.js` 的 `PLUGIN_VERSION`）。**插件 `README.md` 头部 note 与根 `README.md` 版本表都不动** —— note 只保留最新一条、本身带版本号，rc 不需要另写说明。
+- 索引：rc 自动进主安装索引、另起独立条目 `- id: <插件>-RC`（正式版条目一字不动；两处 README 都不动）。**包内身份一个字不改**（yml 文件名、`name:`、`PLUGIN_ID`、路由、`NAV_ID` 全保持正式版那套）——Stash 的插件 id 取 yml 文件名，所以 rc 与正式版同一个 id、共用设置与 `plugin-data`；同 id 只加载一个且正式版字典序在前，故**发行说明首行写死「安装前请先卸载正式版」**。
+- 收敛：发正式版时只升正式版条目，`<插件>-RC` 条目长期保留，后续 rc 覆盖它。
+- 完整口径与检查表：`docs/reference/rc-release.md`。
 
 ## 文件编辑（agent 工作约定）
 

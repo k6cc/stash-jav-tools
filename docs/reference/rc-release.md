@@ -86,13 +86,17 @@
 
 - [ ] yml `version` 与 tag 一致，都带 `-rcN`
 - [ ] 代码内版本位同步（`PLUGIN_VERSION` / banner / docstring）
-- [ ] 插件 `README.md` 头部 note 标明这是测试版
+- [ ] **插件 `README.md` 不动**（2026-12-12 用户定稿）：note 只保留最新一条、本身带版本号，rc 不必另写测试版说明
 - [ ] **不要改包内身份**：yml 文件名、`name:`、`PLUGIN_ID`、路由 `/plugins/<id>`、`NAV_ID` 全部保持正式版那套
 - [ ] **两处 README 都不动**；`-RC` 条目也不要手工写进 README
 - [ ] 语法校验（`node --check` / `python -m py_compile`）
 - [ ] 测试站冒烟注意：测试站的 `stashDiscover` 是 `deploy_plugin.py` 直接放进 `plugins/k6cc/` 的、**没有 manifest**；用包管理器装 `-RC` 会新建 `plugins/k6cc/stashDiscover-RC/`，两目录同 id → 只有先到的那个生效。验证「包管理器装的 rc 能不能跑」时先把脚本部署的目录挪走
 
+**rc 可以跳过的（2026-12-12 用户定稿）**：AGENTS.md 发版流程里的「发版前先清理：临时文件 / 旧注释 / 死代码」和推送后的「确认插件源已换成新版本」等逐项复核，rc 一律不做 —— 瞄一眼 workflow run 成功就直接去装。这两步只对正式版强制。
+
 ## 5. 发 rc 后验证
+
+rc 只做 1–2 这两步（run 成功、是 Pre-release），确认完就可以去装；3–6 留给正式版或出问题时排查。
 
 1. `gh run list --limit 1` → run 成功
 2. `gh release view <tag> --json isPrerelease,body` → `isPrerelease: true`，body 里有「安装前请先卸载正式版」

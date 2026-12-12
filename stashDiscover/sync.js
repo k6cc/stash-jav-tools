@@ -204,8 +204,12 @@
     var full = !!opts.full;
     var scope = normScope(opts.scope);
     var h = nsKey(host, scope);
-    return SSD.runPluginOp({ mode: "chunk_get", host: host, scope: scope }).then(function (r) {
-      var cat = (r && r.catalog) || null;
+    // opts.catalog：调用方刚问过服务端 catalog（角标轮询就是这么做的），
+    // 别为了同一份 1KB 再发一次
+    var catP = opts.catalog ? Promise.resolve(opts.catalog)
+                            : SSD.runPluginOp({ mode: "chunk_get", host: host, scope: scope })
+                                .then(function (r) { return (r && r.catalog) || null; });
+    return catP.then(function (cat) {
       if (!cat || !cat.chunks) throw new Error("服务端没有这个口径的缓存（先跑一次取数）");
       if (cat.fm !== FM) throw new Error("catalog 格式 " + cat.fm + " 与本端 " + FM + " 不一致");
 

@@ -1750,8 +1750,13 @@
             var res = buildResult(base, { scenes: r.scenes, fetchedAt: Date.now(),
                                           mirrorAt: (r.info && r.info.generatedAt) || 0,
                                           linked: lo.linked, ownedKeys: lo.ownedKeys }, "fresh");
-            // 不传 opts：后台刷新不占限流队头，也不驱动批量进度文案
-            res.refresh = bgRefresh(function () { return refreshDiscover(base, {}); });
+            // 打开页面不查询（用户 2026-12-12）：镜像刚写过就到此为止，只读缓存渲染；
+            // 只有 catalog.generatedAt 超过 12 小时（或压根没有）才让 py 回源站补一轮。
+            var genAt = (r.info && r.info.generatedAt) || 0;
+            if (!genAt || (Date.now() - genAt) > SYNC_UPDATE_MS) {
+              // 不传 opts：后台刷新不占限流队头，也不驱动批量进度文案
+              res.refresh = bgRefresh(function () { return refreshDiscover(base, { allowSync: true }); });
+            }
             return res;
           });
         });
@@ -1800,7 +1805,10 @@
   // 场景分块落盘，sync.js 只拉变化块。清浏览器缓存后也不必整窗拉源站。
   // TPDB 例外：queryScenes 恒 null、date 只收 String，取数仍走前端 REST，
   // 取完交给 py 的 sync_put 分块（同一套落盘，前端只多一个交接动作）。
-  var SYNC_REFRESH_MS = 10 * 60 * 1000;
+  // 服务端镜像多久算旧、值得让 py 回源站补一轮（用户 2026-12-12 定稿）：
+  // 打开页面**一次源站查询都不发**，只有 catalog.generatedAt 超过 12 小时才补；
+  // 6 小时的角标轮询节流由主模块自己管，这里不掺和。
+  var SYNC_UPDATE_MS = 12 * 60 * 60 * 1000;
 
   function syncWindowDays() {
     try { var d = dpRecentDays(); if (d > 0) return d; } catch (_) {}
@@ -1929,11 +1937,10 @@
     });
   }
 
-  function syncFreshEnough(host) {
-    return SSD.sync.lastSync(host).then(function (at) {
-      return !!at && (Date.now() - at) < SYNC_REFRESH_MS;
-    });
-  }
+  // 打开页面时「要不要让 py 回源站补一轮」由调用方按 catalog.generatedAt 判好，
+  // 这里只认这个决定（opts.allowSync）或用户主动刷新（opts.force）。
+  // 以前这里再查一次「本机上次 pull 时间」，换浏览器/清缓存后恒为 0，
+  // 会把「有镜像」误判成「该更新了」—— 已退场（2026-12-12）。
 
   // ── 工作室维度镜像（2026-12-12）────────────────────────────────────────────
   // 工作室 tab 的口径是「这个工作室在窗口期内有哪些片」，不是「库内演员的片」的子集：
@@ -2033,7 +2040,7 @@
       // 离线：不发 chunk_get、更不发 sync_fetch，直接拼本机块（"offline" 是个哨兵值）
       var offlineNow = isOffline();
       var gated = offlineNow ? Promise.resolve("offline")
-                             : ((opts && opts.force) ? Promise.resolve(false) : syncFreshEnough(host));
+                             : Promise.resolve(!(opts && (opts.force || opts.allowSync)));
       var coldBuild = false;
       var staleFallback = false;
       // 镜像真正生成的时间（catalog.generatedAt）：页头显示它，见 buildResult 的 mirrorAt
@@ -4088,13 +4095,21 @@
     var at = 0;
     keys.forEach(function (k) { at = Math.max(at, _dp.dsAt[k] || 0); });
     if (at) _dp.fetchedAt = Math.max(_dp.fetchedAt, at);
-    // 页头显示「数据什么时候生成的」：以 latest（镜像主数据集）的 catalog.generatedAt
-    // 为准；它没有镜像时间（离线回落/老缓存）才退回本页落地时间。
-    // 不取各集最大值 —— 热门榜、工作室这些没有镜像的集刚落地就把「刚刚更新」顶上来，
-    // 页头又会变回「本页什么时候打开的」，正是这次要改掉的东西（2026-12-12）。
-    var shown = _dp.dataAt["latest"] || 0;
-    if (!shown) keys.forEach(function (k) { shown = Math.max(shown, _dp.dsAt[k] || 0); });
+    // 页头显示「元数据最后一次写回」的时间：latest 镜像时间与角标轮询观察到的
+    // catalog 时间取较新，两者都没有就留空（不再回退「本页落地时间」——
+    // 那会把「刚打开页面」显示成「刚刚更新」，用户 2026-12-12）。
+    // 热门榜、累计热度随浏览器变，不进这个口径。
+    var shown = Math.max(_dp.dataAt["latest"] || 0, pollMetaAt());
     if (shown) _dp.displayAt = shown;
+  }
+
+  // 角标轮询成功那一次看到的 catalog 时间（主模块写在 poll.v1.genAt，毫秒）。
+  // 轮询也是一次「查询后更新元数据」，6–12 小时区间页头显示的就是它那次。
+  function pollMetaAt() {
+    try {
+      var o = JSON.parse(localStorage.getItem("SSD:dp:poll.v1") || "null") || {};
+      return Number(o.genAt) || 0;
+    } catch (_) { return 0; }
   }
 
   // 累计热度自己的更新时间：节点上是 data-at，按它重算「刚刚 / N 分钟前」。
@@ -4121,7 +4136,7 @@
       return tc("加载中 " + Math.max(0, total - bp) + "/" + total,
         "Loading " + Math.max(0, total - bp) + "/" + total);
     }
-    var base = relTime(_dp.displayAt || _dp.fetchedAt);
+    var base = relTime(Math.max(_dp.displayAt || 0, pollMetaAt()));
     var note = _dp.refreshNote;
     // 失败类不带 until（常驻到下次成功），结果类 10 秒后自动退回纯时间
     var live = !!note && (!note.until || Date.now() <= note.until);
@@ -10400,9 +10415,9 @@
       refs.updated.classList.toggle("is-soft", !!(rn && rn.fail && rn.soft));
       // 悬停可核验：一是完整状态文案（481–560 最长组合会被省略），
       // 二是镜像真正生成的时间（页头相对时间显示的就是它）。
-      var shownAt = _dp.displayAt || _dp.fetchedAt;
+      var shownAt = Math.max(_dp.displayAt || 0, pollMetaAt());
       var absTip = shownAt
-        ? tc("镜像生成 " + fmtClock(shownAt), "Mirror built " + fmtClock(shownAt))
+        ? tc("元数据更新 " + fmtClock(shownAt), "Metadata updated " + fmtClock(shownAt))
         : "";
       if (st || absTip) {
         refs.updated.title = absTip ? (st ? st + "\n" + absTip : absTip) : st;

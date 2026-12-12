@@ -14065,6 +14065,8 @@
       // rev 没变 = 服务端镜像没动过 → 连块都不用拉。
       syncRev: (typeof s.syncRev === "number") ? s.syncRev : -1,
       syncHost: s.syncHost || "",
+      // 上次观察到的 catalog 写回时间（ms）：发现页页头在 6–12 小时档显示它
+      genAt: (typeof s.genAt === "number") ? s.genAt : 0,
     };
   }
   function dpPollSaveState(s) {
@@ -14082,6 +14084,7 @@
       if (patch.scenes) st.scenes = patch.scenes;
       if (typeof patch.syncRev === "number") st.syncRev = patch.syncRev;
       if (patch.syncHost) st.syncHost = patch.syncHost;
+      if (patch.genAt) st.genAt = patch.genAt;
     }
     dpPollSaveState(st);
     dpWriteUnread(n);
@@ -14199,16 +14202,22 @@
   function dpPollSyncRun(ctx) {
     var host = dpSyncHost(ctx.ep);
     var st0 = dpPollState();
-    return dpSyncCatalog(host).then(function (cat) {
-      var genAt = cat ? Number(cat.generatedAt || 0) : 0;
+    // 本轮观察到的 catalog 写回时间（ms）：页头在 6–12 小时档显示的就是它
+    var genMs = 0;
+    function genOf(cat) {
+      var g = cat ? Number(cat.generatedAt || 0) : 0;
       // py 写的是秒级时间戳（实测 1797002728），前端一律按毫秒比 —— 不换算会永远判过期
-      if (genAt && genAt < 1e11) genAt *= 1000;
+      if (g && g < 1e11) g *= 1000;
+      return g;
+    }
+    return dpSyncCatalog(host).then(function (cat) {
+      genMs = genOf(cat);
       // 窗口口径（2026-12-12 实测修）：镜像落在 plugin-data 里、跨设备共享，轮询**完全不碰窗口**
       // —— 收窄会把别人的长窗镜像裁掉（实测 catalog.windowDays 被改成 7、7 块掉到 4 块），
       // 加宽走 incr 又补不上历史（incr 只从水位退一天）。窗口变化一律交给发现页：
       // 它按「窗口变大 / 无 catalog → full，变小 → incr」处理（§6#7）。轮询只按「镜像太旧」补一轮。
       var catDays = cat ? Number(cat.windowDays || 0) : 0;
-      var stale = !cat || !genAt || (Date.now() - genAt) > DP_SYNC_REFRESH_MS;
+      var stale = !cat || !genMs || (Date.now() - genMs) > DP_SYNC_REFRESH_MS;
       if (!stale) return cat;
       var fetchDays = cat ? catDays : (Number(ctx.recentDays) || 0);
       return runPluginOp({ mode: "sync_fetch", host: host, syncMode: "incr", windowDays: fetchDays })
@@ -14216,23 +14225,17 @@
           var src = (r && r.sources && r.sources[0]) || null;
           if (src && src.ok === false) throw new Error(String(src.error || "sync_fetch failed"));
           return dpSyncCatalog(host);
-        });
+        })
+        .then(function (cat2) { genMs = genOf(cat2); return cat2; });
     }).then(function (cat) {
       if (!cat) return dpCachedUnread();
       var rev = Number(cat.rev || 0);
-      if (rev > 0 && st0.syncRev === rev && st0.syncHost === host) return dpCachedUnread();
-      var keys = [];
-      (cat.chunks || []).forEach(function (c) { if (c && c.key) keys.push(String(c.key)); });
-      if (!keys.length) return dpCachedUnread();
-      return runPluginOp({ mode: "chunk_get", host: host, keys: keys }).then(function (r) {
-        var chunks = (r && r.chunks) || {};
-        var scenes = [];
-        Object.keys(chunks).forEach(function (k) {
-          ((chunks[k] || {}).scenes || []).forEach(function (sc) {
-            if (sc && sc.id) scenes.push(sc);
-          });
-        });
-        if (!scenes.length) return dpCachedUnread();
+      if (rev > 0 && st0.syncRev === rev && st0.syncHost === host) {
+        // 服务端没动过：连块都不拉，只把观察到的 catalog 时间记下来给页头
+        return dpPollStamp(dpCachedUnread(), { syncRev: rev, syncHost: host, genAt: genMs });
+      }
+      return dpPollScenes(host, cat).then(function (scenes) {
+        if (!scenes || !scenes.length) return dpCachedUnread();
         // 镜像可能比本机窗口宽（另一台设备加宽过）→ 计数前按本机 cutoff 剔一遍下界，
         // 否则短窗用户的角标会把镜像里窗口外的片也算进来（与发现页口径不符）
         if (ctx.cutoff) {
@@ -14244,13 +14247,37 @@
         var skipPrev = ctx.prefs.notifyPreviewScenes !== true;
         var pollToday = localDateStr(new Date());
         return dpCountUnread(ctx.ep, ctx.mine, scenes, skipPrev, pollToday).then(function (n) {
-          return dpPollStamp(n, { syncRev: rev, syncHost: host });
+          return dpPollStamp(n, { syncRev: rev, syncHost: host, genAt: genMs });
         });
       });
     }).catch(function (e) {
       // 失败：不写 poll.v1、不覆盖角标（与旧路径同约定）
       console.warn("[SSD] follow poll via mirror failed:", e);
       return dpCachedUnread();
+    });
+  }
+
+  // 本轮要数的场景：优先让 sync 层按 catalog 哈希**只拉变化块**、再与本机块拼装
+  //（换设备时本机一块没有，自然是全量拉，但只走 plugin-data，不发源站查询）。
+  // 不在发现页时没有 sync 层（它是那页的依赖），才退回旧的「整份块拉回浏览器」。
+  function dpPollScenes(host, cat) {
+    if (SSD.sync && SSD.sync.refresh) {
+      return SSD.sync.refresh(host, { catalog: cat }).then(function (out) {
+        return (out && out.data && out.data.scenes) || [];
+      });
+    }
+    var keys = [];
+    (cat.chunks || []).forEach(function (c) { if (c && c.key) keys.push(String(c.key)); });
+    if (!keys.length) return Promise.resolve(null);
+    return runPluginOp({ mode: "chunk_get", host: host, keys: keys }).then(function (r) {
+      var chunks = (r && r.chunks) || {};
+      var scenes = [];
+      Object.keys(chunks).forEach(function (k) {
+        ((chunks[k] || {}).scenes || []).forEach(function (sc) {
+          if (sc && sc.id) scenes.push(sc);
+        });
+      });
+      return scenes;
     });
   }
 

@@ -7,7 +7,7 @@
   4. chunk_get      → 不带 keys 返回 catalog，带 keys 返回块内容
   5. 块内容         → details 完整、演员用 id+字典、标签用下标
 
-用法：python stash-testkit/test_sync_chunks.py [--host 127.0.0.1:9999]
+用法：python stash-testkit/tests/stashDiscover/scripts/test_sync_chunks.py [--host 127.0.0.1:9999]
 """
 
 import json
@@ -16,7 +16,7 @@ import sys
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CFG = os.path.join(HERE, "config.json")
+CFG = os.path.join(HERE, "..", "..", "..", "config.json")
 PLUGIN_ID = "stashDiscover"
 HOST_TAG = "test.local:9999"
 

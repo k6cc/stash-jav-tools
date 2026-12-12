@@ -193,6 +193,25 @@ python stash_dev.py gql "$(cat /e/Temp/stash-jav-tools/stash-testkit/tests/stash
 |---|---|---|
 | `probe_mobile_stick.js` | 顶栏 position/height、sticky 元素实际位置、滚动后间隙 | 只读，配 `--vsize 390x844` |
 
+## 增量镜像（2.10：sync 落盘 / 分块 / 浏览器镜像）
+
+改 `sync.js`、`sync_fetch` / `chunk_get` / `sync_put`、块切分、工作室 scope 后先跑这三套，**三套都 ALL PASS 才算过**。
+
+| 脚本 | 验什么 | 会写数据吗 |
+|---|---|---|
+| `test_sync_chunks.py` | **离线**（合成数据，不碰源站）：`sync_put full` → ISO 周分块 + 预告单独成块 + catalog 落盘；同数据重放全 skipped；只多一条只写那一个块；`chunk_get` 无 keys 回 catalog、带 keys 回块内容；单块超 2MB → 天切 → 四桶 → 仍超记 `oversized`；数据缩回整周时分片收回并删文件；分片各按自己 `maxDate` 被 prune | 写 `plugin-data/stashDiscover/sync/test.local:9999`（专用假 host tag，不碰真实源）；`python test_sync_chunks.py [--host 127.0.0.1:9999]` |
+| `test_sync_fetch.py` | 连**真源**的冒烟：TPDB 不再被标 frontend-only（py 走自家 REST）；每个框都带 `since/batches/rows`，成功的源能在 `chunk_get` 看到 catalog 且不含窗口外的块；紧接着再跑增量应为 `written` 空（内容没变就不重写）。**允许因网络失败**，但结构必须对 | 写真实源的 `sync/<host>/`；`python test_sync_fetch.py --days 7` |
+| `test_sync_js.mjs` | 前端同步层（Node 里加载 `stashDiscover/sync.js`，喂已落盘的真实块）：二次 pull 不再取块、`removed` 命中删掉的块、镜像块数跟着减、`force` 全部重拉、`cap` = 配额一半（2G→1G 但不超过 512MB）、`stats` 块数与字节 | 只在 Node 内存里跑，不写浏览器；`node test_sync_js.mjs [host]` |
+
+诊断探针（低频，别进 INVENTORY）：
+
+| 脚本 | 验什么 |
+|---|---|
+| `probe_tpdb_rest.py` | TPDB REST 页量与限速：默认列各收藏站点窗口内片数 / 页数（页长 25）；`--burst 40` 连打 40 个零间隔请求，看状态码 / 延迟分布 / `Retry-After` |
+| `probe_studio_scope.py` | 工作室镜像语义：读 `plugin-data/.../studios` 块与库内演员 id 做交集，证明「工作室维度」里必然含演员不在库内的条目（与演员维度镜像的区别） |
+| `probe_ignore_meta.py` | `meta_merge` 能否从零创建 `meta-ignore.json`（探针键随后删掉）；排查「管理页计数 1、列表 0」即本地有记录、服务端没文件 |
+| `cdp_poll_probe.js` | 页面内探针：起一轮 `pollFollowed(true)`，包 `fetch` 记下每次 `runPluginOperation` 的 `mode` 与 body 大小到 `window.__pollProbe`，用来确认轮询走的是 `chunk_get` 而不是源站 |
+
 ## 不起浏览器的独立脚本
 
 | 脚本 | 用途 |
@@ -213,4 +232,5 @@ python stash_dev.py gql "$(cat /e/Temp/stash-jav-tools/stash-testkit/tests/stash
 `probe_drill_layout.js`、`probe_unread_drill.js`（钻取分页与已读，对应功能已稳定）、
 `probe_cache_trim_setup.js`（2026-12-01 并入 `probe_cache_trim_chip.js`：同一页面会话里裁完立刻断言，拆两趟会被关页写回冲掉）、
 `probe_cache_compress.js`（一次性体积/压缩方案测量，结论在 `changelog.md` 实测表；现在再跑只会读到遗留旧键 `binge.source.*`）、
-`probe_perf_box_queries.js`（一次性 box query 体积测量，已被 `probe_perf_detail_cache.js` 的请求计数覆盖）。
+`probe_perf_box_queries.js`（一次性 box query 体积测量，已被 `probe_perf_detail_cache.js` 的请求计数覆盖）、
+`probe_sync_chunks_shape.py`（2.10 期间用来核对 `chunk_get` 返回形状假设，已被 `test_sync_chunks.py` 的断言完全覆盖，2026-12-12 删）。

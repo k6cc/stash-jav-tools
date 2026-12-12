@@ -9,7 +9,7 @@ import sys
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CFG = os.path.join(HERE, "config.json")
+CFG = os.path.join(HERE, "..", "..", "..", "config.json")
 PLUGIN_ID = "stashDiscover"
 META = r"E:\stashAPP\plugin-data\stashDiscover\meta-ignore.json"
 

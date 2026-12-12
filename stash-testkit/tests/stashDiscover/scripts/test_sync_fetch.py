@@ -8,7 +8,7 @@
   2. 每个源都带 since / batches / rows；成功的源要在 chunk_get 里看到 catalog
   3. 紧接着再跑一次增量：不该再有整块重写（内容没变 → written 为空）
 
-用法：python stash-testkit/test_sync_fetch.py [--days 7]
+用法：python stash-testkit/tests/stashDiscover/scripts/test_sync_fetch.py [--days 7]
 """
 
 import json
@@ -17,7 +17,7 @@ import sys
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CFG = os.path.join(HERE, "config.json")
+CFG = os.path.join(HERE, "..", "..", "..", "config.json")
 PLUGIN_ID = "stashDiscover"
 
 fails = []

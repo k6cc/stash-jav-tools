@@ -10,7 +10,7 @@
  *   4. 服务端删块：removed 生效，镜像跟着减
  *   5. force：忽略指纹整份重拉
  *
- * 用法：node stash-testkit/test_sync_js.mjs [host]
+ * 用法：node stash-testkit/tests/stashDiscover/scripts/test_sync_js.mjs [host]
  */
 import fs from "node:fs";
 import path from "node:path";

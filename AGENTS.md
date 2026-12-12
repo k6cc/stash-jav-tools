@@ -123,7 +123,7 @@ return max(LO, min(HI, v))
 - **改带 UI 的插件 `.js` 前**：读 `docs/reference/ui-guidelines.md`（按钮语义/状态切换/搜索框/幂等守卫/窄屏/i18n）。纯后台 Python 插件不适用。
 - **写/改插件 README、论坛帖、或 yml 里 `displayName`/`description` 前**：读 `docs/reference/docs-writing.md`（README 结构与取舍 + 论坛帖规则 + 设置文案规则 + 写完必做的「逐句三问」；论坛草稿在 `docs/forum/`，已 gitignore）。
 - **新插件首次发布前**：读 `docs/reference/new-plugin-release.md`（release.yml 白名单 + stash-plugins 占位符）。
-- **发 rc / 测试版前**：读 `docs/reference/rc-release.md`（版本号带 `-rcN`、不进插件源、Stash 的安装与更新口径、回退方式、rc 期间的数据约束）。
+- **发 rc / 测试版前**：读 `docs/reference/rc-release.md`（版本号带 `-rcN`、只进独立源 `plugins/rc` 不进 main、Stash 的安装与更新口径、回退方式、rc 期间的数据约束）。
 - **做主题适配 / 排查「这个色不跟主题」前**：读 `docs/reference/theme-follow.md`（`--sx-*` 三层结构、采样与派生规则、与主题 `!important` 抢样式的做法）。
 - **动导航栏入口、未读角标或未读口径前**：读 `docs/reference/nav-badge.md`（两条数据路、缓存键与口径版本、跨树事件、`<b>` + `data-n` 与 `data-nav` 的成因）。
 - **不许动「源」的定义**（用户 2026-12-08 锁定）：yml `preferredBox` 管演员页/工作室页的发现 tab，并只作为发现页首次打开（`prefs.source` 为空）时的默认源；发现页源下拉 `prefs.source` 管发现页查询。顺序都是 `prefs.source` → `preferredBox` → 第一个源。**一律按域名（endpoint）比**：`prefs.source` 全等、`preferredBox` 子串；box 名只用于下拉展示，不参与匹配。别再合并两处口径、别再加名字匹配、别把角标改成「匹配不上就换源」。

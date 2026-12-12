@@ -139,6 +139,7 @@ stash-testkit/
 
 ### 工具链
 
+- **`sync_fetch` / `chunk_get` 的 `host` 必须是短域名**（`theporndb.net`）：传完整 endpoint（`https://theporndb.net/graphql`）会被 `host != only` 全部过滤，py 只回「没有找到可用的 stash-box」，看着像没数据其实是参数错。探针里直接调 `SSD.runPluginOp({mode:"sync_fetch", host:...})` 时最容易踩。
 - **Node 的 fetch 默认不读 `HTTPS_PROXY`**：脚本要过代理得自己起 CONNECT 隧道（`tests/stashDiscover/scripts/node_tpdb_harness.js` 已内置这套做法）。
 - **GraphQL 查询写 `.py` 脚本文件**，别在 PowerShell 命令行内联（`$id`/`!` 被插值导致 422）。
 - **含中文的多处替换写 JSON 喂 `bulk_edit.py`**：PowerShell 命令行 / here-string 里的中文、引号、`$` 会被解析坏，`Edit` 工具偶发「File has not been read yet」；脚本对每处断言「恰好命中 N 次」，命不中该文件整体不写。
@@ -184,7 +185,7 @@ stash-testkit/
 | `tests/javstashAutofill/` | 封面竞态 / 演员解析 / BD 剥离 / 刮削重试 / tag 预查单测 + E2E + javstash 探测；脚本统一放 `scripts/`，逐个用途与副作用见 `SCRIPTS.md`，从 `NOTES.md` 进入 |
 | `tests/nfoSceneParser/` | tagCreate 兜底单测 + 幽灵 id 边界 + 交叉无循环验证；脚本统一放 `scripts/`，逐个用途与副作用见 `SCRIPTS.md`，从 `NOTES.md` 进入 |
 | `tests/binge/` | 首页 trending/costar 拉取口径、插件实际设置补查、番号未进首页热门诊断（过滤链模拟）；**流媒体播放实测**（HLS 段生产节奏、真实 Chrome 播放 A/B、PTS 连续性、DASH→MSE）。脚本统一放 `scripts/`，逐个用途与副作用见 `SCRIPTS.md`，端点机制见 `NOTES.md` |
-| `tests/stashDiscover/` | 发现页 / 场景弹窗 / Jackett / TPDB 链路的业务语义与验证探针：源适配与缓存存储（含体积/压缩实测）、多选与入库流程（含**批量入库真建库回查** `probe_batch_import_real.js`，自建自删）、**性别偏好三条链路**（D15 演员页豁免 / D16 查询输入剪枝 / T8 入库计划剪枝）、布局回归（骨架占位 / 模块刷新 / 分页判到底）、**关注页未读与顺序回归**（点开不重建 / 顺序快照 / 全部已读显隐与弹窗共存 / 元数据 stale / 移动端横滑，含造未读的 `clear_read_mirror.js` + `reset_read_marks.py`）、**共享元数据分块取数**（`bench_meta_query.py` 直连 GraphQL 量各路径耗时并对照插件进程固定开销、`probe_meta_peek_rev.py` 验 rev 只读文件头的四种边角，含造 1 万+1 万真实数据的 `--fill`）、**设置页开关逐项**、请求分布诊断、**回归与故障注入**（断源计数与状态行、弹窗无障碍、偏好写失败、TPDB 文案）、实测踩过的坑。文档按用途分层、脚本统一放该目录 `scripts/`，**脚本逐个的用途、副作用与跑法见 `SCRIPTS.md`**，从 `NOTES.md` 进入 |
+| `tests/stashDiscover/` | 发现页 / 场景弹窗 / Jackett / TPDB 链路的业务语义与验证探针：源适配与缓存存储（含体积/压缩实测）、多选与入库流程（含**批量入库真建库回查** `probe_batch_import_real.js`，自建自删）、**性别偏好三条链路**（D15 演员页豁免 / D16 查询输入剪枝 / T8 入库计划剪枝）、布局回归（骨架占位 / 模块刷新 / 分页判到底）、**增量镜像三套回归**（	est_sync_chunks.py 离线分块与 2MB 切分 / 	est_sync_fetch.py 连真源的 sync_fetch 冒烟 / 	est_sync_js.mjs 前端同步层的 pull-removed-force-cap 断言）、**关注页未读与顺序回归**（点开不重建 / 顺序快照 / 全部已读显隐与弹窗共存 / 元数据 stale / 移动端横滑，含造未读的 `clear_read_mirror.js` + `reset_read_marks.py`）、**共享元数据分块取数**（`bench_meta_query.py` 直连 GraphQL 量各路径耗时并对照插件进程固定开销、`probe_meta_peek_rev.py` 验 rev 只读文件头的四种边角，含造 1 万+1 万真实数据的 `--fill`）、**设置页开关逐项**、请求分布诊断、**回归与故障注入**（断源计数与状态行、弹窗无障碍、偏好写失败、TPDB 文案）、实测踩过的坑。文档按用途分层、脚本统一放该目录 `scripts/`，**脚本逐个的用途、副作用与跑法见 `SCRIPTS.md`**，从 `NOTES.md` 进入 |
 | `tests/tagMerge/` | 映射维护：`NOTES.md`（业务语义）+ `scripts/`（归一化/校验/刮定义，逐个用途见 `SCRIPTS.md`） |
 | `tests/SceneBackfill/` | 补档插件的状态机、规则口径、界面令牌与实测坑清单；`scripts/sf_verify.py` 一键验收（selftest / 规则回读 / 下载器连接 / 守护心跳 / state 巡检，只读），`scripts/sf_probe.py` 页面只读取证（列表行徽章与五栏盒模型 / 设置页选中态 / 待处理行 / 列表与卡片字体 / 反代子路径用例），逐个说明见 `SCRIPTS.md`，业务语义见 `NOTES.md` |
 | `tests/ImageMetaSync/` | 图库图片元数据回填：全库口径审计、受控 E2E（建库钩子/竞态等待/编号/开关）、无图库兜底、锁与队列、schema 探针；**脚本逐个用途与副作用见 `SCRIPTS.md`**，从 `NOTES.md` 进入 |

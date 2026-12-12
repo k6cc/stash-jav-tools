@@ -1958,9 +1958,12 @@
         var catDays = cat ? Number(cat.windowDays || 0) : 0;
         var catSig = cat ? String(cat.favSig || "") : "";
         var hasChunks = !!(cat && cat.chunks && cat.chunks.length);
+        // 源侧的硬上限（工作室一次最多 400 条）：catalog 里由 py 打的痕，
+        // 工作室详情底部据此加一行「已达上限 400」
+        var capped = !!(cat && cat.truncated);
         var fresh = hasChunks && (Date.now() - gen) < STUDIO_SYNC_REFRESH_MS &&
                     catDays === days && catSig === sig;
-        if (fresh && !force) return { usable: true, reused: true };
+        if (fresh && !force) return { usable: true, reused: true, truncated: capped };
         // 没有镜像 / 窗口变了（任方向）/ 收藏指纹变了 → full：incr 只从水位退一天，
         // 窗口变大补不上历史，收藏变多同理；收藏变少也要整份扫一遍把旧工作室清掉。
         var needFull = !hasChunks || catDays !== days || catSig !== sig;
@@ -1968,7 +1971,10 @@
                                  syncMode: needFull ? "full" : "incr", windowDays: days })
           .then(function (res) {
             var src = (res && res.sources && res.sources[0]) || null;
-            if (src && src.ok) return { usable: true, mode: src.scope || "", rows: src.rows };
+            if (src && src.ok) {
+              return { usable: true, mode: src.scope || "", rows: src.rows,
+                       truncated: capped || !!src.truncated };
+            }
             if (src && !src.ok) throw failOf(host, Date.now(), String(src.error || ""));
             // 源不在本轮（TPDB 前台取数 / 没配 key / 没有带该源 id 的收藏工作室）
             return { usable: false, reason: String(((res && res.skipped && res.skipped[0]) || {}).reason || "") };
@@ -2410,7 +2416,8 @@
           if (!st.usable) return mirror();
           return readStudioMirror(base, !!opts.force).then(function (mir) {
             if (!mir) return mirror();
-            return buildStudio(base, { sinceIsoDate: base.since, fetchedAt: Date.now(), scenes: mir.scenes }, "mirror");
+            return buildStudio(base, { sinceIsoDate: base.since, fetchedAt: Date.now(),
+                                       scenes: mir.scenes, truncated: !!st.truncated }, "mirror");
           });
         }, mirror);
       }, function () { return legacy(); });
@@ -2499,6 +2506,8 @@
         allItems: items, allPublishedItems: publishedItems,
         groups: groups,
         hiddenByGender: hiddenG,
+        // 源侧触顶（工作室查询 400 条上限）：详情底部加一行说明
+        studioTruncated: !!entry.truncated,
         cacheTrim: fromCache === "network" ? null : cacheTrimOf(entry),
       };
     });
@@ -7108,6 +7117,14 @@
     var start = (_dp.page - 1) * perPage;
     c.appendChild(sceneGrid(all.slice(start, start + perPage), { unread: true, allowList: true }));
     if (all.length && totalPages > 1) c.appendChild(pagerBar("studioFilter", all.length, totalPages, perPage, { plain: true }));
+    // 源侧触顶（2026-12-12 用户口径）：工作室查询有 400 条硬上限，只保留最新的那部分；
+    // 不打断浏览，只在详情最后留一行说明，省得用户以为「这个工作室就这么多片」。
+    if (st.studioTruncated) {
+      var capNote = el("div", "ssd-dp-capnote",
+                       tc("已达上限 400（只显示该工作室最近的 400 部）",
+                          "Capped at 400 — only the studio's 400 most recent scenes are shown"));
+      c.appendChild(capNote);
+    }
     SSD.layoutCardGrid();
   }
 

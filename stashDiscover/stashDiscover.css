@@ -3450,6 +3450,14 @@ body .ssd-dp-page .ssd-dp-toolbar[data-stash-filter] {
   color: var(--sx-tx3);
   white-space: nowrap;
 }
+/* 工作室详情底部「已达上限 400」（用户 2026-12-12）：弱提示，不抢卡片注意力 */
+.ssd-dp-capnote {
+  margin: 14px 0 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--sx-tx3);
+  text-align: center;
+}
 .ssd-dp-headrow-pager {
   display: flex;
   align-items: center;

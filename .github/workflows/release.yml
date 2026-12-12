@@ -90,8 +90,12 @@ jobs:
           echo "date     : $TS"
           echo "path     : $PATH_URL"
 
-      - name: Update stash-plugins index.yml (+ README on stable only)
-        # rc 进源但不进 README：这一步 rc 时照常改 index.yml，只跳 sync_readme.py。
+      - name: Update stash-plugins index (rc → plugins/rc, stable → plugins/main)
+        # rc 与正式版走两条互不干扰的索引。原因：plugins/main/index.yml 是所有人
+        # 共用的那条插件源，rc 写进同一 id 会顶掉正式版条目——任何人点「检查更新」
+        # 都会看到未收敛的测试版，而正式版的 zip/sha 反而被挤掉。
+        #   rc     → 只 upsert plugins/rc/index.yml（opt-in 源），main 与 README 不动
+        #   正式版 → 更新 main，并把该 id 从 rc 源移除（rc 已收敛进主线）
         # 判断用 tag 而非 version，两者本来就同源（version = tag 去掉 `<插件>-v` 前缀）。
         env:
           PLUGIN_ID: ${{ steps.ver.outputs.plugin_id }}
@@ -104,8 +108,8 @@ jobs:
           STASH_PLUGINS_TOKEN: ${{ secrets.STASH_PLUGINS_TOKEN }}
         run: |
           if [ -z "$STASH_PLUGINS_TOKEN" ]; then
-            echo "⚠ STASH_PLUGINS_TOKEN secret not set — skipping index.yml update"
-            echo "  Manual update needed: clone k6cc/stash-plugins, update plugins/main/index.yml"
+            echo "⚠ STASH_PLUGINS_TOKEN secret not set — skipping index update"
+            echo "  Manual update needed: clone k6cc/stash-plugins, update plugins/main/index.yml (stable) or plugins/rc/index.yml (rc)"
             exit 0
           fi
           git clone https://x-access-token:${STASH_PLUGINS_TOKEN}@github.com/k6cc/stash-plugins.git /tmp/stash-plugins
@@ -115,60 +119,74 @@ jobs:
           python3 -m pip install --quiet pyyaml
           # index.yml 的 metadata.description 原先只在首次发布时写入，之后没有任何规则
           # 同步，插件 yml 改了描述也不会反映到插件源。这里从插件自己的 yml 读一次，
-          # 随版本一起刷进 index.yml，让 yml 保持唯一事实源。
+          # 随版本一起刷进索引，让 yml 保持唯一事实源。
           # 输出 JSON 字符串（单行、已转义）：描述里带 ": " 时不加引号会让 YAML 解析失败。
           PLUGIN_YML="$GITHUB_WORKSPACE/$PLUGIN_ID/$PLUGIN_ID.yml"
           [ -f "$PLUGIN_YML" ] || PLUGIN_YML=$(ls "$GITHUB_WORKSPACE/$PLUGIN_ID"/*.yml 2>/dev/null | head -1)
           DESC=$(python3 -c 'import json,sys,yaml; d=yaml.safe_load(open(sys.argv[1],encoding="utf-8")) or {}; print(json.dumps(str(d.get("description") or "").strip(), ensure_ascii=False))' "$PLUGIN_YML")
           # awk -v 会解释转义序列（\" → "），先把反斜杠加倍，JSON 的转义才能原样落到 YAML
           DESC_AWK=$(printf '%s' "$DESC" | sed 's/\\/\\\\/g')
+          # 落库用解码后的明文（rc_index.py 自己负责 YAML 引号）
+          DESC_TEXT=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]), end="")' "$DESC")
           echo "description: $DESC"
           # 竞争安全：多个 release 并发推送时 push 可能被拒（non-fast-forward），
           # 每次重试前 fetch + reset 到远程最新（已包含其他插件刚推的改动），
-          # 再重新套用本插件的 index.yml 更新与 README 同步。
-          # index.yml 与 README 版本表放同一个 commit：一次 push 只触发一次 Pages 部署
+          # 再重新套用本插件的索引更新与 README 同步。
           for attempt in 1 2 3 4 5; do
             git fetch origin main
             git reset --hard origin/main
-            # awk 只更新匹配 PLUGIN_ID 的条目，避免误改其他插件；
-            # DESC 由插件 yml 的 description 得来（空值则保持原描述不动）
-            awk -v id="$PLUGIN_ID" -v version="$VERSION" -v date="$DATE" -v path="$PATH_URL" -v sha="$SHA" -v desc="$DESC_AWK" '
-            /^- id: / { in_block = ($3 == id) }
-            in_block && desc != "" && /^    description: / { print "    description: " desc; next }
-            in_block && /^  version: / { print "  version: " version; next }
-            in_block && /^  date: / { print "  date: " date; next }
-            in_block && /^  path: / { print "  path: " path; next }
-            in_block && /^  sha256: / { print "  sha256: " sha; next }
-            { print }
-            ' plugins/main/index.yml > /tmp/index.yml && mv /tmp/index.yml plugins/main/index.yml
-            # 校验闸：index.yml 必须仍是 Stash 能解析的 YAML（一行不合法会让整个
-            # 插件源读不出来），不合法就整步失败、不推送；同款校验见 stash-plugins 的
-            # .github/workflows/validate-index.yml
-            python3 scripts/validate_index.py plugins/main/index.yml || {
-              echo "✗ plugins/main/index.yml is not valid YAML — refusing to push"; exit 1; }
-            # README 版本表只在正式版同步（复用仓库自带脚本，幂等）；rc 一律跳过，
-            # README 保持上一个正式版。失败不阻塞 index.yml 提交，由 sync-readme.yml 兜底
             if [ "$PRERELEASE" = "true" ]; then
-              echo "rc build — index.yml 照常更新，README 版本表跳过"
-              git add plugins/main/index.yml
+              # rc：写 rc 源；main 与 README 一个字都不动
+              python3 scripts/rc_index.py set plugins/rc/index.yml \
+                --id "$PLUGIN_ID" --version "$VERSION" --date "$DATE" \
+                --path "$PATH_URL" --sha256 "$SHA" --description "$DESC_TEXT"
+              # 校验闸：rc 源同样是 Stash 要解析的 YAML
+              python3 scripts/validate_index.py plugins/rc/index.yml || {
+                echo "✗ plugins/rc/index.yml is not valid YAML — refusing to push"; exit 1; }
+              git add plugins/rc/index.yml
             else
+              # 正式版：main 走原地更新（awk 只动匹配 PLUGIN_ID 的条目，避免误改其他插件；
+              # DESC 由插件 yml 的 description 得来，空值则保持原描述不动）
+              awk -v id="$PLUGIN_ID" -v version="$VERSION" -v date="$DATE" -v path="$PATH_URL" -v sha="$SHA" -v desc="$DESC_AWK" '
+              /^- id: / { in_block = ($3 == id) }
+              in_block && desc != "" && /^    description: / { print "    description: " desc; next }
+              in_block && /^  version: / { print "  version: " version; next }
+              in_block && /^  date: / { print "  date: " date; next }
+              in_block && /^  path: / { print "  path: " path; next }
+              in_block && /^  sha256: / { print "  sha256: " sha; next }
+              { print }
+              ' plugins/main/index.yml > /tmp/index.yml && mv /tmp/index.yml plugins/main/index.yml
+              # 校验闸：index.yml 必须仍是 Stash 能解析的 YAML（一行不合法会让整个
+              # 插件源读不出来），不合法就整步失败、不推送；同款校验见 stash-plugins 的
+              # .github/workflows/validate-index.yml
+              python3 scripts/validate_index.py plugins/main/index.yml || {
+                echo "✗ plugins/main/index.yml is not valid YAML — refusing to push"; exit 1; }
+              # rc 已收敛进主线：把该 id 从 rc 源移除，免得老用户被钉在测试版上
+              python3 scripts/rc_index.py drop plugins/rc/index.yml --id "$PLUGIN_ID"
+              if [ -f plugins/rc/index.yml ]; then
+                python3 scripts/validate_index.py plugins/rc/index.yml || {
+                  echo "✗ plugins/rc/index.yml is not valid YAML — refusing to push"; exit 1; }
+                git add plugins/rc/index.yml
+              fi
+              # README 版本表只反映正式版（复用仓库自带脚本，幂等）；失败不阻塞索引提交，
+              # 由 sync-readme.yml 兜底
               python3 scripts/sync_readme.py || echo "⚠ sync_readme.py failed — README left to fallback workflow"
               git add plugins/main/index.yml README.md
             fi
             if git diff --cached --quiet; then
-              echo "index.yml and README.md already up to date — nothing to commit"
+              echo "index already up to date — nothing to commit"
               exit 0
             fi
             git commit -m "chore: bump ${PLUGIN_ID} to ${TAG}"
             if git push; then
-              echo "=== Pushed index.yml + README update (attempt ${attempt}) ==="
-              cat plugins/main/index.yml
+              echo "=== Pushed index update (attempt ${attempt}, prerelease=${PRERELEASE}) ==="
+              cat plugins/rc/index.yml plugins/main/index.yml
               exit 0
             fi
             echo "⚠ push failed (attempt ${attempt}) — concurrent release detected, retrying"
             sleep $((attempt * 5))
           done
-          echo "✗ failed to push index.yml after 5 attempts"
+          echo "✗ failed to push index after 5 attempts"
           exit 1
 
       - name: Create GitHub Release

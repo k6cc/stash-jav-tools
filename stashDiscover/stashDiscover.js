@@ -5386,15 +5386,18 @@
   // 场景弹窗与演员弹层必须是同一套：实心底 + 深红禁止图标 → 二次点击整颗转红、
   // 图标与文字转白（.danger）。视觉定义只此一份（.ssd-dp-btn solid ssd-dp-banbtn），
   // 两处都走这里，不会再各自漂色。onConfirm 在第二次点击时触发，4 秒无操作自动复位。
+  // 2026-12-12：开放 icon / armLabel / cls —— 设置页「重建本源镜像」要的正是同一种
+  // 二次点击确认态（用户要求「用详情弹窗同款」），没必要再写一份。
   var BAN_SVG = '<svg viewBox="0 0 512 512" fill="currentColor" aria-hidden="true">' +
     '<path d="M367.2 412.5L99.5 144.8C77.1 176.1 64 214.5 64 256c0 106 86 192 192 192c41.5 0 79.9-13.1 111.2-35.5zm45.3-45.3C434.9 335.9 448 297.5 448 256c0-106-86-192-192-192c-41.5 0-79.9 13.1-111.2 35.5L412.5 367.2zM0 256a256 256 0 1 1 512 0A256 256 0 1 1 0 256z"/>' +
     "</svg>";
   function ssdBanButton(o) {
     var label = o.label || tc("忽略", "Ignore");
+    var armLabel = o.armLabel || tc("确认忽略？", "Confirm?");
     var btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "ssd-dp-btn solid ssd-dp-banbtn";
-    btn.innerHTML = '<span class="ssd-dp-banico">' + BAN_SVG + "</span><span>" + label + "</span>";
+    btn.className = "ssd-dp-btn solid ssd-dp-banbtn" + (o.cls ? " " + o.cls : "");
+    btn.innerHTML = '<span class="ssd-dp-banico">' + (o.icon || BAN_SVG) + "</span><span>" + label + "</span>";
     if (o.title) btn.title = o.title;
     if (o.aria) btn.setAttribute("aria-label", o.aria);
     function disarm() {
@@ -5405,11 +5408,12 @@
       if (lab) lab.textContent = label;
     }
     btn.addEventListener("click", function () {
+      if (btn.disabled) return;
       if (btn.getAttribute("data-armed") !== "1") {
         btn.setAttribute("data-armed", "1");
         btn.classList.add("danger");
         var lab = btn.querySelector("span:last-child");
-        if (lab) lab.textContent = tc("确认忽略？", "Confirm?");
+        if (lab) lab.textContent = armLabel;
         clearTimeout(btn._armT);
         btn._armT = setTimeout(function () { if (btn.isConnected) disarm(); }, 4000);
         return;

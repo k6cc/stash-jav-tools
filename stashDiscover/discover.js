@@ -7815,49 +7815,7 @@
     overlay.appendChild(m);
     document.body.appendChild(overlay);
     backId = SSD.modalBack.hold(shutdown);   // 返回键＝关闭（移动端）
-  }
-
-  // 重建本源镜像：不可逆的手动全量操作（清本地镜像 + 服务端回源站整份重取），
-  // 所以走二次确认；弹窗照「初始化插件」同一套（用户 2026-12-12）。
-  function confirmMirrorRebuild(onYes) {
-    var overlay = el("div", "ssd-dp-modal-overlay");
-    var backId = 0;
-    function shutdown() {
-      overlay.remove();
-      if (backId) { SSD.modalBack.release(backId); backId = 0; }
-    }
-    SSD.bindOverlayClose(overlay, shutdown);
-    var m = el("div", "ssd-dp-modal ssd-dp-igmodal ssd-dp-initmodal");
-    m.setAttribute("role", "dialog");
-    m.setAttribute("aria-modal", "true");
-    m.setAttribute("aria-label", tc("重建本源镜像", "Rebuild mirror"));
-    var body = el("div", "ssd-dp-modal-body");
-    body.appendChild(el("div", "ssd-dp-igmodaltitle", tc("重建本源镜像", "Rebuild mirror")));
-    body.appendChild(el("div", "ssd-dp-igmodalmeta", tc(
-      "将清掉本浏览器的镜像，并让服务端回源站整份重取（不是读服务端已有缓存）。网络慢时可能要几十秒。",
-      "This drops this browser's mirror and makes the server refetch everything from the source (not from its own cache). It can take a while on a slow network.")));
-    var acts = el("div", "ssd-dp-pfactions");
-    var yes = el("button", "ssd-dp-btn solid danger", tc("重建并刷新", "Rebuild and refresh"));
-    yes.type = "button";
-    yes.addEventListener("click", function () {
-      yes.disabled = true;
-      shutdown();
-      onYes();
-    });
-    acts.appendChild(yes);
-    var no = el("button", "ssd-dp-btn ghost", tc("取消", "Cancel"));
-    no.type = "button";
-    no.addEventListener("click", shutdown);
-    acts.appendChild(no);
-    body.appendChild(acts);
-    m.appendChild(body);
-    guardDpScroll(overlay);
-    overlay.appendChild(m);
-    document.body.appendChild(overlay);
-    backId = SSD.modalBack.hold(shutdown);
-  }
-
-  // 回看窗口：值按钮 + 弹窗（用户 2026-12-12 定稿）。窗口变大 = 让服务端回源站
+  }  // 回看窗口：值按钮 + 弹窗（用户 2026-12-12 定稿）。窗口变大 = 让服务端回源站
   // 取更早的历史（整份），窗口变小只收窄显示 —— 代价不对等，所以先把「最远查询到哪天」
   // 摆在输入框下面，没点确认什么都不写（刷新、切 tab 自然还原）。
   // 确认后：变大 → 按当前视图强刷一次（走 ensureServerScenes 的 full 分支，
@@ -9182,20 +9140,22 @@
     mCtl.appendChild(mInfo);
     // 图标用「双向循环箭头」（不是页头那颗单向刷新）：这颗按钮是整份重来，
     // 和「只补新增」的主刷新不是一件事，图案得能分开。
-    var mBtn = el("button", "ssd-dp-btn solid ssd-dp-setbtn ssd-dp-dangerhint",
-      '<span class="ssd-dp-btnico">' + I.rebuild + '</span><span class="ssd-dp-setbtnlab">' +
-      tc("重建本源镜像", "Rebuild mirror") + "</span>");
-    // 重建中只换文字、不换整块 innerHTML —— 否则图标会被 textContent 抹掉
-    var mLab = mBtn.querySelector(".ssd-dp-setbtnlab");
-    mBtn.type = "button";
-    mBtn.title = tc("清掉本浏览器的镜像，再让服务端回源站整份重取（网络慢时可能要几十秒）",
-                    "Drop this browser's mirror and have the server refetch everything from the source (can take a while)");
-    mBtn.addEventListener("click", function () {
-      if (mBtn.disabled) return;
-      confirmMirrorRebuild(function () {
+    // 确认态与场景详情弹窗的「忽略」同一套（用户 2026-12-12 要求「同款」）：
+    // 第一次点击整颗转红、文字变「确认重建？」，4 秒无操作自动复位，第二次点击
+    // 才真的重取 —— 不再弹模态框，页面不跳、判断成本只有一次点击。
+    var mBtn = SSD.banButton({
+      icon: I.rebuild,
+      cls: "ssd-dp-setbtn",
+      label: tc("重建本源镜像", "Rebuild mirror"),
+      armLabel: tc("确认重建？", "Confirm?"),
+      title: tc("清掉本浏览器的镜像，再让服务端回源站整份重取（网络慢时可能要几十秒）",
+               "Drop this browser's mirror and have the server refetch everything from the source (can take a while)"),
+      aria: tc("重建本源镜像", "Rebuild mirror"),
+      onConfirm: function () {
         mBtn.disabled = true;
-        var old = mLab.textContent;
-        mLab.textContent = tc("重建中…", "Rebuilding…");
+        var labBusy = mBtn.querySelector("span:last-child");
+        var old = labBusy ? labBusy.textContent : "";
+        if (labBusy) labBusy.textContent = tc("重建中…", "Rebuilding…");
         return SSD.dp.syncRebuild().then(function () {
           SSD.toast(tc("镜像已重建", "Mirror rebuilt"));
           resetDataState();
@@ -9206,9 +9166,9 @@
             { duration: 8000 });
         }).then(function () {
           mBtn.disabled = false;
-          mLab.textContent = old;
+          if (labBusy) labBusy.textContent = old;
         });
-      });
+      }
     });
     mCtl.appendChild(mBtn);
     mRow.appendChild(mCtl);

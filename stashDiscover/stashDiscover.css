@@ -3948,17 +3948,9 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 }
 .ssd-dp-btn.solid.danger .ssd-dp-banico { color: #fff; }
 
-/* 「重建本源镜像」的设置页按钮（2026-12-12，用户要求红色警告语义）：
-   平时保持中性实心（设置页常驻一颗红按钮会抢注意力），hover / 键盘聚焦才整块转红，
-   配合点击后的二次确认弹窗表达「这是不可逆的手动全量操作」。
-   特异性要过 .ssd-dp-btn.solid(0,2,0) 与 .solid:hover(0,3,0)。 */
-.ssd-dp-btn.solid.ssd-dp-dangerhint:hover,
-.ssd-dp-btn.solid.ssd-dp-dangerhint:focus-visible {
-  background: var(--sx-re);
-  border-color: var(--sx-re);
-  color: #fff;
-  filter: none;
-}
+/* 「重建本源镜像」那张设置页按钮不再单独定义外观（2026-12-12 改完）：它现在
+   直接复用场景详情弹窗的 .ssd-dp-banbtn 二次点击确认态 —— 平时中性实心、
+   hover 描红，第一次点击整颗转红写「确认重建？」，第二次才执行。 */
 
 /* token 缺失兜底（用户 2026-10-30）：这颗按钮也会出现在没加载 discover.js 的
    环境里 —— 「发现页」硬开关关闭时 discover.js 根本不注入，--sx-* token 就没人

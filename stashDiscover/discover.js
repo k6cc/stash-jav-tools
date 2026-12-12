@@ -2700,7 +2700,6 @@
   var _dp = {
     view: "overview", // overview|follow|latest|trending|preview|performers|studios|settings|perfFilter|studioFilter
     d: {},            // 数据集缓存: latest(=getDiscoverData) trending studios trendingPerf
-    lastLatest: null, // 上一份 latest 结果：清空瞬间给关注视图顶着用，避免闪「加载中」
     err: {},          // 数据集错误（重试可清）
     // 手动/静默刷新失败、手里还有旧数据的数据集（2026-12-02）：数据保留、模块常驻
     // 降暗 + 页头「刷新失败」，直到这一集成功或重开页面（缓存已在开刷时清掉）。
@@ -4146,14 +4145,18 @@
       // 手动刷新失败 = 「刷新失败」；静默刷新失败 = 「2 天前快照 · 更新失败」。
       return note.text;
     }
-    return base + " · " + note.text;
+    // 还没有元数据时间时别输出「· +3」这种开头空一截的文案
+    return base ? base + " · " + note.text : note.text;
   }
 
-  // 静默刷新失败时缓存有多旧：页头只用最短写法（2 天 / 3 小时），越长越挤
+  // 静默刷新失败时「缓存有多旧」：页头只用最短写法（2 天 / 3 小时），越长越挤。
+  // 口径与页头一致 —— 优先镜像/元数据时间，没有镜像的集（热门榜）才退回本页落地时间。
   function staleAgeLabel() {
     var at = 0;
     Object.keys(_dp.stale || {}).forEach(function (k) {
-      if (_dp.stale[k] && _dp.dsAt[k] && (!at || _dp.dsAt[k] < at)) at = _dp.dsAt[k];
+      if (!_dp.stale[k]) return;
+      var t = _dp.dataAt[k] || _dp.dsAt[k] || 0;
+      if (t && (!at || t < at)) at = t;
     });
     if (!at) return "";
     var ms = Date.now() - at;
@@ -7243,11 +7246,7 @@
   }
 
   function renderFollow(c) {
-    // 上一份可用结果：数据集被清掉的那一瞬（换源、重建、忽略名单 adopt）先拿它顶着，
-    // 别把已经画出来的演员组换成「加载中…」再画回来（用户 2026-12-12：刷新网页时
-    // 关注列表会「有 → 空(加载中…) → 有」）。
-    if (_dp.d.latest) _dp.lastLatest = _dp.d.latest;
-    var d = _dp.d.latest || _dp.lastLatest;
+    var d = _dp.d.latest;
     var allFollow = followList();
     if (!d) {
       if (_dp.err.latest) { c.appendChild(stateBox("error", errText(_dp.err.latest), retryLatest)); return; }

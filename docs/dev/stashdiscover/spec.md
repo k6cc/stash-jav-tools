@@ -501,7 +501,8 @@ plugin-data/stashDiscover/sync/<host>/catalog.json + chunk-*.json   ← 服务�
 | 权威方 | 服务端 | 客户端 IDB 只镜像；清浏览器缓存后按 catalog 逐块回填，**不发源站查询** |
 | 清浏览器 | 必然整窗拉一次 | 从 py 的落盘读，不走源站；这是可接受的代价 |
 | 源站故障 | 回读镜像标 `fromCache:"stale"`，**不清缓存** | 离线（`navigator.onLine === false`）一律不发 `chunk_get` / `sync_fetch` |
-| 主刷新 | **只补新增** | `sync_fetch:incr`，不再 `clearHost`；全量重建只在设置页「重建本源缓存」 |
+| 主刷新 | **只补新增** | `sync_fetch:incr`，不再 `clearHost`；全量重建只在设置页「重建本源镜像」 |
+| 初始化插件 | **meta + 镜像一起删** | 「重建本源镜像」不动 meta、只按当前窗口 `full` 重建镜像；「初始化插件」删五份 meta 与整棵 `sync/`，重载停设置页、不发源站查询（2026-12-12） |
 | 工作室口径 | 按**工作室**为维度，每库最近 **400** 条 | 不是把库内演员的该工作室场景并到一处；被截断时 catalog 记 `truncated`，详情页尾显示「已达上限 400」 |
 | TPDB | 走 REST 落盘（`api.theporndb.net`） | TPDB 无 GQL；前端 TPDB 订阅走「服务端优先」 |
 

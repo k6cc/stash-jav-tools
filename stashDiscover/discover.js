@@ -2621,16 +2621,14 @@
     });
   }
 
-  // P2 验证 + P3/P4 消费出口（控制台可调用 SSD.dp.*）
+  // 控制台 / 探针入口（2026-12-12 收口）：只留仍在用的五个 ——
+  // getDiscoverData / getTrendingData 是 stash-testkit 里 probe_*.js 的数据层兜底断言要用的，
+  // 其余早前 P2 阶段挂出来的 getStudioData / getTrendingPerformers / refreshAll /
+  // invalidateLocalMemos / sweepOrphanCaches / prefs 全仓零引用，已删除；
+  // 要临时看别的东西，用 SSD.runPluginOp 直接打 py。
   SSD.dp = {
     getDiscoverData: getDiscoverData,
     getTrendingData: getTrendingData,
-    getStudioData: getStudioData,
-    getTrendingPerformers: getTrendingPerformers,
-    refreshAll: refreshAll,
-    invalidateLocalMemos: invalidateLocalMemos,
-    sweepOrphanCaches: sweepOrphanCaches,
-    prefs: dpPrefs,
     openLocalPerformer: openLocalPerformer,
     // 增量镜像的两个手操入口（控制台可调，设置页「重建本源镜像」也走这里）
     syncInfo: function () { return (SSD.sync && SSD.sync.stats) ? SSD.sync.stats() : Promise.resolve(null); },

@@ -41,7 +41,7 @@ stashDiscover —— Stash 插件（`interface: raw`，JS UI + Python 后端）�
 ## 关键事实（踩过的坑，别重犯）
 
 - **数据通道**：前端 → `runPluginOperation(plugin_id, args)` → Python stdout 输出**唯一一条** `{"output": …}`（成功）或 `{"error": …}`。同步阻塞，反代 60s 超时会切断。别用 `query{logs}`（只留 30 条、单行 64KB 截断）或插件目录 assets（匿名可读可列目录）传数据。
-- **增量镜像层**（2.10，`sync.js` + py `sync_fetch`/`chunk_get`/`sync_put`）：源站 → py 落盘 `plugin-data\stashDiscover\sync\<host>\{catalog.json, chunk-*.json}`（唯一写入口 `sync_put`）→ 浏览器 IDB 只做**全量镜像**，清浏览器后按 catalog 逐块 `chunk_get` 回填、不发源站查询。块按 **ISO 周**切，单块超 **2MB** 自动切（周 → 天 → `sha1(id)%4` 四桶 → 仍超记 `oversized`），增量以周为单位重建。`host` 参数必须是**短域名**（`theporndb.net`），传完整 endpoint 会被 `host != only` 过滤掉。离线（`navigator.onLine === false`）不发任何取数；源站故障回读镜像标 `fromCache:"stale"` 且**不清缓存**；主刷新只补新增，全量重建只走设置页「重建本源缓存」。
+- **增量镜像层**（2.10，`sync.js` + py `sync_fetch`/`chunk_get`/`sync_put`）：源站 → py 落盘 `plugin-data\stashDiscover\sync\<host>\{catalog.json, chunk-*.json}`（唯一写入口 `sync_put`）→ 浏览器 IDB 只做**全量镜像**，清浏览器后按 catalog 逐块 `chunk_get` 回填、不发源站查询。块按 **ISO 周**切，单块超 **2MB** 自动切（周 → 天 → `sha1(id)%4` 四桶 → 仍超记 `oversized`），增量以周为单位重建。`host` 参数必须是**短域名**（`theporndb.net`），传完整 endpoint 会被 `host != only` 过滤掉。离线（`navigator.onLine === false`）不发任何取数；源站故障回读镜像标 `fromCache:"stale"` 且**不清缓存**；主刷新只补新增，全量重建只走设置页「重建本源镜像」（不动 meta、按当前窗口 `full`）；「初始化插件」则连五份 meta 与整棵 `sync/` 一起删（2026-12-12）。
 - **工作室镜像是「工作室维度」**（2026-12-12 用户纠正过一次）：按工作室查它窗口期内发了什么，每库留最近 400 条并在 catalog 记 `truncated`（详情页尾显示「已达上限 400」）。**不是**「把库内演员的该工作室场景并到一处」。
 - **缓存 SWR**：fresh 12h → stale 7d（先出旧数据 + 后台静默刷新）。`refreshAll()` 清该源全部缓存条目 / 内存 memo / 图片负缓存，**等清完再返回**（IDB 删除是异步的），不动已渲染数据。
 - **场景缓存落在 IndexedDB + gzip**（2026-12-01，未发版）：库 `ssdDiscoverCache`，键仍是 `SSD:dp:<host>:<family>.v6`（键版本没动，旧缓存直接接管）。gzip 后 643K 字符 → 336KB；32MB 封顶、按 `at` 最旧淘汰；localStorage 同版本旧键首次启动整批迁移后删除；IDB 不可用整套回退 localStorage。两个坑：迁移的并发调用必须共用同一个 Promise（布尔护栏会让人抢在迁移前查库 → 假 miss → 白拉全量）；`idbPut` 的成功信号要用 `{value}` 包一层，直接看 `req.result` 时 db 为 null 也报成功，写入被静默吞掉。
@@ -110,9 +110,11 @@ timeout 110 python stash_dev.py --keep ui /plugins/stashDiscover --settle 6 \
 
 ## 现状 / 遗留
 
-**2.10.0 主线已到 rc4**（2026-12-12）：增量镜像层（§17）、2MB 通用切分、离线闸门、主刷新增量、工作室维度镜像、TPDB REST 落盘、工作室详情「已达上限 400」都已完成并实测。**rc 收敛成正式版 2.10.0 的事还没做**（等发版指令）：合并版本号、根 README 版本表恢复、删掉索引里的 `stashDiscover-RC` 条目（数据本来同一份，用户只需卸 rc 装正式版）。
+**2.10.0 已发布**（2026-12-12，tag `stashDiscover-v2.10.0`）：增量镜像层（§17）、2MB 通用切分、离线闸门、主刷新增量、工作室维度镜像、TPDB REST 落盘、工作室详情「已达上限 400」、发现页零查询打开与页头元数据时间，全部上线。**2.10.1-rc1 已发**（2026-12-12，Pre-release）：发现页设置改造 —— 回看窗口由行内数字框改成只读值按钮 + 弹窗确认（实时「最远查询到某日」、数字框带滚轮/上下箭头/↑↓ 键、步进后仍全选），窗口判据统一成「覆盖即够」（只有调大才回源站重取，改小零查询，工作室同口径），设置页补五处图标（总览模块按模块上色等）。等用户线上验完再发 2.10.1 正式版。
 
-rc 发版口径已定稿：**主索引里另起 `<插件>-RC` 条目、包内身份不动**。插件 id 取 yml 文件名，所以 rc 与正式版同 id、共用设置与 `plugin-data`；反过来同一 id 只能有一个生效（正式版目录字典序在前），**必须先卸正式版再装 rc**，发行说明 body 里写死了这句。
+镜像规模实测（2026-12-12）：4000 演员大库 30 天窗口 = **54 块 · 7219 条 · 3.8 MB**；本机测试库同窗口 = 17 块 · 801 条 · 0.6 MB。远低于浏览器 IDB 的 512MB cap，`enforceCap` 实际上不会触发。
+
+rc 发版口径：**主索引里另起 `<插件>-RC` 条目、包内身份不动**，正式版 release **不再删** 这条（长期覆盖）。插件 id 取 yml 文件名，所以 rc 与正式版同 id、共用设置与 `plugin-data`；反过来同一 id 只能有一个生效（正式版目录字典序在前），**必须先卸正式版再装 rc**，发行说明 body 里写死了这句。
 
 **v2.9.0 已发布**（2026-11-27，含 2.8.11 与 2.8.10 那批，以及 issue [#2](https://github.com/k6cc/stash-jav-tools/issues/2) 的 K1/K2/K4/K7 移植）。2.9.0 之后到 2.9.36 的增量已逐版发布（见 `changelog.md` 的版本记录表）。
 

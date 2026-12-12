@@ -413,17 +413,14 @@
     ]).then(function () { return true; });
   }
 
+  // 对外只暴露调用方真正在用的成员（2026-12-12 收口）：fmt / pull / lastSync /
+  // capBytes / enforceCap 五个全仓零引用，删掉；它们仍是本文件内部函数。
   SSD.sync = {
-    fmt: FM,
     nsKey: nsKey,
-    pull: pull,
     assemble: assemble,
     refresh: refresh,
-    lastSync: lastSync,
     stats: stats,
     clearHost: clearHost,
     clearAll: clearAll,
-    capBytes: capBytes,
-    enforceCap: enforceCap,
   };
 })();

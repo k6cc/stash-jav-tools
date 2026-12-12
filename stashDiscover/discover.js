@@ -1978,14 +1978,19 @@
         // 源侧的硬上限（工作室一次最多 400 条）：catalog 里由 py 打的痕，
         // 工作室详情底部据此加一行「已达上限 400」
         var capped = !!(cat && cat.truncated);
+        // 窗口标记记的是「已取到多少天」：覆盖当前窗口就算够（>=），只有变**大**才需要
+        // full 去补更早的历史。原来是 `!==`，改小也会整份重取（用户 2026-12-12 纠正）。
         var fresh = hasChunks && (Date.now() - gen) < STUDIO_SYNC_REFRESH_MS &&
-                    catDays === days && catSig === sig;
+                    catDays >= days && catSig === sig;
         if (fresh && !force) return { usable: true, reused: true, truncated: capped };
-        // 没有镜像 / 窗口变了（任方向）/ 收藏指纹变了 → full：incr 只从水位退一天，
+        // 没有镜像 / 窗口变大 / 收藏指纹变了 → full：incr 只从水位退一天，
         // 窗口变大补不上历史，收藏变多同理；收藏变少也要整份扫一遍把旧工作室清掉。
-        var needFull = !hasChunks || catDays !== days || catSig !== sig;
+        // 改小走 incr 时把 windowDays 传成 max(days, catDays)，免得 py 的 min() 把
+        // 已覆盖天数改写小、下次再改大又白跑一次 full。
+        var needFull = !hasChunks || days > catDays || catSig !== sig;
         return SSD.runPluginOp({ mode: "sync_fetch", host: host, scope: "studios",
-                                 syncMode: needFull ? "full" : "incr", windowDays: days })
+                                 syncMode: needFull ? "full" : "incr",
+                                 windowDays: needFull ? days : Math.max(days, catDays) })
           .then(function (res) {
             var src = (res && res.sources && res.sources[0]) || null;
             if (src && src.ok) {
@@ -7833,6 +7838,113 @@
     backId = SSD.modalBack.hold(shutdown);
   }
 
+  // 回看窗口：值按钮 + 弹窗（用户 2026-12-12 定稿）。窗口变大 = 让服务端回源站
+  // 取更早的历史（整份），窗口变小只收窄显示 —— 代价不对等，所以先把「最远查询到哪天」
+  // 摆在输入框下面，没点确认什么都不写（刷新、切 tab 自然还原）。
+  // 确认后：变大 → 按当前视图强刷一次（走 ensureServerScenes 的 full 分支，
+  // days > catDays 才会 full）；变小 → 只重渲染，一次查询都不发。
+  function commitLookback(v) {
+    var grew = v > dpRecentDays();
+    dpSetPrefs({ recentDays: v });
+    resetDataState();
+    if (SSD.pollFollowed) SSD.pollFollowed(true);
+    var keys = viewDataKeysWithHeader(_dp.view).filter(function (k) { return !SECONDARY_DATASETS[k]; });
+    if (keys.length) {
+      ensureData(keys, !!grew);
+    } else if (grew) {
+      // 在设置页确认的：没有数据键可刷，就直接按最新口径补一次全量，
+      // 免得用户切回列表时看到「窗口写着 60 天、数据只有 30 天」。
+      resolveBase().then(function (base) {
+        return refreshDiscover(base, { force: true });
+      }).catch(function () {});
+    }
+    render();
+  }
+
+  function openLookbackModal() {
+    var cur = dpRecentDays();
+    var overlay = el("div", "ssd-dp-modal-overlay");
+    var backId = 0;
+    function shutdown() {
+      document.removeEventListener("keydown", onEsc);
+      overlay.remove();
+      if (backId) { SSD.modalBack.release(backId); backId = 0; }
+    }
+    SSD.bindOverlayClose(overlay, shutdown);
+    var m = el("div", "ssd-dp-modal ssd-dp-igmodal ssd-dp-initmodal");
+    m.setAttribute("role", "dialog");
+    m.setAttribute("aria-modal", "true");
+    m.setAttribute("aria-label", tc("回看窗口", "Lookback window"));
+    var body = el("div", "ssd-dp-modal-body");
+    body.appendChild(el("div", "ssd-dp-igmodaltitle", tc("回看窗口", "Lookback window")));
+
+    // text + inputmode=numeric：数字型 input 的 select() 在 Chrome 上不生效（全选不了），
+    // 而且上下箭头/滚轮会顺手改值 —— 这里只需要一个能全选、能打数字的框。
+    var inp = document.createElement("input");
+    inp.type = "text";
+    inp.inputMode = "numeric";
+    inp.autocomplete = "off";
+    inp.className = "ssd-dp-setsel ssd-dp-dlgnum";
+    inp.value = String(cur);
+    inp.setAttribute("aria-label", tc("回看窗口（天）", "Lookback window (days)"));
+    body.appendChild(inp);
+
+    // 只读展示，不夹值：输入框里打什么就照实算日期（真正落盘时再夹一次）
+    function shownVal() {
+      var v = parseInt(inp.value, 10);
+      if (isNaN(v) || v < 0) v = 0;
+      if (v > 3650) v = 3650;
+      return v;
+    }
+    var far = el("div", "ssd-dp-igmodalmeta ssd-dp-dlgfar");
+    function syncFar() {
+      var v = shownVal();
+      far.textContent = v > 0
+        ? tc("最远查询到 " + SSD.recentCutoffDate(v), "Oldest date fetched: " + SSD.recentCutoffDate(v))
+        : tc("最远查询到 全部历史", "Oldest date fetched: full history");
+    }
+    inp.addEventListener("input", function () {
+      var t = inp.value.replace(/[^\d]/g, "");
+      if (t !== inp.value) inp.value = t;
+      syncFar();
+    });
+    syncFar();
+    body.appendChild(far);
+    body.appendChild(el("div", "ssd-dp-sethint", tc(
+      "改大要向源站重取更早的历史，耗时随天数增长；改小只收窄显示，不重取。",
+      "Raising it makes the server refetch older history from the source, so it takes longer; lowering it only narrows what is shown and refetches nothing.")));
+
+    var acts = el("div", "ssd-dp-pfactions");
+    function apply() {
+      var v = shownVal();
+      shutdown();
+      if (v !== cur) commitLookback(v);
+    }
+    var yes = el("button", "ssd-dp-btn primary", tc("确认", "Apply"));
+    yes.type = "button";
+    yes.addEventListener("click", apply);
+    acts.appendChild(yes);
+    var no = el("button", "ssd-dp-btn ghost", tc("取消", "Cancel"));
+    no.type = "button";
+    no.addEventListener("click", shutdown);
+    acts.appendChild(no);
+    body.appendChild(acts);
+
+    inp.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") { e.preventDefault(); apply(); }
+    });
+    // Esc 挂在 document 上：焦点可能已被 Tab 移到「取消」等按钮，输入框收不到键
+    function onEsc(e) { if (e.key === "Escape") { e.preventDefault(); shutdown(); } }
+    document.addEventListener("keydown", onEsc);
+
+    m.appendChild(body);
+    guardDpScroll(overlay);
+    overlay.appendChild(m);
+    document.body.appendChild(overlay);
+    backId = SSD.modalBack.hold(shutdown);
+    try { inp.focus(); inp.select(); } catch (_) {}
+  }
+
   // 还原全部：弹窗确认（不可撤销的大批量操作，不用 4 秒两步确认）
   function confirmPluginInit() {
     var overlay = el("div", "ssd-dp-modal-overlay");
@@ -9052,25 +9164,17 @@
     })();
 
     // 回看窗口（发现页口径；用户 2026-10-26：总览短窗、演员 tab 长窗）
+    // 2026-12-12：这是「重取」级动作（窗口变大要整份回源站取更早的历史），
+    // 行内数字框一改就生效太容易误触 —— 改成只读值按钮 + 弹窗确认，没确认什么都不写。
     var rowW = el("div", "ssd-dp-setrow");
     rowW.appendChild(el("span", "ssd-dp-setname", tc("回看窗口（天）", "Lookback window (days)")));
-    var inpW = document.createElement("input");
-    inpW.type = "number";
-    inpW.min = "0"; inpW.max = "3650"; inpW.step = "1";
-    inpW.className = "ssd-dp-setsel num";
-    inpW.value = String(dpRecentDays());
-    inpW.addEventListener("change", function () {
-      var v = parseInt(inpW.value, 10);
-      if (isNaN(v) || v < 0) v = DP_LOOKBACK_DEFAULT;
-      if (v > 3650) v = 3650;
-      inpW.value = String(v);
-      dpSetPrefs({ recentDays: v });
-      resetDataState();
-      if (SSD.pollFollowed) SSD.pollFollowed(true);
-      ensureData(viewDataKeysWithHeader(_dp.view));
-      render();
-    });
-    rowW.appendChild(inpW);
+    var btnW = el("button", "ssd-dp-setsel num ssd-dp-setvalbtn");
+    btnW.type = "button";
+    btnW.setAttribute("aria-haspopup", "dialog");
+    var lbW = dpRecentDays();
+    btnW.textContent = (lbW > 0 ? tc(lbW + " 天", lbW + "d") : tc("不限", "Unlimited")) + " ›";
+    btnW.addEventListener("click", function () { openLookbackModal(); });
+    rowW.appendChild(btnW);
     secG.appendChild(rowW);
     secG.appendChild(el("div", "ssd-dp-sethint", tc(
       "0 = 不限。只影响发现页；演员详情「发现」标签的窗口在设置的 Recent Window 调整。",

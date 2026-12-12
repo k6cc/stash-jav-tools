@@ -4803,6 +4803,12 @@ button.ssd-dp-extbtn { padding: 0; cursor: pointer; font-family: inherit; }
 }
 .ssd-dp-setsel:focus { border-color: var(--sx-acc); }
 .ssd-dp-setsel.num { width: 88px; }
+/* 只读值按钮（回看窗口，2026-12-12）：外观沿用 .ssd-dp-setsel，但整块可点、值居中 */
+.ssd-dp-setvalbtn { text-align: center; font-variant-numeric: tabular-nums; }
+.ssd-dp-setvalbtn:hover { border-color: var(--sx-ui4, var(--sx-ui3)); }
+/* 回看窗口弹窗：数字框收窄，下面紧跟「最远查询到 …」 */
+.ssd-dp-dlgnum { width: 128px; margin: 2px 0 6px; text-align: center; font-size: 14px; }
+.ssd-dp-dlgfar { margin-bottom: 8px; }
 /* 设置页下拉的自定义浮层（discover.js enhanceSettingSelects）：
    原生 select 的弹层在靠近视口底部时会整块跑出屏幕，且不会自动向上翻。 */
 .ssd-dp-nsel-off { display: none; }   /* 原生节点只当值与事件来源 */

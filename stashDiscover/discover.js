@@ -3450,6 +3450,10 @@
     // 设置页用的一组（2026-12-12）：日历给「回看窗口」、film 给入库的「场景」、
     // person 给入库的「演员」（头肩，和导航里圆脸笑脸的 performers 不是一回事）
     calendar: sv('<rect x="3" y="4.5" width="18" height="16" rx="2.5"/><path d="M3 9.5h18"/><path d="M8 2.5v4M16 2.5v4"/>'),
+    // 重建镜像：双头循环箭头。与页头那颗单向 refresh 刻意画得不一样 ——
+    // 那颗是「只补新增」，这颗是「整份重来」
+    rebuild: sv('<path d="M20.5 9.5A8.5 8.5 0 0 0 5.6 7.4"/><path d="M20.5 4.5v5h-5"/>' +
+      '<path d="M3.5 14.5a8.5 8.5 0 0 0 14.9 2.1"/><path d="M3.5 19.5v-5h5"/>'),
     film: sv('<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M7.5 5v14M16.5 5v14"/><path d="M2.5 9.5h5M16.5 9.5h5M2.5 14.5h5M16.5 14.5h5"/>'),
     person: sv('<circle cx="12" cy="8" r="3.6"/><path d="M4.6 20c1-3.6 3.9-5.6 7.4-5.6s6.4 2 7.4 5.6"/>'),
     // 忽略：与 stashDiscover.js 里 SSD.banButton 的 BAN_SVG 同一路径（实心禁止符）。
@@ -9176,8 +9180,13 @@
     var mCtl = el("div", "ssd-dp-setctl");
     var mInfo = el("span", "ssd-dp-mirrorinfo", tc("读取中…", "Loading…"));
     mCtl.appendChild(mInfo);
+    // 图标用「双向循环箭头」（不是页头那颗单向刷新）：这颗按钮是整份重来，
+    // 和「只补新增」的主刷新不是一件事，图案得能分开。
     var mBtn = el("button", "ssd-dp-btn solid ssd-dp-setbtn ssd-dp-dangerhint",
-      tc("重建本源镜像", "Rebuild mirror"));
+      '<span class="ssd-dp-btnico">' + I.rebuild + '</span><span class="ssd-dp-setbtnlab">' +
+      tc("重建本源镜像", "Rebuild mirror") + "</span>");
+    // 重建中只换文字、不换整块 innerHTML —— 否则图标会被 textContent 抹掉
+    var mLab = mBtn.querySelector(".ssd-dp-setbtnlab");
     mBtn.type = "button";
     mBtn.title = tc("清掉本浏览器的镜像，再让服务端回源站整份重取（网络慢时可能要几十秒）",
                     "Drop this browser's mirror and have the server refetch everything from the source (can take a while)");
@@ -9185,8 +9194,8 @@
       if (mBtn.disabled) return;
       confirmMirrorRebuild(function () {
         mBtn.disabled = true;
-        var old = mBtn.textContent;
-        mBtn.textContent = tc("重建中…", "Rebuilding…");
+        var old = mLab.textContent;
+        mLab.textContent = tc("重建中…", "Rebuilding…");
         return SSD.dp.syncRebuild().then(function () {
           SSD.toast(tc("镜像已重建", "Mirror rebuilt"));
           resetDataState();
@@ -9197,7 +9206,7 @@
             { duration: 8000 });
         }).then(function () {
           mBtn.disabled = false;
-          mBtn.textContent = old;
+          mLab.textContent = old;
         });
       });
     });

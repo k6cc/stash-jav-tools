@@ -169,7 +169,8 @@ MSYS_NO_PATHCONV=1 python stash_dev.py eval \
 | `probe_cache_semantics.js` | 缓存语义（C6 #22–#25）：刷新期间旧数据常驻、换范围后取数路径 | 会走刷新重拉 |
 | `probe_bad_cache.py` | 坏缓存自愈（F6/F7）：把 `SSD:dp:*` 全写坏后重载，坏键被清、页面正常 | **会写 localStorage**，跑完自行恢复 |
 | `probe_quota_fault.py` | 配额注入的 Python 版（与 `probe_prefs_fail.js` 同场景） | 否 |
-| `probe_slow_network.py` | 慢网 3s：旧数据常驻、工具栏不消失、状态推进 | 否 |
+| `probe_slow_network.py` | 慢网 3s：旧数据常驻、工具栏不消失、状态推进。**注意它 `Page.reload(ignoreCache=True)`**，会把「每次打开重下 JS」掩盖掉，量缓存要用下一条 | 否 |
+| `probe_weak_net.py` | 弱网一组：`assets`（连开两次看 `sync/discover.js` 的 `transferSize` 是否 300）、`slow`（2s 延迟 / 1.6Mbps 首屏出卡时间）、`opfail`（只让 `runPluginOperation` 失败，验有镜像时先出本机镜像而不是错误框）、`offline`（置离线点刷新应拒刷 + toast）、`narrow [fail\|refresh]`（1440/520/400 三档量页头状态文案宽度、是否被 ellipsis 截、是否还和刷新按钮同一行；`fail` 先注入必失败再点刷新，`refresh` 真跑一轮看「X 前 · 无新增」组合） | 否（opfail/narrow fail 会往该 tab 注入 fetch 补丁，测完关了浏览器即可） |
 
 **完整回归套件**（30+ 场景脚本 + 证据）不在这里：`E:\stashAPP\devtools\regress_2811\`，`run.py <场景脚本> <视口>` 跑，说明见其 `notes.md`。它绑 `stash_dev.py` 与 data/shots 产物，未搬进 `scripts/`。
 

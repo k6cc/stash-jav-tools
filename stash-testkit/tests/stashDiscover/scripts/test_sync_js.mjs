@@ -103,7 +103,7 @@ vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync(SRC, "utf8"), sandbox, { filename: "sync.js" });
 
 const sync = sandbox.window.SSD.sync;
-check("sync.js 挂上 SSD.sync", !!sync && typeof sync.pull === "function", Object.keys(sandbox.window.SSD));
+check("sync.js 挂上 SSD.sync", !!sync && typeof sync.refresh === "function", Object.keys(sandbox.window.SSD));
 
 const cat = serverCatalog();
 const totalRows = cat.chunks.reduce((n, c) => n + c.rows, 0);
@@ -148,17 +148,21 @@ check("removed 命中删掉的块", out3.info.removed.length === 1 && out3.info.
 check("镜像块数跟着减", !out3.data || out3.data.chunks === catalogOverride.chunks.length,
   out3.data && out3.data.chunks);
 
-// ── 5. force ───────────────────────────────────────────────────────────
+// ── 5. full：整份重下（只有首建 / 重建传）─────────────────────────────
 catalogOverride = null;
-const out4 = await sync.refresh(host, { force: true });
-check("force 全部重拉", out4.info.changed.length === cat.chunks.length, out4.info);
+const out4 = await sync.refresh(host, { full: true });
+check("full 全部重拉", out4.info.changed.length === cat.chunks.length, out4.info);
 
 // ── 6. 容量上限按配额算，不再写死 32MB ─────────────────────────────────
-const cap = await sync.capBytes();
+const st = await sync.stats();
+const cap = st.capBytes;
 check("cap = 配额一半（2G→1G，但不超过 512MB）", cap === 512 * 1024 * 1024, cap);
 
-const st = await sync.stats();
 check("stats 记到块数与字节", st.hosts[host] && st.hosts[host].chunks === cat.chunks.length, st.hosts);
+
+// ── 7. 本机 meta 记住镜像生成时间（服务端不可达时页头要用）──────────────
+const li = await sync.localInfo(host);
+check("localInfo 回镜像生成时间", li.generatedAt === cat.generatedAt * 1000, li);
 
 console.log();
 if (fails.length) {

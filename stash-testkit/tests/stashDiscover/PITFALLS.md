@@ -384,6 +384,26 @@ CSS 特异性与顺序 · 布局与尺寸基线 · Stash 宿主机制 · 浏览�
   字符串，gzip 后必须 base64（字符数再涨 33%），所以「gzip 能省多少」必须分开量：Blob 落
   IndexedDB 是 `gzBytes`，落 localStorage 是 `b64(gz).length`。（2026-11-29）
 
+- **量「浏览器有没有重新下载」不能用 `Page.reload({ignoreCache:true})`**：它会强制绕过缓存，
+  于是「参数里带 `?t=Date.now()` 导致每次重下」这种真问题会完全看不出来（旧 `probe_slow_network.py`
+  就踩在这上面）。正确姿势是普通 `Page.navigate` 连开两次，读 `PerformanceResourceTiming`
+  的 `transferSize`：命中协商缓存是 **300**（body 为 0），整份重下是 KB 级（`discover.js` 约 201KB）。
+  实例：2.10.1 之前 assets 只能回 `Last-Modified`、没有 `Cache-Control`，所以改成 `?v=<版本号>`
+  后同版本才吃启发式缓存。（2026-12-12）
+- **只让「插件通道」失败**：插件每次 op 都是 `POST /graphql` 且 body 含 `runPluginOperation`，
+  在 `Page.addScriptToEvaluateOnNewDocument` 里包一层 `window.fetch`，命中就
+  `Promise.reject(new TypeError('Failed to fetch'))`，页面自身其它 GraphQL（头像、源站查询）照走，
+  这样才是「服务端只管不到插件、别的都正常」。**解读结论前先读 `window.__opFail` 计数**——
+  为 0 说明补丁没挂上（软切 tab 不会重跑注入，必须真导航），别把空态当成兜底生效。
+  同一招反过来用（让 `.graphql` 永不返回）可验看门狗超时文案。（2026-12-12）
+- **「服务端不可达」有两条完全不同的路径**：打开页面（`readSyncScenes` / `ensureServerScenes`）和
+  点刷新（`refreshDiscover`）。只补一条会出现「刷新能兜底、打开直接错误框」的不一致 ——
+  这正是 2.10.1 修掉的问题，回归时两条都要单独测。（2026-12-12）
+- **子路径部署（`<host>:<port>/stash/`）用反代就能本地复现**：`http://127.0.0.1:9999` 挂到
+  `http://127.0.0.1:9998/stash/`，验证 GraphQL 打 `/stash/graphql`、assets 走
+  `/stash/plugin/...`、卡片能出。插件侧已按 `document.baseURI` 处理，论坛那个 base url 问题不复现；
+  但 Stash 核心自己注入的 `<script>/<link>` 仍是绝对路径，那部分不归插件管。（2026-12-12）
+
 ## 业务逻辑
 
 - **低匹配折叠的兜底会反过来废掉折叠**：第一版写「primary < 3 就把 low 全并回来」，实测

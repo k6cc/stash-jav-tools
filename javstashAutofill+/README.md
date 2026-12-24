@@ -1,6 +1,6 @@
 # Javstash Autofill+
 
-> v1.3.8：日志页合并结果——钩子派生的延迟 worker 把结果写进缓冲，按任务类型静默后统一上报（场景 10 秒、演员 5 秒），一批结果一行汇总（含失败/合并明细，其余指向插件日志）；演员钩子的结果以前进不了日志页，这次一并接上
+> v1.3.9：同源 stash-box endpoint 写法归一化——`javstash` 等裸 host 与完整 URL 等价匹配，演员 stash_id 反查、API Key 查找、stash_ids 合并与回写不再因端点写法不同而漏查或重复建演员
 
 新演员创建时自动从 JAVStash 补全元数据；新场景入库时按文件指纹（oshash）自动从 JAVStash 补空白字段与 stash_id。纯后台 Python，无 UI 注入。
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Javstash Autofill+ v1.3.8
+Javstash Autofill+ v1.3.9
 Stash plugin: Performer.Create.Post hook + Scene.Create.Post hook.
 Unified performer resolution (scene fill, backfill task and manual creation share it):
   - stash-id first: reverse-lookup the local performer carrying (endpoint, stash_id);
@@ -20,6 +20,7 @@ is enabled. Measurements are normalised from javstash form (91H-56-88) to
 (91(H)-56-88). Standard library only.
 """
 import sys, json, re, unicodedata, urllib.request, urllib.error, difflib, os, datetime, base64, subprocess, ssl, time
+from urllib.parse import urlsplit
 
 JAV = "https://javstash.org/graphql"
 THRESHOLD = 0.9
@@ -419,6 +420,76 @@ def build_source(source_str):
     s = (source_str or JAV).strip()
     return {"stash_box_endpoint": s} if s.startswith("http") else {"scraper_id": s}
 
+def endpoint_key(endpoint):
+    """Bare host key: lowercase, strip scheme/path/www. `javstash` and
+    `https://javstash.org/graphql` both become `javstash` / `javstash.org`."""
+    raw = (endpoint or "").strip().lower()
+    if not raw:
+        return ""
+    with_scheme = raw if "://" in raw else "https://" + raw
+    try:
+        host = (urlsplit(with_scheme).hostname or "").strip()
+    except Exception:
+        return raw.rstrip("/").split("/")[0]
+    return host[4:] if host.startswith("www.") else host
+
+def same_endpoint(a, b):
+    """Endpoint equivalence: same host, or one is a dot-prefix of the other
+    (`javstash` <-> `javstash.org`)."""
+    left, right = endpoint_key(a), endpoint_key(b)
+    if not left or not right:
+        return left == right
+    if left == right:
+        return True
+    return left.startswith(right + ".") or right.startswith(left + ".")
+
+def get_stash_boxes(gql):
+    """Configured stash-box rows (endpoint / api_key / name). Newer Stash exposes
+    configuration.stashBoxes; older versions keep them under general.stashBoxes."""
+    for q in ("{ configuration { stashBoxes { endpoint api_key name } } }",
+              "{ configuration { general { stashBoxes { endpoint api_key name } } } }"):
+        try:
+            data = gql(q)
+        except Exception:
+            continue
+        boxes = ((data.get("configuration") or {}).get("stashBoxes") or [])
+        if not boxes:
+            boxes = (((data.get("configuration") or {}).get("general") or {}).get("stashBoxes") or [])
+        if boxes:
+            return boxes
+    return []
+
+def canonical_endpoint(gql, endpoint):
+    """Resolve an endpoint spelling to the configured stash-box URL."""
+    raw = (endpoint or "").strip()
+    if not raw:
+        return ""
+    for box in get_stash_boxes(gql):
+        ep = (box.get("endpoint") or "").strip()
+        if ep and same_endpoint(ep, raw):
+            return ep
+    return raw
+
+def canonical_stash_ids(gql, sids):
+    """Normalize local stash_ids to configured endpoints and dedupe equivalents.
+    Returns the new list only when something changed, else None."""
+    out = []
+    changed = False
+    for s in (sids or []):
+        ep = (s.get("endpoint") or "").strip()
+        sid = (s.get("stash_id") or "").strip()
+        if not ep or not sid:
+            changed = True
+            continue
+        cep = canonical_endpoint(gql, ep)
+        if cep != ep:
+            changed = True
+        if any(same_endpoint(cep, old["endpoint"]) for old in out):
+            changed = True
+            continue
+        out.append({"endpoint": cep, "stash_id": sid})
+    return out if changed else None
+
 # ---------- performer read / write ----------
 PERF_FIELDS = ("id name alias_list gender birthdate death_date ethnicity country hair_color "
                "eye_color height_cm weight measurements fake_tits career_length tattoos "
@@ -601,21 +672,40 @@ def set_image_mode(target_id, image_url):
     log(f"{target_id}: image async gave up")
 
 def union_stash_ids(dest, source):
-    """Add source stash_ids for endpoints the dest does not already have. None if nothing added."""
-    by_ep = {s["endpoint"]: {"endpoint": s["endpoint"], "stash_id": s["stash_id"]}
-             for s in (dest.get("stash_ids") or [])}
+    """Add source stash_ids for equivalent endpoints the dest does not already
+    have. None if nothing added. Existing dest endpoint spellings are kept."""
+    out = []
+    for s in (dest.get("stash_ids") or []):
+        ep = (s.get("endpoint") or "").strip()
+        sid = (s.get("stash_id") or "").strip()
+        if not ep or not sid:
+            continue
+        if any(same_endpoint(ep, x["endpoint"]) for x in out):
+            continue
+        out.append({"endpoint": ep, "stash_id": sid})
     added = False
     for s in (source.get("stash_ids") or []):
-        if s["endpoint"] not in by_ep:
-            by_ep[s["endpoint"]] = {"endpoint": s["endpoint"], "stash_id": s["stash_id"]}; added = True
-    return list(by_ep.values()) if added else None
+        ep = (s.get("endpoint") or "").strip()
+        sid = (s.get("stash_id") or "").strip()
+        if not ep or not sid:
+            continue
+        if any(same_endpoint(ep, x["endpoint"]) for x in out):
+            continue
+        out.append({"endpoint": ep, "stash_id": sid})
+        added = True
+    return out if added else None
 
 def add_endpoint_stash_id(existing_sids, endpoint, stash_id):
-    """Append (endpoint, stash_id) unless that endpoint is already present. None if no change."""
-    existing = list(existing_sids or [])
-    if any((s.get("endpoint") == endpoint) for s in existing):
+    """Append (endpoint, stash_id) unless an equivalent endpoint is already
+    present. None if no change."""
+    ep = (endpoint or "").strip()
+    sid = (stash_id or "").strip()
+    if not ep or not sid:
         return None
-    existing.append({"endpoint": endpoint, "stash_id": stash_id})
+    existing = list(existing_sids or [])
+    if any(same_endpoint(s.get("endpoint"), ep) for s in existing):
+        return None
+    existing.append({"endpoint": ep, "stash_id": sid})
     return existing
 
 # ---------- scene create: autofill empty fields + stash-box id by file hash ----------
@@ -810,25 +900,56 @@ def find_or_create_performer(gql, name):
 
 # ---------- stash-id reverse lookup / direct fetch / unified resolution ----------
 def find_by_stash_id(gql, endpoint, stash_id, exclude_id=None):
-    """Reverse lookup: the local performer carrying (endpoint, stash_id). None when
-    absent. The stash_ids_endpoint filter is only a pre-filter; the exact pair is
-    verified client-side (the filter's EQUALS semantics are not relied upon)."""
-    if not endpoint or not stash_id: return None
-    q = ("query($e:String!,$s:[String!]!){ findPerformers(performer_filter:{"
-         "stash_ids_endpoint:{endpoint:$e, stash_ids:$s, modifier:EQUALS}},"
-         " filter:{per_page:10}){ performers{ id stash_ids{ endpoint stash_id } } } }")
-    try:
-        rows = gql(q, {"e": endpoint, "s": [stash_id]}).get("findPerformers", {}).get("performers", [])
-    except Exception as e:
-        log(f"stash-id reverse lookup {stash_id}: {e}")
+    """Reverse lookup: the local performer carrying an equivalent endpoint and
+    this stash_id. None when absent. Stash's endpoint pre-filter is exact, so
+    probe both the given spelling and the configured canonical URL; on a miss,
+    fall back to a paged client-side scan so bare-host / URL spellings cannot
+    create a duplicate."""
+    ep = (endpoint or "").strip()
+    sid = (stash_id or "").strip()
+    if not ep or not sid:
         return None
+    probes = []
+    for candidate in (ep, canonical_endpoint(gql, ep)):
+        if candidate and candidate not in probes:
+            probes.append(candidate)
     hits = []
-    for p in rows:
-        if str(p["id"]) == str(exclude_id): continue
-        for s in (p.get("stash_ids") or []):
-            if s.get("endpoint") == endpoint and s.get("stash_id") == stash_id:
-                hits.append(str(p["id"]))
+
+    def collect(rows):
+        for p in rows or []:
+            pid = str(p.get("id"))
+            if exclude_id is not None and pid == str(exclude_id):
+                continue
+            for s in (p.get("stash_ids") or []):
+                if same_endpoint(s.get("endpoint"), ep) and (s.get("stash_id") or "").strip() == sid:
+                    hits.append(pid)
+                    break
+
+    for probe in probes:
+        q = ("query($e:String!,$s:[String!]!){ findPerformers(performer_filter:{"
+             "stash_ids_endpoint:{endpoint:$e, stash_ids:$s, modifier:EQUALS}},"
+             " filter:{per_page:10}){ performers{ id stash_ids{ endpoint stash_id } } } }")
+        try:
+            rows = gql(q, {"e": probe, "s": [sid]}).get("findPerformers", {}).get("performers", [])
+            collect(rows)
+        except Exception as e:
+            log(f"stash-id reverse lookup {sid}: {e}")
+
+    if not hits:
+        page = 1
+        while page <= 40:
+            q = ("query($p:Int!){ findPerformers(filter:{per_page:500,page:$p}){ "
+                 "performers{ id stash_ids{ endpoint stash_id } } } }")
+            try:
+                rows = gql(q, {"p": page}).get("findPerformers", {}).get("performers", [])
+            except Exception as e:
+                log(f"stash-id reverse scan {sid}: {e}"); break
+            collect(rows)
+            if hits or len(rows) < 500:
                 break
+            page += 1
+
+    hits = list(dict.fromkeys(hits))
     if len(hits) > 1:
         # 同一个源演员在本地被建成了多个对象（历史重复），只取首条会与另一个插件
         # 的选取结果不一致，同一个人就被挂到同一个场景上两次
@@ -836,29 +957,15 @@ def find_by_stash_id(gql, endpoint, stash_id, exclude_id=None):
     return hits[0] if hits else None
 
 def get_stashbox_api_key(gql, endpoint):
-    """ApiKey of the configured stash-box endpoint. Newer Stash exposes
-    configuration.stashBoxes; older versions keep them under general.stashBoxes."""
-    ep = (endpoint or "").strip().rstrip("/")
-    if not ep: return None
-    def match(boxes):
-        for b in boxes or []:
-            if (b.get("endpoint") or "").strip().rstrip("/") == ep:
-                key = (b.get("api_key") or "").strip()
-                if key: return key
+    """ApiKey of the configured stash-box endpoint (endpoint spellings compared
+    equivalently so bare `javstash` matches `https://javstash.org/graphql`)."""
+    if not (endpoint or "").strip():
         return None
-    try:
-        boxes = (gql("{ configuration { stashBoxes { endpoint api_key } } }")
-                 .get("configuration", {}) or {}).get("stashBoxes") or []
-        k = match(boxes)
-        if k: return k
-    except Exception:
-        pass
-    try:
-        boxes = (gql("{ configuration { general { stashBoxes { endpoint api_key } } } }")
-                 .get("configuration", {}) or {}).get("general", {}).get("stashBoxes") or []
-        return match(boxes)
-    except Exception:
-        return None
+    for box in get_stash_boxes(gql):
+        if same_endpoint(box.get("endpoint"), endpoint):
+            key = (box.get("api_key") or "").strip()
+            if key:
+                return key
     return None
 
 # Enum whitelists for local Stash compatibility (javstash returns e.g. BALD hair,
@@ -876,7 +983,10 @@ def fetch_performer_by_id(gql, endpoint, stash_id):
     rejects bare urllib requests with 403). Returns data normalised to the scrape
     candidate shape, or None."""
     if not endpoint or not stash_id: return None
-    api_key = get_stashbox_api_key(gql, endpoint)
+    url = canonical_endpoint(gql, endpoint)
+    if "://" not in url:
+        url = "https://" + url.rstrip("/") + "/graphql"
+    api_key = get_stashbox_api_key(gql, url)
     if not api_key:
         log(f"stash-id fetch {stash_id}: no api_key for {endpoint}")
         return None
@@ -889,7 +999,7 @@ def fetch_performer_by_id(gql, endpoint, stash_id):
     sslctx.check_hostname = False
     sslctx.verify_mode = ssl.CERT_NONE  # some Python builds lack CA certs
     try:
-        req = urllib.request.Request(endpoint, data=data, headers=headers)
+        req = urllib.request.Request(url, data=data, headers=headers)
         with urllib.request.urlopen(req, timeout=30, context=sslctx) as r:
             j = json.loads(r.read())
         if j.get("errors"):
@@ -940,7 +1050,17 @@ def create_performer(gql, name, stash_ids=None, cand=None, ow=None):
     The created name stays primary; cand name/aliases land in the alias list."""
     inp = {"name": name}
     if stash_ids:
-        inp["stash_ids"] = [{"endpoint": ep, "stash_id": sid} for ep, sid in stash_ids]
+        seen = []
+        for ep, sid in stash_ids:
+            ep = canonical_endpoint(gql, ep)
+            sid = (sid or "").strip()
+            if not ep or not sid:
+                continue
+            if any(same_endpoint(ep, old[0]) for old in seen):
+                continue
+            seen.append((ep, sid))
+        if seen:
+            inp["stash_ids"] = [{"endpoint": ep, "stash_id": sid} for ep, sid in seen]
     if cand:
         upd = build_update({}, cand, primary_name=name, extra_aliases=[], set_name=False, ow=ow or {})
         for k, v in upd.items():
@@ -957,11 +1077,11 @@ def scene_performer_rids(scene, src):
     """源编号 → 场景上已有的本地演员 id。同一源演员在库里被拆成多个对象时，
     stash_id 反查只返回首条，可能不是场景上已有的那一个；先认场景已有的，
     否则「同一个人」的另一个对象也会被挂到同一个场景上。"""
-    ep = (src or JAV).strip().lower()
+    ep = (src or JAV).strip()
     out = {}
     for p in (scene or {}).get("performers") or []:
         for s in (p.get("stash_ids") or []):
-            if (s.get("endpoint") or "").strip().lower() == ep and s.get("stash_id"):
+            if same_endpoint(s.get("endpoint"), ep) and s.get("stash_id"):
                 out[str(s["stash_id"]).strip().lower()] = str(p.get("id"))
     return out
 
@@ -975,12 +1095,13 @@ def resolve_performer(gql, name, rid, src, scene_rids=None):
     if not name: return None
     rid = (rid or "").strip()
     ep = (src or JAV).strip()
-    if rid and ep.startswith("http"):
+    cep = canonical_endpoint(gql, ep)
+    if rid and (ep.startswith("http") or cep != ep):
         pid = (scene_rids or {}).get(rid.lower())
         if pid: return str(pid)
-        pid = find_by_stash_id(gql, ep, rid)
+        pid = find_by_stash_id(gql, cep, rid)
         if pid: return str(pid)
-        return create_performer(gql, name, stash_ids=[(ep, rid)])
+        return create_performer(gql, name, stash_ids=[(cep, rid)])
     return find_or_create_performer(gql, name)
 
 def find_or_create_tag(gql, name):
@@ -1549,6 +1670,8 @@ def fill_performer(gql, conn, pid):
             else:
                 values = {}
             sids2 = union_stash_ids(dest, perf)
+            base_sids = sids2 if sids2 is not None else list(dest.get("stash_ids") or [])
+            sids2 = canonical_stash_ids(gql, base_sids) or sids2
             if sids2 is not None: values["stash_ids"] = sids2
             values["id"] = dup
             performer_merge(gql, [pid], dup, values)
@@ -1563,6 +1686,8 @@ def fill_performer(gql, conn, pid):
             log(f"performer {pid} '{name}': stash-id fetch failed ({ep}/{rid}), skip")
             report_result(conn, "performer", "failed", f"performer {pid} '{name}': stash-id fetch failed, skip"); return
         values = build_update(perf, cand, primary_name=name, extra_aliases=[], set_name=False, ow=ow)
+        norm_sids = canonical_stash_ids(gql, perf.get("stash_ids"))
+        if norm_sids is not None: values["stash_ids"] = norm_sids
         if values:
             performer_update(gql, pid, values)
         apply_image_async(conn, pid, perf, cand, overwrite=ow.get("image"))
@@ -1585,7 +1710,7 @@ def fill_performer(gql, conn, pid):
         log(f"performer {pid} '{name}': best score {top_score:.2f} < {threshold}, keep blank")
         report_result(conn, "performer", "skipped", f"performer {pid} '{name}': score {top_score:.2f} too low, skip"); return
     cand_name = (top.get("name") or "").strip()
-    cand_ep = (source_input.get("stash_box_endpoint") or "").strip()
+    cand_ep = canonical_endpoint(gql, (source_input.get("stash_box_endpoint") or "").strip())
     cand_rid = (top.get("remote_site_id") or "").strip()
     # reuse/dedup: a local performer already carrying the candidate name (name or alias)
     dup = find_by_name(gql, cand_name, exclude_id=pid)
@@ -1609,6 +1734,8 @@ def fill_performer(gql, conn, pid):
             cur = sids2 if sids2 is not None else list(dup_perf.get("stash_ids") or [])
             merged = add_endpoint_stash_id(cur, cand_ep, cand_rid)
             if merged is not None: sids2 = merged
+        base_sids2 = sids2 if sids2 is not None else list(dup_perf.get("stash_ids") or [])
+        sids2 = canonical_stash_ids(gql, base_sids2) or sids2
         if sids2 is not None: values["stash_ids"] = sids2
         values["id"] = dup
         performer_merge(gql, [pid], dup, values)
@@ -1630,7 +1757,7 @@ def fill_performer(gql, conn, pid):
     if cand_ep and cand_rid:
         new_sids = add_endpoint_stash_id(perf.get("stash_ids"), cand_ep, cand_rid)
         if new_sids is not None:
-            values["stash_ids"] = new_sids
+            values["stash_ids"] = canonical_stash_ids(gql, new_sids) or new_sids
     if values:
         performer_update(gql, pid, values)
     apply_image_async(conn, pid, perf, top, overwrite=ow.get("image"))

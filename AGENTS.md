@@ -123,10 +123,12 @@ return max(LO, min(HI, v))
 | 字段 | 写在哪 | 谁写 | 谁读 |
 |---|---|---|---|
 | `sb_merge_to` / `sb_merge_at` | 合并失败的临时场景 | SceneBackfill | nfoSceneParser、sceneGallerySync、javstashAutofill+、sceneTranslateAuto |
+| `ssd_link_media`（值 `"1"`） | 已成功关联的场景 | stashDiscover（补档开启「关联后保存剧照与合集」时） | JavShotsAuto（跳过该场景的剧照/封面/图库/合集流程） |
 
 - **只在合并失败时写**：成功路径不留标记——临时场景被销毁，没有读取方，写 `values` 只是白搭一次字段迁移。
 - 读取方拿到 `sb_merge_to` 就跳过并报一行，别补元数据；标记随临时场景删除，放弃重试时由写方摘掉。
 - 新增延迟型插件时复用这套字段，不要另起前缀；tag 维度的插件（tagMergeAuto）不适用。
+- `ssd_link_media` 是持久的避让标记：stashDiscover 关联成功后写，JavShotsAuto 在 `prepare()` 里读到 `1` 直接跳过（不重复写文件 / 建图库 / 建合集）。
 
 ## 专题规范（按需 Read，不每次必读）
 

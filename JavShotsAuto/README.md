@@ -1,6 +1,6 @@
 # JavShotsAuto
 
-> v1.0.5：任务页新增「Backfill Scene Shots (Preview)」预检——只数缺口：多少场景没图库、其中剧照已落盘（只需建库关联）与需下载各多少，并按 Scenes per run 估算要跑几轮；不下载、不入队、不写 state
+> v1.0.6：场景带 `ssd_link_media` 标记（stashDiscover 补档「关联后保存剧照与合集」已代管）时跳过，不再重复落图与建库
 
 Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给**有文件但缺剧照、缺图库、缺封面/合集**的 JAV 场景补齐三样东西 —— 番号 → r18.dev 详情 → 剧照下载到场景同目录 `extrafanart/`、竖版封面落到 `<场景文件>-poster.jpg`、横版封面落到 `<场景文件>-fanart.jpg` → 增量扫描入库 → 建库并关联场景（剧照 + 两版封面都进库，封面用竖版）→ 按 Series 建/复用合集 Group 并关联场景（front 竖版、back 横版）。图库由本插件自建，图片元数据交给 [ImageMetaSync](../ImageMetaSync/README.md) 接管。
 
@@ -49,7 +49,7 @@ Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给
 
 ## 核心机制
 
-- **处理范围**：只吃标准 `AAA-999` 番号或带 r18.dev 链接的场景；识别不出番号、没有文件（binge / SceneBackfill 的占位场景）、带 `sb_merge_to` 合并标记、已经有图库的场景一律跳过，不写任何字段
+- **处理范围**：只吃标准 `AAA-999` 番号或带 r18.dev 链接的场景；识别不出番号、没有文件（binge / SceneBackfill 的占位场景）、带 `sb_merge_to` 合并标记、带 `ssd_link_media` 标记、已经有图库的场景一律跳过，不写任何字段
 - **剧照来源**：r18.dev 合并详情接口的 `gallery` 清单 → DMM CDN 下载；按 JPEG 头解出的尺寸（≥300×200）与体积筛掉 90×122 的占位图
 - **落盘**：先写 `extrafanart.tmp-<pid>/` 再整体 rename，目录一次性出现，扫描不会扫到半个文件夹；目录已存在时逐张 `.part` → 原子替换，重跑只补缺的
 - **先索引后建库**：图全部入库确认后才建库 —— ImageMetaSync 对空图库只等约 9 秒就判 `no_images` 退出，且不会自己重跑

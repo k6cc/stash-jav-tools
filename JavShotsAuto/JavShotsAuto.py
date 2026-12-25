@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-JavShotsAuto v1.0.5 — 给 JAV 场景自动补剧照、封面与合集，并建库关联。
+JavShotsAuto v1.0.6 — 给 JAV 场景自动补剧照、封面与合集，并建库关联。
 
 链路：番号 → r18.dev 详情（剧照清单 + 封面 URL + series_id）→ 下载剧照到 extrafanart/、
       下载封面（竖版 <base>-poster.jpg、横版 <base>-fanart.jpg）→ 增量扫描 → 确认图片已入库 →
@@ -58,6 +58,8 @@ REPORT_PENDING = os.path.join(STATE_DIR, "report_pending.jsonl")
 SB_MERGE_TO = "sb_merge_to"
 SB_MERGE_AT = "sb_merge_at"
 SB_MERGE_TTL = 86400
+# stashDiscover 补档「关联后保存剧照与合集」写在场景上的避让标记
+SSD_LINK_MEDIA = "ssd_link_media"
 
 # 状态
 ST_DONE = "done"            # 图与库都齐了
@@ -855,6 +857,8 @@ class JavShotsAuto:
 
         if self.pending_merge(scene):
             return PREP_SKIP, "merge"
+        if str((scene.get("custom_fields") or {}).get(SSD_LINK_MEDIA) or "").strip() == "1":
+            return PREP_SKIP, "ssd_link_media"
 
         scene_path = files[0]["path"]
         scene_dir = os.path.dirname(scene_path)

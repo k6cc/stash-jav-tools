@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Image Meta Sync v1.0.6: 把场景级元数据回填到场景图库的图片记录（封面 + fanart + 剧照）。
+Image Meta Sync v1.0.7: 把场景级元数据回填到场景图库的图片记录（封面 + fanart + 剧照）。
 
 - 钩子 Gallery.Create.Post / Gallery.Update.Post：派生 detached 子进程处理该图库，不阻塞扫描队列。
 - 任务 "Sync Image Metadata"：批量处理全部图库；开启 includeScenesWithoutGallery 时兜底处理无图库场景。
@@ -44,6 +44,9 @@ MULTIPART_RE = re.compile(r'[-_](?:(?:cd|disc|part|pt)\d+|[a-z])$', re.IGNORECAS
 READY_POLL_INTERVAL = 3
 READY_POLL_ATTEMPTS = 6
 READY_EMPTY_BREAK_AFTER = 3
+
+# 单图库后台日志上限：超过后轮转一份 .1，避免重复触发把日志越写越大
+LOG_MAX_BYTES = 256 * 1024
 
 # 现存 tag id 集合的缓存时长：tagMergeAuto 合并删 tag 会持续发生，太长则过滤失效
 TAG_CACHE_TTL = 60
@@ -134,7 +137,7 @@ class ImageMetaSync:
                 return
             now = time.time()
             for f in os.listdir(self.PENDING_DIR):
-                if not (f.endswith('.json') or f.endswith('.log')
+                if not (f.endswith('.json') or f.endswith('.log') or f.endswith('.log.1')
                         or f.startswith(os.path.basename(self.QUEUE_FILE))
                         or f.startswith(os.path.basename(self.LOCK_FILE) + ".probe")):
                     continue
@@ -172,6 +175,11 @@ class ImageMetaSync:
         # 重定向 stdin/stdout 到 DEVNULL、stderr 到日志文件：
         # 否则后台子进程继承前台 stash 管道句柄，stash 收不到 EOF 会一直阻塞钩子
         log_path = os.path.join(self.PENDING_DIR, f"{gallery_id}.log")
+        try:
+            if os.path.isfile(log_path) and os.path.getsize(log_path) > LOG_MAX_BYTES:
+                os.replace(log_path, log_path + ".1")
+        except OSError:
+            pass
         log_fh = open(log_path, 'a', encoding='utf-8')
 
         try:

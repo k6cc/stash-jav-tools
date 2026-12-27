@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-JavShotsAuto v1.0.6 — 给 JAV 场景自动补剧照、封面与合集，并建库关联。
+JavShotsAuto v1.0.7 — 给 JAV 场景自动补剧照、封面与合集，并建库关联。
 
 链路：番号 → r18.dev 详情（剧照清单 + 封面 URL + series_id）→ 下载剧照到 extrafanart/、
       下载封面（竖版 <base>-poster.jpg、横版 <base>-fanart.jpg）→ 增量扫描 → 确认图片已入库 →
@@ -27,6 +27,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -79,6 +80,21 @@ PREP_SCAN = "scan"     # 图在盘上，等着入库
 
 class RateLimited(Exception):
     """r18.dev 返回 429：必须退避，不能当空结果缓存"""
+
+
+SHOT_DIR_DEFAULT = "extrafanart"
+_SHOT_DIR_BAD = set('<>:"/\\|?*')
+
+
+def normalize_folder_name(value):
+    """剧照文件夹只收场景目录下的相对单层目录名；非法/空回退 extrafanart。"""
+    text = str(value or "").strip()
+    if not text:
+        return SHOT_DIR_DEFAULT
+    if (text in (".", "..") or ".." in text or text.endswith(".")
+            or any(ch in _SHOT_DIR_BAD or ord(ch) < 32 for ch in text)):
+        return SHOT_DIR_DEFAULT
+    return text
 
 
 # ============================================================
@@ -215,7 +231,7 @@ class JavShotsAuto:
         self._lock_fh = None
 
         s = self.settings()
-        self.folder_name = config.get_str(s, "folderName")
+        self.folder_name = normalize_folder_name(config.get_str(s, "folderName"))
         self.max_images = config.get_int(s, "maxImages", 1, 60)
         self.enumeration = config.get_bool(s, "enumerationFallback")
         self.overwrite = config.get_bool(s, "overwriteExisting")
@@ -1299,30 +1315,24 @@ class JavShotsAuto:
         if not exe:
             return None
         cw = self.crop_width(w, h)
-        src = os.path.join(STATE_DIR, "crop.src.jpg")
-        dst = os.path.join(STATE_DIR, "crop.out.jpg")
-        os.makedirs(STATE_DIR, exist_ok=True)
         try:
-            with open(src, "wb") as f:
-                f.write(data)
-            cmd = [exe, "-y", "-hide_banner", "-loglevel", "error", "-i", src,
-                   "-vf", "crop=%d:%d:%d:0" % (cw, h, w - cw), "-q:v", "2", dst]
-            res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                 timeout=60)
-            if res.returncode != 0 or not os.path.isfile(dst):
-                log.LogDebug("ffmpeg crop failed: %s" % (res.stderr or b"")[:200])
-                return None
-            with open(dst, "rb") as f:
-                return f.read()
+            with tempfile.TemporaryDirectory(prefix="jsa-crop-") as tmpdir:
+                src = os.path.join(tmpdir, "src.jpg")
+                dst = os.path.join(tmpdir, "out.jpg")
+                with open(src, "wb") as f:
+                    f.write(data)
+                cmd = [exe, "-y", "-hide_banner", "-loglevel", "error", "-i", src,
+                       "-vf", "crop=%d:%d:%d:0" % (cw, h, w - cw), "-q:v", "2", dst]
+                res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                     timeout=60)
+                if res.returncode != 0 or not os.path.isfile(dst):
+                    log.LogDebug("ffmpeg crop failed: %s" % (res.stderr or b"")[:200])
+                    return None
+                with open(dst, "rb") as f:
+                    return f.read()
         except Exception as e:
             log.LogDebug("ffmpeg crop error: %r" % (e,))
             return None
-        finally:
-            for p in (src, dst):
-                try:
-                    os.unlink(p)
-                except OSError:
-                    pass
 
     def ffmpeg_exe(self):
         if self._ffmpeg is None:

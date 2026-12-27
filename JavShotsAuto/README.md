@@ -1,6 +1,6 @@
 # JavShotsAuto
 
-> v1.0.6：场景带 `ssd_link_media` 标记（stashDiscover 补档「关联后保存剧照与合集」已代管）时跳过，不再重复落图与建库
+> v1.0.7：剧照目录只接受场景目录下的单层相对名，非法值回退 `extrafanart`；裁封面临时图改放系统临时目录并自动清理
 
 Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给**有文件但缺剧照、缺图库、缺封面/合集**的 JAV 场景补齐三样东西 —— 番号 → r18.dev 详情 → 剧照下载到场景同目录 `extrafanart/`、竖版封面落到 `<场景文件>-poster.jpg`、横版封面落到 `<场景文件>-fanart.jpg` → 增量扫描入库 → 建库并关联场景（剧照 + 两版封面都进库，封面用竖版）→ 按 Series 建/复用合集 Group 并关联场景（front 竖版、back 横版）。图库由本插件自建，图片元数据交给 [ImageMetaSync](../ImageMetaSync/README.md) 接管。
 
@@ -31,7 +31,7 @@ Stash 纯后台插件（`interface: raw`，不注入页面脚本/样式）：给
 | ffmpeg path | STRING | 空 | 裁横版封面用的 ffmpeg；留空 = 先读 Stash 自己的设置，再找 `PATH` |
 | Max screenshots | STRING | 20 | 每个场景最多保留几张 |
 | Probe CDN directly | BOOLEAN | OFF | 元数据源没给剧照清单时，逐张试 CDN 链接；慢且有速率限制 |
-| Screenshot folder | STRING | `extrafanart` | 场景文件同目录下新建的文件夹名 |
+| Screenshot folder | STRING | `extrafanart` | 场景文件同目录下的单层文件夹名；空值、绝对路径或 `..` 等非法值回退 `extrafanart` |
 | Overwrite existing files | BOOLEAN | OFF | 同名文件存在时是否重新下载；OFF = 只补缺失的那几张 |
 | Scenes per run | STRING | 200 | 一次任务最多处理多少个场景；0 = 不限（存量大批量补时用来分段） |
 | Retry failed scenes | BOOLEAN | OFF | 批量时把「网络/索引失败」的场景也重排（每个最多试 3 次）；OFF = 失败项只等该场景下次更新 |

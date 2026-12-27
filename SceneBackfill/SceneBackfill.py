@@ -35,7 +35,7 @@ if hasattr(sys.stdin, "reconfigure"):
 
 PLUGIN_ID = "SceneBackfill"
 DEFAULT_CATEGORY = "SceneBackfill"   # qB 分类的出厂值；设置里可改
-PLUGIN_VERSION = "1.3.2"
+PLUGIN_VERSION = "1.3.3"
 VIDEO_EXT = (".mp4", ".mkv", ".wmv", ".avi", ".ts", ".m2ts", ".mov", ".flv", ".m4v")
 # Video containers plus disc images: the format rule is release-level, so ISO
 # has to be visible to it even though it is never selected as a video file.
@@ -1790,13 +1790,26 @@ def in_stash_lib(ctx, path):
     return None
 
 
-def stash_roots(ctx):
+def download_paths(cfg):
+    """Effective paths shared by push/import/self-check: empty savePath means
+    /downloads, empty stashPath follows savePath."""
+    sp = _settings_str(cfg, "savePath") or "/downloads"
+    dl = _settings_str(cfg, "stashPath") or sp
+    return sp, dl
+
+
+def stash_roots_info(ctx):
+    """Return (roots, known); known=False means the Stash GraphQL query failed."""
     try:
         data = ctx.gql("query{configuration{general{stashes{path}}}}")
         stashes = ((data.get("configuration") or {}).get("general") or {}).get("stashes") or []
-        return [s.get("path") for s in stashes if s.get("path")]
+        return [s.get("path") for s in stashes if s.get("path")], True
     except Exception:
-        return []
+        return [], False
+
+
+def stash_roots(ctx):
+    return stash_roots_info(ctx)[0]
 
 
 # ─── 索引器：Jackett / Prowlarr ───────────────────────────────────────────
@@ -2905,51 +2918,23 @@ def do_selftest(ctx):
         add("qb", "下载器", "Downloader", False, qb_err,
             t_(ctx, "检查下载器地址与凭据", "Check the downloader URL and credentials"))
 
-    # 2. 双目录：下载器侧用于定位与换算，Stash 侧用于扫描
-    sp = s["savePath"]
-    if not sp:
-        add("savePath", "下载器写入路径", "Write path (downloader side)", False,
-            t_(ctx, "未填写", "empty"),
-            t_(ctx, "填写下载器视角的完成目录（qB / Motrix 里看到的路径）",
-               "Set the finished-download folder as the downloader sees it"))
-    else:
-        add("savePath", "下载器写入路径", "Write path (downloader side)", True, sp)
+    # 2. 双目录：下载器侧用于定位与换算，Stash 侧用于扫描。
+    #    与推送 / 入库口径保持一致：savePath 空 = /downloads，stashPath 空 = 同 savePath。
+    sp, dl = download_paths(cfg)
+    path_ok, path_state, path_detail, path_hint = downloader_side_path_check(
+        ctx, cfg, dlc=dlc, dlc_error=qb_err)
+    add("savePath", "下载器写入路径", "Write path (downloader side)", path_ok,
+        path_detail, path_hint, unknown=path_state == "unknown")
 
-    dl = s["stashPath"]
-    dl_ok = bool(dl) and os.path.isdir(local_path(dl))
-    if not dl:
-        add("downloadPath", "Stash 读取路径", "Read path (Stash side)", False,
-            t_(ctx, "未填写", "empty"),
-            t_(ctx, "填写同一目录在 Stash 里的路径", "Set the same folder as Stash sees it"))
-    elif not dl_ok:
-        add("downloadPath", "Stash 读取路径", "Read path (Stash side)", False,
-            t_(ctx, "目录不存在", "not found"),
-            t_(ctx, "确认该目录已挂载进 Stash 容器", "Make sure the folder is mounted into Stash"))
-    else:
-        add("downloadPath", "Stash 读取路径", "Read path (Stash side)", True, dl)
+    dl_ok = os.path.isdir(local_path(dl))
+    read_ok, read_state, read_detail, read_hint = stash_side_path_check(ctx, cfg)
+    add("downloadPath", "Stash 读取路径", "Read path (Stash side)", read_ok,
+        read_detail, read_hint, unknown=read_state == "unknown")
 
-    # 2b. Server 2.4 only writes under MOTRIX_ALLOWED_SAVE_DIRS; ask it now
-    #     instead of letting the first push fail with 'outside roots'.
-    if isinstance(dlc, MotrixWeb) and sp and not qb_err:
-        try:
-            r = dlc._call("query:listAllowedSaveDirs", [{}]) or {}
-            roots = [str(p.get("path") or "") for p in (r.get("paths") or [])]
-            roots = [x for x in roots if x]
-            inside = any(sp == x or sp.startswith(x.rstrip("/") + "/") for x in roots)
-            if roots and not inside:
-                add("saveDirAllowed", "Server 可写范围",
-                    "Writable roots (server)", False, sp,
-                    t_(ctx, "Server 只接受这些根目录下的路径：" + ", ".join(roots),
-                       "The server only accepts paths under: " + ", ".join(roots)))
-            else:
-                add("saveDirAllowed", "Server 可写范围",
-                    "Writable roots (server)", True,
-                    ", ".join(roots) or sp)
-        except MotrixWebError as e:
-            add("saveDirAllowed", "Motrix Server 版本", "Motrix Server version", False,
-                str(e)[:120],
-                t_(ctx, "需要 Motrix Server 2.4 或更新版本",
-                   "Motrix Server 2.4 or newer is required"))
+    map_ok, map_state, map_detail, map_hint = path_mapping_check(
+        ctx, cfg, dlc=dlc, downloader_error=qb_err)
+    add("pathMap", "路径一致性", "Path consistency", map_ok,
+        map_detail, map_hint, unknown=map_state == "unknown")
 
     # 3. auto import scans the finished file where it lies, so the download
     #    folder has to be inside a library; only checked when that step will run.
@@ -2957,17 +2942,7 @@ def do_selftest(ctx):
     ctrl = get_control(st)
     if ctrl["autoImport"]:
         roots = stash_roots(ctx)
-        if not dl:
-            add("libraryPath", "库路径", "Library path", False,
-                t_(ctx, "下载目录未填", "download path missing"),
-                t_(ctx, "自动入库要扫描下载目录，先填 Stash 侧下载目录",
-                   "Auto import scans the download folder; set its Stash-side path first"))
-        elif not sp:
-            add("libraryPath", "库路径", "Library path", False,
-                t_(ctx, "下载器侧目录未填", "downloader-side path missing"),
-                t_(ctx, "先填下载器侧目录，插件才能把文件路径换算到 Stash",
-                   "Set the downloader-side path first; the file path cannot be translated without it"))
-        elif not in_stash_lib(ctx, dl):
+        if not in_stash_lib(ctx, dl):
             add("libraryPath", "库路径", "Library path", False,
                 t_(ctx, "下载目录不在库路径内", "download folder is outside the library"),
                 t_(ctx, "把下载目录加进库路径；库路径：" + ", ".join(roots[:4]),
@@ -3218,6 +3193,235 @@ def _downloader_is_remote(cfg):
     return host.split(".")[0] not in locals_
 
 
+def _downloader_dir_check(ctx, sp, label):
+    p = local_path(sp)
+    if not os.path.isdir(p):
+        return (
+            False,
+            "bad",
+            t_(ctx, label + " 路径不存在：" + sp, label + " path not found: " + sp),
+            t_(ctx, "确认下载器所在机器存在该目录且可写",
+               "Make sure that folder exists and is writable where the downloader runs"),
+        )
+    if not os.access(p, os.W_OK):
+        return (
+            False,
+            "bad",
+            t_(ctx, label + " 路径不可写：" + sp, label + " path is not writable: " + sp),
+            t_(ctx, "检查该目录的写入权限", "Check write permission on that folder"),
+        )
+    return True, "ok", sp, ""
+
+
+def downloader_side_path_check(ctx, cfg, dlc=None, dlc_error=""):
+    """Check whether savePath is usable by the downloader side. Remote qB
+    cannot be inspected from Stash's filesystem, so it stays unknown."""
+    sp, _ = download_paths(cfg)
+    if dlc_error:
+        return (
+            True,
+            "unknown",
+            sp,
+            t_(ctx, "下载器连接失败，无法验证下载器侧路径：" + str(dlc_error)[:100],
+               "Downloader connection failed, cannot verify write path: " + str(dlc_error)[:100]),
+        )
+    if downloader_kind(cfg) == "motrix":
+        if dlc is None and downloader_url(cfg):
+            try:
+                dlc = make_downloader(cfg)
+                dlc.login()
+            except Exception as e:
+                return (
+                    True,
+                    "unknown",
+                    sp,
+                    t_(ctx, "无法连接 Motrix，无法验证下载器侧路径：" + str(e)[:100],
+                       "Cannot reach Motrix to verify write path: " + str(e)[:100]),
+                )
+        if dlc is None:
+            return (
+                True,
+                "unknown",
+                sp,
+                t_(ctx, "未填写下载器地址，无法验证下载器侧路径",
+                   "Downloader URL is empty; cannot verify write path"),
+            )
+        if isinstance(dlc, MotrixWeb):
+            try:
+                r = dlc._call("query:listAllowedSaveDirs", [{}]) or {}
+                roots = [
+                    str(p.get("path") or "").rstrip("/")
+                    for p in (r.get("paths") or [])
+                    if p.get("path")
+                ]
+                if not roots:
+                    return (
+                        True,
+                        "unknown",
+                        sp,
+                        t_(ctx, "Motrix Server 未返回可写根目录，无法判断路径是否被支持",
+                           "Motrix Server returned no writable roots; cannot verify path"),
+                    )
+                if any(under_path(sp, root) for root in roots):
+                    return (
+                        True,
+                        "ok",
+                        sp,
+                        t_(ctx, "Server 可写范围：" + ", ".join(roots),
+                           "Server writable roots: " + ", ".join(roots)),
+                    )
+                return (
+                    False,
+                    "bad",
+                    t_(ctx, "不在 Motrix Server 可写范围：" + sp,
+                       "Outside Motrix Server writable roots: " + sp),
+                    t_(ctx, "Server 只接受这些根目录下的路径：" + ", ".join(roots),
+                       "The server only accepts paths under: " + ", ".join(roots)),
+                )
+            except MotrixWebError as e:
+                return (
+                    False,
+                    "bad",
+                    str(e)[:120],
+                    t_(ctx, "需要 Motrix Server 2.4 或更新版本",
+                       "Motrix Server 2.4 or newer is required"),
+                )
+            except Exception as e:
+                return (
+                    True,
+                    "unknown",
+                    sp,
+                    t_(ctx, "Motrix Server 查询可写范围失败，无法判断：" + str(e)[:100],
+                       "Motrix Server allowed-roots check failed: " + str(e)[:100]),
+                )
+        if _downloader_is_remote(cfg):
+            return (
+                True,
+                "unknown",
+                sp,
+                t_(ctx, "Motrix 不在本机，无法验证下载器侧目录；确认下载器侧该路径存在且可写",
+                   "Motrix is remote; verify that folder exists and is writable on the downloader side"),
+            )
+        return _downloader_dir_check(ctx, sp, "Motrix")
+    if not downloader_url(cfg):
+        return (
+            True,
+            "unknown",
+            sp,
+            t_(ctx, "未填写下载器地址，无法验证下载器侧路径",
+               "Downloader URL is empty; cannot verify write path"),
+        )
+    if _downloader_is_remote(cfg):
+        return (
+            True,
+            "unknown",
+            sp,
+            t_(ctx, "qBittorrent 不在本机，无法验证下载器侧目录；确认下载器侧该路径存在且可写",
+               "qBittorrent is remote; verify that folder exists and is writable on the downloader side"),
+        )
+    return _downloader_dir_check(ctx, sp, "qBittorrent")
+
+
+def stash_side_path_check(ctx, cfg):
+    """Check that stashPath exists, is readable and lives inside a Stash library."""
+    _, dl = download_paths(cfg)
+    p = local_path(dl)
+    if not os.path.isdir(p):
+        return (
+            False,
+            "bad",
+            t_(ctx, "目录不存在", "not found"),
+            t_(ctx, "确认该目录已挂载进 Stash 容器", "Make sure the folder is mounted into Stash"),
+        )
+    if not os.access(p, os.R_OK):
+        return (
+            False,
+            "bad",
+            t_(ctx, "Stash 读取路径不可读：" + dl, "Stash read path is not readable: " + dl),
+            t_(ctx, "检查该目录的读取权限", "Check read permission on that folder"),
+        )
+    roots, known = stash_roots_info(ctx)
+    if not known:
+        return (
+            True,
+            "unknown",
+            dl,
+            t_(ctx, "目录可读；无法读取 Stash 库路径，未确认是否在库内",
+               "Folder is readable; Stash library paths unavailable, cannot confirm it is inside a library"),
+        )
+    if not roots:
+        return (
+            False,
+            "bad",
+            t_(ctx, "Stash 未配置库路径", "Stash has no library paths configured"),
+            t_(ctx, "在 Stash 的库设置里添加库路径", "Add a library path in Stash settings"),
+        )
+    matched = next((root for root in roots if under_path(dl, root)), None)
+    if matched is None:
+        return (
+            False,
+            "bad",
+            t_(ctx, "目录不在库路径内", "folder is outside the library"),
+            t_(ctx, "库路径：" + ", ".join(roots[:4]), "Library paths: " + ", ".join(roots[:4])),
+        )
+    return True, "ok", dl, t_(ctx, "库路径：" + matched, "Library path: " + matched)
+
+
+def path_mapping_check(ctx, cfg, dlc=None, downloader_error=""):
+    """Report whether savePath and stashPath are the same path or mapped.
+    Different paths are legal in Docker (same folder mounted under different
+    names), so they stay unknown unless qB free space proves different volumes."""
+    sp, dl = download_paths(cfg)
+    if same_path(sp, dl):
+        return (
+            True,
+            "ok",
+            t_(ctx, "两侧路径相同：" + sp, "same path on both sides: " + sp),
+            "",
+        )
+    detail = t_(ctx, "下载器侧 " + sp + " → Stash 侧 " + dl,
+                "downloader " + sp + " → Stash " + dl)
+    seen, here = 0, 0
+    if downloader_kind(cfg) == "qb" and not downloader_error and downloader_url(cfg):
+        try:
+            here = int(shutil.disk_usage(local_path(dl)).free)
+        except Exception:
+            here = 0
+        if dlc is None:
+            try:
+                dlc = make_downloader(cfg)
+                dlc.login()
+            except Exception:
+                dlc = None
+        if dlc is not None:
+            seen = _qb_free_space(dlc)
+    if seen and here:
+        if abs(seen - here) > max(2 * 1024 ** 3, here * 0.08):
+            return (
+                False,
+                "bad",
+                detail,
+                t_(ctx,
+                   "两侧可用空间不一致（" + human_size(seen) + " vs " + human_size(here) + "），可能不是同一份文件",
+                   "Free space differs (" + human_size(seen) + " vs " + human_size(here)
+                   + "), so these may not be the same files"),
+            )
+        return (
+            True,
+            "unknown",
+            detail,
+            t_(ctx, "两侧路径不同，可用空间一致，可能已映射到同一目录",
+               "Paths differ but free space matches; they may be the same folder"),
+        )
+    return (
+        True,
+        "unknown",
+        detail,
+        t_(ctx, "两侧路径不同，确认挂载后指向同一份文件",
+           "Paths differ; make sure both sides point at the same files"),
+    )
+
+
 def _qb_free_space(dlc):
     """Bytes free on the volume qB writes to; 0 when it cannot be read."""
     try:
@@ -3233,7 +3437,7 @@ def _check_library_view(ctx, cfg, roots):
     Returns (ok, detail, hint). Order matters: the first thing worth saying is
     the one that actually breaks the import, not a downstream symptom.
     """
-    dl = _settings_str(cfg, "stashPath")
+    _, dl = download_paths(cfg)
     dl_local = local_path(dl)
 
     # 1. the Stash-side folder itself has to be readable by Stash
@@ -3243,33 +3447,7 @@ def _check_library_view(ctx, cfg, roots):
                 t_(ctx, "确认下载器写入的目录已经挂到 Stash 能读到的位置",
                    "Make sure the downloader's write folder is mounted where Stash can read it"))
 
-    # 2. remote downloader: compare the free space both sides see. Same folder
-    #    seen through a mount reports the same volume; a host-local folder does
-    #    not, and that is the difference that makes every import fail.
-    if downloader_kind(cfg) != "motrix" and _downloader_is_remote(cfg):
-        try:
-            du = shutil.disk_usage(dl_local)
-            here = int(du.free)
-        except Exception:
-            here = 0
-        seen = 0
-        try:
-            dlc = make_downloader(cfg)
-            dlc.login()
-            seen = _qb_free_space(dlc)
-        except Exception:
-            seen = 0
-        if seen and here and abs(seen - here) > max(2 * 1024 ** 3, here * 0.08):
-            return (False,
-                    t_(ctx,
-                       "下载器写入路径 与 Stash 读取路径 不是同一份文件（剩 "
-                       + human_size(seen) + " vs " + human_size(here) + "）",
-                       "Write path (downloader) and read path (Stash) are not the same "
-                       "files (" + human_size(seen) + " vs " + human_size(here) + ")"),
-                    t_(ctx, "把下载目录挂到 Stash 读取路径（SMB / NFS）",
-                       "Mount the download folder at the Stash read path (SMB / NFS)"))
-
-    # 3. in-place scanning means qB's partial files must stay outside the
+    # 2. in-place scanning means qB's partial files must stay outside the
     #    library, otherwise half-written files get scanned as scenes too
     return _check_temp_outside_lib(ctx, cfg, roots)
 
@@ -3294,8 +3472,8 @@ def _check_temp_outside_lib(ctx, cfg, roots):
                 t_(ctx, "在 qB 里开启「使用临时目录」并指到库外",
                    "Enable \"Use temp folder\" in qB and point it outside the library"))
     temp = prefs.get("temp_path") or ""
-    dl = _settings_str(cfg, "stashPath")
-    mapped = map_path(temp, _settings_str(cfg, "savePath"), dl)
+    sp, dl = download_paths(cfg)
+    mapped = map_path(temp, sp, dl)
     cand = os.path.normcase(os.path.normpath(local_path(mapped)))
     for root in roots:
         r = os.path.normcase(os.path.normpath(local_path(root)))
@@ -5684,6 +5862,9 @@ def do_tick(ctx):
 
 
 def run_tick(ctx, st, ctrl, src):
+    if src == "worker" and get_stop(ctx):
+        return {"ok": True, "stopped": True, "actions": [],
+                "daemon": daemon_status(st, ctx), "control": ctrl}
     if pipeline_kind(ctx.config()) == "whisparr":
         return run_tick_whisparr(ctx, st, ctrl, src)
     deadline = time.time() + TICK_BUDGET

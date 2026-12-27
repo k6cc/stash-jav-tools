@@ -1,6 +1,6 @@
 name: Scene Backfill
 description: Fills metadata-only scenes via Jackett/Prowlarr and qBittorrent/Motrix, or via Whisparr v3; finished files are scanned in place and linked back.
-version: 1.3.2
+version: 1.3.3
 url: https://discourse.stashapp.cc/t/scene-backfill/21655
 errLog: info
 
@@ -55,11 +55,11 @@ settings:
     type: STRING
   savePath:
     displayName: "Write Path (downloader side)"
-    description: "Finished-download path as the downloader sees it, e.g. /downloads/input. Same field for qBittorrent and Motrix."
+    description: "Finished-download path as the downloader sees it, e.g. /downloads/input. Leave empty for /downloads."
     type: STRING
   stashPath:
     displayName: "Read Path (Stash side)"
-    description: "The same path as Stash sees it, e.g. /qb/input or \\\\nas\\media\\downloads\\input. Must be inside a library path."
+    description: "The same path as Stash sees it, e.g. /qb/input or \\\\nas\\media\\downloads\\input. Leave empty to follow Write Path."
     type: STRING
 
 exec:

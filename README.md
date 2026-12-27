@@ -15,12 +15,12 @@ Stash 插件工具集 — Python + UI 混合插件合集。
 | [studioToolsAuto](./studioToolsAuto/) | 1.1.5 | 纯后台 | 工作室创建时自动从 Stash-box 实例拉取资料，归一化精确匹配后合并/补全（零 UI 注入，可开多源补齐） |
 | [tagMergeAuto](./tagMergeAuto/) | 1.2.7 | 纯后台 | 钩子自动合并新建 tag + 任务页全量扫描；Fill Stash IDs 任务与钩子自动补 stash_id（与 tagMerge 填充ID 规则同源，词级跳过已写入词） |
 | [sceneTranslateAuto](./sceneTranslateAuto/) | 1.3.6 | 纯后台 | 钩子自动翻译场景标题/简介为目标语言 + 任务页全量扫描（复用 sceneTranslate 引擎，无代理无端口） |
-| [javstashAutofill+](./javstashAutofill+/) | 1.3.9 | 纯后台 | 演员带 stash_id 反查复用/直抓补全，无 id 走 0.9 名称匹配（防重复）；新场景按 oshash 补空白字段+stash_id，番号全失败后剥离 BD 重试；手动任务批量回填 |
+| [javstashAutofill+](./javstashAutofill+/) | 1.3.10 | 纯后台 | 演员带 stash_id 反查复用/直抓补全，无 id 走 0.9 名称匹配（防重复）；新场景按 oshash 补空白字段+stash_id，番号全失败后剥离 BD 重试；手动任务批量回填 |
 | [stashDiscover](./stashDiscover/) | 2.10.1 | Python + UI | 演员页 / 工作室页「发现」标签 + 主导航「发现」页：找出 stash-box 上本地未拥有的场景，浏览、加入库、找资源、推送下载（qBittorrent / Motrix / Whisparr）；含关注新作提醒、忽略管理与多选批量 |
-| [ImageMetaSync](./ImageMetaSync/) | 1.0.6 | 纯后台 | 把场景级元数据（演员/工作室/日期/tag/标题/番号）回填到场景图库的图片记录（封面+fanart+剧照）；多演员/无演员图库跳过并记录日志 |
-| [peekaboo](./peekaboo/) | 1.1.2 | 纯 UI | 把所有封面/缩略图/视频画面换成生成的 SVG 图案（不是模糊），可连标题/简介/人名/别名/标签一起遮，stashDiscover / SceneBackfill 的界面一并覆盖；悬停或按住 Shift 临时露原图，状态存库配置 |
-| [SceneBackfill](./SceneBackfill/) | 1.3.2 | Python + UI | 把只有元数据、没有文件的场景补齐：搜资源、交给 qBittorrent / Motrix 或 Whisparr，完成后把文件关联回原场景；全程不搬动文件 |
-| [JavShotsAuto](./JavShotsAuto/) | 1.0.6 | 纯后台 | 按番号从 r18.dev 抓剧照与横竖两版封面，落盘后扫描入库、建图库并关联场景与合集（Group）；图片元数据交给 ImageMetaSync |
+| [ImageMetaSync](./ImageMetaSync/) | 1.0.7 | 纯后台 | 把场景级元数据（演员/工作室/日期/tag/标题/番号）回填到场景图库的图片记录（封面+fanart+剧照）；多演员/无演员图库跳过并记录日志 |
+| [peekaboo](./peekaboo/) | 1.1.3 | 纯 UI | 把所有封面/缩略图/视频画面换成生成的 SVG 图案（不是模糊），可连标题/简介/人名/别名/标签一起遮，stashDiscover / SceneBackfill 的界面一并覆盖；悬停或按住 Shift 临时露原图，状态存库配置 |
+| [SceneBackfill](./SceneBackfill/) | 1.3.3 | Python + UI | 把只有元数据、没有文件的场景补齐：搜资源、交给 qBittorrent / Motrix 或 Whisparr，完成后把文件关联回原场景；全程不搬动文件 |
+| [JavShotsAuto](./JavShotsAuto/) | 1.0.7 | 纯后台 | 按番号从 r18.dev 抓剧照与横竖两版封面，落盘后扫描入库、建图库并关联场景与合集（Group）；图片元数据交给 ImageMetaSync |
 
 ## 安装
 

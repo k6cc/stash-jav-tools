@@ -48,8 +48,8 @@ window.__peekabooCompat = [
   },
   // ══ stashDiscover ══════════════════════════════════════════════════════════
   // 覆盖：演员小卡（发现页 mini 卡）、本地演员展开（演员过滤视图头部）、
-  //       工作室钻取（入口药丸 + 展开后的头部）、场景详情弹窗（.ssd-modal）、
-  //       外部演员弹窗（.ssd-dp-modal）、列表表格视图。
+  //       演员列表模式（.ssd-perf-row）、工作室钻取（入口药丸 + 展开后的头部）、
+  //       场景详情弹窗（.ssd-modal）、外部演员弹窗（.ssd-dp-modal）、列表表格视图。
   // 详情视图/弹窗只遮不整块露：图仍可单张悬停，文字要靠 Shift 或 Reveal text as well。
   {
     id: "stashDiscover",
@@ -74,7 +74,17 @@ window.__peekabooCompat = [
       ".ssd-scene-table .scene_code-data",
       ".ssd-scene-table .studio-data .ellips-data",
       ".ssd-scene-table .performers-data li",
-      ".ssd-scene-table .tags-data li"
+      ".ssd-scene-table .tags-data li",
+      // 演员列表模式（热门 / 本地 / 关注 / 共同出演）
+      ".ssd-perf-row .name-data .ellips-data",
+      ".ssd-perf-row .aliases-data .ellips-data",
+      ".ssd-perf-row .gender-data .ssd-perf-gender",
+      ".ssd-perf-row .birth-data .ellips-data",
+      ".ssd-perf-row .age-data",
+      ".ssd-perf-row .country-data .ellips-data",
+      ".ssd-perf-row .height-data",
+      ".ssd-perf-row .latest-data .ellips-data",
+      ".ssd-perf-row .co-data .ellips-data"
     ],
     desc: [".ssd-synopsis-text"],
     // 药丸按钮把演员名挂在 title 上；封面/头像的 alt 是标题与人名
@@ -82,7 +92,11 @@ window.__peekabooCompat = [
       ".ssd-pill-performer",
       ".ssd-scene-table .title-data a",
       ".ssd-scene-card img", ".ssd-scene-table img",
-      ".ssd-modal img", ".ssd-dp-modal img", ".ssd-dp-page img", ".ssd-performer-card img"
+      ".ssd-modal img", ".ssd-dp-modal img", ".ssd-dp-page img", ".ssd-performer-card img",
+      ".ssd-perf-row-imagelink", ".ssd-perf-row img",
+      ".ssd-perf-row .name-data .ellips-data", ".ssd-perf-row .aliases-data .ellips-data",
+      ".ssd-perf-row .birth-data .ellips-data", ".ssd-perf-row .age-data",
+      ".ssd-perf-row .country-data .ellips-data", ".ssd-perf-row .co-data .ellips-data"
     ],
     bg: [".ssd-carousel-hero", ".ssd-dp-studiopic"],
     tail: [".ssd-dp-grpchip"]

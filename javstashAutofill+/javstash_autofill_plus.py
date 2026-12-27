@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Javstash Autofill+ v1.3.9
+Javstash Autofill+ v1.3.10
 Stash plugin: Performer.Create.Post hook + Scene.Create.Post hook.
 Unified performer resolution (scene fill, backfill task and manual creation share it):
   - stash-id first: reverse-lookup the local performer carrying (endpoint, stash_id);
@@ -25,9 +25,15 @@ from urllib.parse import urlsplit
 JAV = "https://javstash.org/graphql"
 THRESHOLD = 0.9
 LOG = os.path.join(os.path.dirname(__file__), "javstash_autofill_plus.log")
+LOG_MAX_BYTES = 256 * 1024
 
 def log(msg):
     try:
+        if os.path.isfile(LOG) and os.path.getsize(LOG) > LOG_MAX_BYTES:
+            try:
+                os.replace(LOG, LOG + ".1")
+            except OSError:
+                pass
         with open(LOG, "a", encoding="utf-8", errors="backslashreplace") as f:
             f.write(f"{datetime.datetime.now().isoformat()} {msg}\n")
     except Exception:
@@ -781,7 +787,8 @@ def _gql_scrape(gql, q, source_url, input_, label):
         msg = str(e).lower()
         is_net = isinstance(e, (urllib.error.URLError, urllib.error.HTTPError, TimeoutError)) or any(
             k in msg for k in ("eof", "request failed", "connection", "timeout", "reset", "503", "502", "500"))
-        if not is_net:
+        if not is_net and not any(
+                k in msg for k in ("429", "rate limit", "too many requests")):
             raise
         log(f"scene {label}: scrape network error: {e}, retrying once")
         time.sleep(1.5)
@@ -998,17 +1005,41 @@ def fetch_performer_by_id(gql, endpoint, stash_id):
     sslctx = ssl.create_default_context()
     sslctx.check_hostname = False
     sslctx.verify_mode = ssl.CERT_NONE  # some Python builds lack CA certs
-    try:
-        req = urllib.request.Request(url, data=data, headers=headers)
-        with urllib.request.urlopen(req, timeout=30, context=sslctx) as r:
-            j = json.loads(r.read())
-        if j.get("errors"):
-            log(f"stash-id fetch {stash_id}: {j['errors']}")
-            return None
-        p = (j.get("data") or {}).get("findPerformer")
-    except Exception as e:
-        log(f"stash-id fetch {stash_id}: {e}")
+    last = None
+    j = None
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(url, data=data, headers=headers)
+            with urllib.request.urlopen(req, timeout=30, context=sslctx) as r:
+                j = json.loads(r.read())
+            last = None
+            break
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code not in (429, 500, 502, 503, 504) or attempt == 2:
+                break
+            wait = 1.5 * (attempt + 1)
+            if e.code == 429:
+                try:
+                    wait = max(1, min(30, int(e.headers.get("Retry-After", ""))))
+                except Exception:
+                    wait = 3
+            time.sleep(wait)
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            last = e
+            if attempt == 2:
+                break
+            time.sleep(1.5 * (attempt + 1))
+        except Exception as e:
+            last = e
+            break
+    if last is not None:
+        log(f"stash-id fetch {stash_id}: {last}")
         return None
+    if j.get("errors"):
+        log(f"stash-id fetch {stash_id}: {j['errors']}")
+        return None
+    p = (j.get("data") or {}).get("findPerformer")
     if not p: return None
     # ---- normalise javstash flat schema to the scrape-candidate shape ----
     p["birthdate"] = p.pop("birth_date", None) or ""

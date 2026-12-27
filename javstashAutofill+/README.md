@@ -1,6 +1,6 @@
 # Javstash Autofill+
 
-> v1.3.9：同源 stash-box endpoint 写法归一化——`javstash` 等裸 host 与完整 URL 等价匹配，演员 stash_id 反查、API Key 查找、stash_ids 合并与回写不再因端点写法不同而漏查或重复建演员
+> v1.3.10：日志超过 256KB 轮转 `.1`；演员按 stash_id 直抓补齐 5xx/429 退避重试（429 认 Retry-After），场景抓取补 429 识别
 
 新演员创建时自动从 JAVStash 补全元数据；新场景入库时按文件指纹（oshash）自动从 JAVStash 补空白字段与 stash_id。纯后台 Python，无 UI 注入。
 
@@ -38,6 +38,7 @@
 - **performers / tags / urls**：与本地已有值合并去重（场景演员先认场景上已挂的同源演员，再按 stash_id 反查，最后按名 find-or-create，新建演员触发演员 hook 补全）。
 - **系列/合集**：scraper 返回的 groups 按名 find-or-create，追加到场景。
 - **封面**：单独提交（主 sceneUpdate 不携带 cover_image，Windows blob 文件锁失败只影响封面）；写封面前重读场景，仅当截图时间戳仍等于 created_at 才写入；瞬时 blob 锁错误按 1s/2s/4s 退避重试。
+- **网络重试**：场景抓取对网络/超时/5xx/429 类错误重试一次；按 `stash_id` 直抓演员详情的请求对同类错误和 429 做最多 3 次退避（429 优先按 `Retry-After`），普通 4xx 不重试。
 - **stash_id**：追加到 `stash_ids`，不覆盖其他端点。
 
 ## 依赖
@@ -65,7 +66,7 @@
 | 位置 | 内容 |
 |---|---|
 | Stash 日志页（前缀 `[Plugin / Javstash Autofill+]`） | 一批结果合并成一行汇总（`scene 3 / performer 1: filled 3, merged 1, skipped 1`）+ 最多 3 条明细（失败/合并优先，其余指向插件日志）；只有一条结果时直接原文一行。场景与演员各自到期，不会互相拖；批量入库不再一个场景一行 |
-| 插件目录 `javstash_autofill_plus.log` | 全部过程：入队、逐条结果，含没上报的跳过（无指纹匹配、场景已被合并删除） |
+| 插件目录 `javstash_autofill_plus.log` | 全部过程：入队、逐条结果，含没上报的跳过（无指纹匹配、场景已被合并删除）；超过 256KB 轮转到同名 `.1` 文件 |
 | 插件目录 `auto_state/report_buffer.jsonl` | 结果暂存区。延迟 worker 各写一条，最后一个按**任务类型**静默后统一上报：场景 10 秒（扫描入库天然成批）、演员 5 秒（手动新建通常只有一条，不该被场景窗口拖着）；同一批最多等 60 秒先出一批 |
 | 插件目录 `auto_state/report_flush.lock` | 上报互斥锁，保证同时只有一个 worker 在汇总；worker 被硬杀留下的锁超过 120 秒自动作废 |
 | 插件目录 `auto_state/report_pending.jsonl` | 上报失败（重试 1 次仍失败）的行先排队，下一次延迟 worker 开头以 `(delayed)` 前缀补发，队列随后清空；报错不丢 |

@@ -1,6 +1,6 @@
 # Javstash Autofill+
 
-> v1.3.10：日志超过 256KB 轮转 `.1`；演员按 stash_id 直抓补齐 5xx/429 退避重试（429 认 Retry-After），场景抓取补 429 识别
+> v1.3.11：头像下载改用 Stash 客户端 UA（`stash/1.0.0`），避免 JavStash 图片端 Cloudflare 403
 
 新演员创建时自动从 JAVStash 补全元数据；新场景入库时按文件指纹（oshash）自动从 JAVStash 补空白字段与 stash_id。纯后台 Python，无 UI 注入。
 

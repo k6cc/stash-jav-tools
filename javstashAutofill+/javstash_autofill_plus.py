@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Javstash Autofill+ v1.3.10
+Javstash Autofill+ v1.3.11
 Stash plugin: Performer.Create.Post hook + Scene.Create.Post hook.
 Unified performer resolution (scene fill, backfill task and manual creation share it):
   - stash-id first: reverse-lookup the local performer carrying (endpoint, stash_id);
@@ -23,6 +23,7 @@ import sys, json, re, unicodedata, urllib.request, urllib.error, difflib, os, da
 from urllib.parse import urlsplit
 
 JAV = "https://javstash.org/graphql"
+BOX_UA = "stash/1.0.0"
 THRESHOLD = 0.9
 LOG = os.path.join(os.path.dirname(__file__), "javstash_autofill_plus.log")
 LOG_MAX_BYTES = 256 * 1024
@@ -665,7 +666,7 @@ def set_image_mode(target_id, image_url):
     sslctx.verify_mode = ssl.CERT_NONE  # some Python builds lack CA certs; the image is public
     for attempt in range(3):
         try:
-            req = urllib.request.Request(image_url, headers={"User-Agent": "Mozilla/5.0"})
+            req = urllib.request.Request(image_url, headers={"User-Agent": BOX_UA})
             with urllib.request.urlopen(req, timeout=20, context=sslctx) as r:
                 raw = r.read()
                 ctype = r.headers.get("Content-Type", "image/jpeg")
@@ -1001,7 +1002,7 @@ def fetch_performer_by_id(gql, endpoint, stash_id):
          "hair_color eye_color height band_size cup_size waist_size hip_size career_start_year career_end_year "
          "breast_type tattoos{ location description } piercings{ location description } urls{ url } images{ url } } }")
     data = json.dumps({"query": q, "variables": {"id": stash_id}}).encode()
-    headers = {"Content-Type": "application/json", "ApiKey": api_key, "User-Agent": "stash/1.0.0"}
+    headers = {"Content-Type": "application/json", "ApiKey": api_key, "User-Agent": BOX_UA}
     sslctx = ssl.create_default_context()
     sslctx.check_hostname = False
     sslctx.verify_mode = ssl.CERT_NONE  # some Python builds lack CA certs
@@ -1239,7 +1240,7 @@ def _download_image(image_url):
     last = None
     for attempt in range(3):
         try:
-            req = urllib.request.Request(image_url, headers={"User-Agent": "Mozilla/5.0"})
+            req = urllib.request.Request(image_url, headers={"User-Agent": BOX_UA})
             with urllib.request.urlopen(req, timeout=20, context=sslctx) as r:
                 return r.read(), r.headers.get("Content-Type", "image/jpeg")
         except Exception as e:

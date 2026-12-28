@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-JavShotsAuto v1.0.7 — 给 JAV 场景自动补剧照、封面与合集，并建库关联。
+JavShotsAuto v1.0.8 — 给 JAV 场景自动补剧照、封面与合集，并建库关联。
 
 链路：番号 → r18.dev 详情（剧照清单 + 封面 URL + series_id）→ 下载剧照到 extrafanart/、
       下载封面（竖版 <base>-poster.jpg、横版 <base>-fanart.jpg）→ 增量扫描 → 确认图片已入库 →
@@ -66,6 +66,7 @@ SSD_LINK_MEDIA = "ssd_link_media"
 ST_DONE = "done"            # 图与库都齐了
 ST_EMPTY = "empty"          # 源上没剧照
 ST_FAILED = "failed"        # 网络/扫描失败，下一次场景更新再试
+ST_BLOCKED = "blocked"      # 源站 403（Cloudflare 盾），临时状态，不占 failed 次数
 ST_DEFERRED = "deferred"    # 图有了，等演员元数据落定再建库
 ST_READONLY = "readonly"    # 目录不可写
 ST_NO_CODE = "no_code"      # 认不出番号
@@ -80,6 +81,10 @@ PREP_SCAN = "scan"     # 图在盘上，等着入库
 
 class RateLimited(Exception):
     """r18.dev 返回 429：必须退避，不能当空结果缓存"""
+
+
+class Blocked(Exception):
+    """r18.dev 返回 403（Cloudflare 盾）：单独标记，不占 failed 重试次数"""
 
 
 SHOT_DIR_DEFAULT = "extrafanart"
@@ -214,6 +219,9 @@ class Http:
                 return None
             if e.code == 429:
                 raise RateLimited("429")
+            if e.code == 403:
+                kind = "cf 403" if str(e.headers.get("cf-mitigated") or "").lower() == "challenge" else "http 403"
+                raise Blocked(kind)
             raise
         finally:
             Http._last_json_at = time.time()
@@ -326,6 +334,9 @@ class JavShotsAuto:
                 if not (self.retry_failed and tries < config.MAX_TRIES):
                     skipped[status] = skipped.get(status, 0) + 1
                     continue
+            elif status == ST_BLOCKED:
+                # 403/CF 拦截是临时状态，不耗 failed 次数，下一轮批量仍可重试
+                pass
             elif status and status not in (ST_DONE, ST_SHOTS_ONLY):
                 skipped[status] = skipped.get(status, 0) + 1
                 continue
@@ -859,6 +870,8 @@ class JavShotsAuto:
             if tries >= config.MAX_TRIES:
                 return False, "failed_x%d" % config.MAX_TRIES
             return True, ""
+        if status == ST_BLOCKED:
+            return True, ""
         return False, status
 
     # ---------------- 单场景：准备 ----------------
@@ -941,6 +954,12 @@ class JavShotsAuto:
                 return PREP_SKIP, "readonly"
             if detail is None or detail["state"] != "ok":
                 state = (detail or {}).get("state") or "error"
+                if state == "blocked":
+                    reason = str((detail or {}).get("reason") or "http 403")
+                    log.LogInfo("scene %s (%s): source blocked (%s)"
+                                % (scene_id, base, reason))
+                    self.mark(key, ST_BLOCKED, count=0, reason=reason, scene_id=scene_id)
+                    return PREP_SKIP, "blocked"
                 reason = "r18 404" if state == "notfound" else state
                 log.LogInfo("scene %s (%s): source said %s" % (scene_id, base, reason))
                 self.mark(key, ST_NO_SOURCE if state == "notfound" else ST_FAILED,
@@ -1050,7 +1069,7 @@ class JavShotsAuto:
     def fetch_detail(self, cid):
         """一次 combined JSON 拿齐：state / shots / jacket / thumb / series"""
         out = {"state": "error", "shots": [], "jacket": "", "thumb": "",
-               "series_id": "", "series_name": ""}
+               "series_id": "", "series_name": "", "reason": ""}
         # 与 stashDiscover 同一个接口：/detail/-/combined=<cid>/json
         url = config.R18_JSON_BASE + "=" + cid + "/json"
         data = None
@@ -1061,6 +1080,11 @@ class JavShotsAuto:
             except RateLimited:
                 log.LogWarning("r18 rate limited on %s, will retry later" % cid)
                 out["state"] = "ratelimited"
+                return out
+            except Blocked as e:
+                log.LogWarning("r18 blocked for %s: %s" % (cid, e))
+                out["state"] = "blocked"
+                out["reason"] = str(e) or "http 403"
                 return out
             except Exception as e:
                 # 超时/断连偶发，重试两次；仍失败就降级（没有 series 就不建合集，封面照旧落盘）

@@ -61,8 +61,8 @@ DMM_GALLERY_BASE = "https://awsimgsrc.dmm.com/dig/digital/video"
 AWS_BASE = "https://awsimgsrc.dmm.com/dig"
 AWS_NAMESPACES = ("digital/video", "mono/movie")
 DMM_REFERER = "https://www.dmm.co.jp/"
-USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-              "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+# r18.dev 的 Cloudflare 只拦浏览器 UA，固定使用非浏览器 UA（与 stashDiscover 对齐）
+USER_AGENT = "JavShotsAuto"
 
 # 占位图判定：DMM 缺图时返回 90×122 的占位（实测 2732 字节），真图 60KB+
 MIN_SHOT_W = 300

@@ -1,7 +1,7 @@
 name: release
 
 # 发布 sceneTranslate / sceneGallerySync / studioTools / JavStashLinker / performerMerge / tagMerge /
-# studioToolsAuto / tagMergeAuto / sceneTranslateAuto / stashDiscover / ImageMetaSync / peekaboo /
+# studioToolsAuto / tagMergeAuto / sceneTranslateAuto / ImageMetaSync / peekaboo /
 # SceneBackfill / JavShotsAuto 插件：
 #   1. 从 tag 提取插件名和版本号（sceneTranslate-v2.3.0 → sceneTranslate + 2.3.0）
 #   2. 打包对应子目录的 zip
@@ -41,7 +41,6 @@ on:
       - "studioToolsAuto-v*.*.*"
       - "sceneTranslateAuto-v*.*.*"
       - "javstashAutofill*-v*.*.*"
-      - "stashDiscover-v*.*.*"
       - "ImageMetaSync-v*.*.*"
       - "peekaboo-v*.*.*"
       - "SceneBackfill-v*.*.*"
